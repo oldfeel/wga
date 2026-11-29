@@ -13,6 +13,7 @@
     "@emotion/styled": "11.14.0",
     "@mui/icons-material": "9.6.0",
     "@mui/material": "9.6.0",
+    "@rollup/rollup-linux-x64-gnu": "^4.68.8",
     "@wga/ui": "*",
     "react": "19.0.0",
     "react-dom": "19.0.0",
