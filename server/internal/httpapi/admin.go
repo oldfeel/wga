@@ -25,13 +25,14 @@ func (s *Server) handleAdminListGuilds(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT g.id, g.name, g.verification_status::text, g.created_at,
+		       g.verification_requested_at, g.verification_request_message,
 		       s.flavor, s.region_key, s.realm_name,
 		       u.username
 		FROM guilds g
 		JOIN servers s ON s.id = g.server_id
 		LEFT JOIN users u ON u.id = g.created_by
 		WHERE g.verification_status::text = $1
-		ORDER BY g.created_at`, status)
+		ORDER BY g.verification_requested_at DESC NULLS LAST, g.created_at`, status)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "server_error", err.Error())
 		return
@@ -42,9 +43,10 @@ func (s *Server) handleAdminListGuilds(w http.ResponseWriter, r *http.Request) {
 		var (
 			id, name, vst, flavor, region, realm string
 			created                              time.Time
-			creator                              *string
+			reqAt                                *time.Time
+			reqMsg, creator                      *string
 		)
-		if err := rows.Scan(&id, &name, &vst, &created, &flavor, &region, &realm, &creator); err != nil {
+		if err := rows.Scan(&id, &name, &vst, &created, &reqAt, &reqMsg, &flavor, &region, &realm, &creator); err != nil {
 			writeError(w, http.StatusInternalServerError, "server_error", err.Error())
 			return
 		}
@@ -52,10 +54,18 @@ func (s *Server) handleAdminListGuilds(w http.ResponseWriter, r *http.Request) {
 		if creator != nil {
 			cu = *creator
 		}
-		list = append(list, map[string]any{
+		item := map[string]any{
 			"id": id, "name": name, "verification_status": vst, "created_at": created,
 			"flavor": flavor, "region_key": region, "realm_name": realm, "created_by": cu,
-		})
+			"verification_requested": reqAt != nil,
+		}
+		if reqAt != nil {
+			item["verification_requested_at"] = reqAt
+		}
+		if reqMsg != nil {
+			item["verification_request_message"] = *reqMsg
+		}
+		list = append(list, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"guilds": list})
 }
@@ -105,12 +115,14 @@ func (s *Server) handleAdminVerifyGuild(w http.ResponseWriter, r *http.Request) 
 	if dec == "verify" {
 		_, err = tx.Exec(r.Context(), `
 			UPDATE guilds
-			SET verification_status = 'verified', verified_at = now(), verified_by = $1, updated_at = now()
+			SET verification_status = 'verified', verified_at = now(), verified_by = $1,
+			    verification_requested_at = NULL, verification_request_message = NULL, updated_at = now()
 			WHERE id = $2`, adminID, gid)
 	} else {
 		_, err = tx.Exec(r.Context(), `
 			UPDATE guilds
-			SET verification_status = 'rejected', verified_at = now(), verified_by = $1, updated_at = now()
+			SET verification_status = 'rejected', verified_at = now(), verified_by = $1,
+			    verification_requested_at = NULL, verification_request_message = NULL, updated_at = now()
 			WHERE id = $2`, adminID, gid)
 	}
 	if err != nil {

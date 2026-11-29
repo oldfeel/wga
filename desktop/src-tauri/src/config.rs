@@ -12,6 +12,12 @@ pub struct AppConfig {
     pub username: String,
     pub guild_id: String,
     pub guild_name: String,
+    /// none | pending_join | member
+    pub guild_membership: String,
+    /// 本机 SQLite 当前选中角色 id
+    pub active_character_id: Option<i64>,
+    /// 侧栏分组：auto | flat | realm | guild
+    pub character_list_group: String,
 }
 
 impl Default for AppConfig {
@@ -24,6 +30,9 @@ impl Default for AppConfig {
             username: String::new(),
             guild_id: String::new(),
             guild_name: String::new(),
+            guild_membership: String::new(),
+            active_character_id: None,
+            character_list_group: "auto".into(),
         }
     }
 }

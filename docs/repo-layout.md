@@ -3,10 +3,10 @@
 ```
 wga/
 ├── addon/                 # WoW Lua 插件（无网络）
-├── desktop/               # Tauri 桌面端（React + MUI + Vite，Windows 优先）
+├── desktop/               # Tauri 桌面端（React + MUI + Vite；本机 SQLite 多角色）
 ├── web/                   # React + MUI 管理后台（Vite SPA，Nginx 静态）
 ├── packages/
-│   └── wga-ui/            # 共享主题 / armory / RichTooltip
+│   └── wga-ui/            # 共享主题 / armory / RichTooltip / Forever 规则集
 ├── server/                # Go API
 │   └── migrations/        # SQL 迁移
 ├── docs/                  # 设计与自托管文档

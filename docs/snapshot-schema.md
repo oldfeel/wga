@@ -13,9 +13,21 @@
 | 无限服根目录 | `D:\World of Warcraft\_forever_`（或 `$env:WOW_FOREVER_ROOT`） |
 | 插件代码 | `<WoWRoot>\Interface\AddOns\WGA\` |
 | SavedVariables | `<WoWRoot>\WTF\Account\<AccountName>\SavedVariables\WGA.lua` |
-| 导出 JSON 目录 | `%APPDATA%\WGA\snapshots\` |
-| 单角色文件名 | `{realm}_{character}_{yyyyMMdd_HHmmss}.json` |
-| 最新指针（可选） | `%APPDATA%\WGA\snapshots\latest\{realm}_{character}.json` |
+| 本机多角色库 | `%APPDATA%\WGA\wga-local.db`（桌面 SQLite；侧栏真源） |
+| 导出 JSON 目录 | `%APPDATA%\WGA\snapshots\`（可选遗留） |
+
+### SavedVariables 结构（插件 0.1.30+）
+
+账号级 `WGADB`（非 PerCharacter）：
+
+| 字段 | 含义 |
+|------|------|
+| `last` / `last_json` | 当前登录角色的**完整**最新快照（桌面 ingest 入口） |
+| `last_char_key` | 当前角色 key（GUID 或 `flavor\|region\|realm\|name`） |
+| `chars[key]` | 多角色累加表；只覆盖本 key；归档时去掉 `tooltip_lines` |
+| `chars_json` | 上述 `chars` 的 JSON 字符串，供桌面一次解析全角色 |
+
+游戏内 `/wga alts`：列出**同 flavor** 其它角色摘要。
 
 安装插件到游戏目录：
 
@@ -26,20 +38,21 @@
 .\scripts\install-addon.ps1 -WowRoot "D:\World of Warcraft\_forever_"
 ```
 
-桌面端配置项：`wow_root`（可选）、`snapshot_dir`（默认如上）、`api_base_url`、`auto_upload`（bool）。
+桌面端配置项：`wow_root`、`api_base_url`、`auto_upload`、`active_character_id`、`character_list_group`（`auto|flat|realm|guild`）。
 
-写入流程：
+写入 / 同步流程：
 
-1. 游戏内插件采集 → 写入 SavedVariables，并（若 API 允许）同步写出 JSON 到 `snapshot_dir`；若 Lua 无法写到 AppData，则由桌面端解析 `WGA.lua` 再生成 JSON。
-2. 桌面端 `fs.watch` / 轮询 `snapshot_dir`；`auto_upload=true` 时变更即上传，否则仅手动。
+1. 游戏内插件采集 → 更新 `last` + `chars[key]` → Reload/登出落盘 `WGA.lua`
+2. 桌面解析 `chars_json`（全角色）与 `last_json` → upsert 本机 SQLite → 侧栏切换只读库
+3. 上传：当前选中角色的库内 payload → 当前平台 `guild_id`
 
 插件自动保存（v0.1.4+，防卡顿）：
 
 - **有变化才写**：装备 / 任务 / 幻化 / 专业 / CD 等事件标记 dirty，内容指纹未变则跳过
 - **合并抖动**：变化后延迟约 **2 分钟**再写入（`/wga auto N` 可调），避免任务进度连跳狂写
 - **战斗中跳过**自动写；脱战后补写
-- 本地与服务端均**只保留最新一份**，不做历史归档
-- `/wga auto` 查看；`on|off`；`/wga auto 2` 设延迟分钟数
+- 每角色仅最新一份（`chars` / SQLite / 服务端均无历史轴）
+- `/wga auto` 查看；`on|off`；`/wga auto 2` 设延迟分钟数；`/wga alts` 同版本角色
 
 ## JSON 示例
 
@@ -65,7 +78,28 @@
     "is_leader": true,
     "flavor": "forever",
     "region_key": "NORMAL",
-    "realm_name": "示例服务器"
+    "realm_name": "示例服务器",
+    "num_members": 2,
+    "num_online": 1,
+    "ranks": [
+      { "index": 0, "name": "会长" },
+      { "index": 1, "name": "官员" },
+      { "index": 2, "name": "会员" }
+    ],
+    "members": [
+      {
+        "name": "示例角色",
+        "realm": "示例服务器",
+        "full_name": "示例角色-示例服务器",
+        "rank": "会长",
+        "rank_index": 0,
+        "level": 80,
+        "class": "战士",
+        "class_file": "WARRIOR",
+        "zone": "暴风城",
+        "online": true
+      }
+    ]
   },
   "equipment": [
     {
@@ -177,7 +211,7 @@
 | `addon_version` | 是 | 插件版本 |
 | `captured_at` | 是 | ISO-8601 |
 | `character.*` | 是 | 角色主键逻辑为 `(realm, name)` |
-| `guild` | 否 | 未入会为 `null`；含 `name`/`is_leader`/`flavor`/`region_key`/`realm_name` |
+| `guild` | 否 | 未入会为 `null`；常规快照含 `name`/`is_leader`/`flavor`/`region_key`/`realm_name`/`num_members`/`num_online`。完整 `ranks`/`members` **仅** `/wga roster save` 手动写入（千人公会避免每次快照卡顿）；另见 `WGADB.guild_roster` |
 | `equipment` | 是 | 全槽位数组（空槽 `name` 为空）；含 `quality`/`icon`/`icon_file_id`/`desc`/`transmog` |
 | `equipment_sets` | 否 | 装备配置方案（`C_EquipmentSet`，数量不限）；桌面端每个方案一个 tab |
 | `talents` | 是 | 可空串；`groups` 为双天赋（最多 2） |

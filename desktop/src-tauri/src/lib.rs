@@ -2,11 +2,13 @@ mod api;
 mod casc_local;
 mod config;
 mod icon_resolve;
+mod local_db;
 mod parse_sv;
 mod watch;
 
 use api::Api;
 use config::AppConfig;
+use local_db::LocalDb;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -22,6 +24,7 @@ struct AppState {
     cfg: Mutex<AppConfig>,
     api: Api,
     last_hash: Mutex<Option<String>>,
+    db: LocalDb,
 }
 
 #[derive(Serialize)]
@@ -32,7 +35,10 @@ struct PublicConfig {
     username: String,
     guild_id: String,
     guild_name: String,
+    guild_membership: String,
     has_token: bool,
+    active_character_id: Option<i64>,
+    character_list_group: String,
 }
 
 fn public_cfg(c: &AppConfig) -> PublicConfig {
@@ -43,7 +49,10 @@ fn public_cfg(c: &AppConfig) -> PublicConfig {
         username: c.username.clone(),
         guild_id: c.guild_id.clone(),
         guild_name: c.guild_name.clone(),
+        guild_membership: c.guild_membership.clone(),
         has_token: !c.token.is_empty(),
+        active_character_id: c.active_character_id,
+        character_list_group: c.character_list_group.clone(),
     }
 }
 
@@ -54,31 +63,91 @@ fn emit_log(app: &AppHandle, level: &str, message: impl Into<String>) {
     );
 }
 
-async fn do_upload(app: &AppHandle, state: &AppState, path: PathBuf, manual: bool) -> Result<serde_json::Value, String> {
+fn ingest_sv_into_db(
+    state: &AppState,
+    path: &std::path::Path,
+) -> Result<(i64, serde_json::Value, String), String> {
+    let bundle = parse_sv::read_sv_bundle(path)?;
+    let source = bundle.path.clone();
+    let mut last_id: Option<i64> = None;
+
+    for (key, parsed) in &bundle.chars {
+        let slim = local_db::slim_payload_for_store(parsed.payload.clone());
+        let id = state
+            .db
+            .upsert_payload(&slim, &source, Some(key.as_str()))?;
+        if bundle
+            .last_char_key
+            .as_ref()
+            .map(|k| k == key)
+            .unwrap_or(false)
+        {
+            last_id = Some(id);
+        }
+    }
+
+    if let Some(parsed) = &bundle.last {
+        let slim = local_db::slim_payload_for_store(parsed.payload.clone());
+        let id = state.db.upsert_payload(&slim, &source, bundle.last_char_key.as_deref())?;
+        last_id = Some(id);
+    }
+
+    let mut cfg = state.cfg.lock().map_err(|e| e.to_string())?;
+    if let Some(id) = last_id {
+        cfg.active_character_id = Some(id);
+        config::save(&cfg)?;
+    }
+    let active_id = cfg
+        .active_character_id
+        .or(last_id)
+        .ok_or_else(|| "无可用角色快照（请游戏内 /wga）".to_string())?;
+    drop(cfg);
+
+    let (payload, hash) = state
+        .db
+        .get_payload(active_id)?
+        .ok_or_else(|| "选中角色无快照数据".to_string())?;
+    Ok((active_id, payload, hash))
+}
+
+async fn do_upload_active(
+    app: &AppHandle,
+    state: &AppState,
+    manual: bool,
+) -> Result<serde_json::Value, String> {
     let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
     if cfg.token.is_empty() || cfg.guild_id.is_empty() {
         return Err("请先登录并选择公会".into());
     }
-    let parsed = parse_sv::read_snapshot_from_lua(&path)?;
+    let char_id = cfg
+        .active_character_id
+        .ok_or_else(|| "请先选择角色或刷新本地快照".to_string())?;
+    if let Some(row) = state.db.get_character(char_id)? {
+        if !row.upload_enabled {
+            return Err("该角色已设为隐私/禁止上传，已跳过".into());
+        }
+    }
+    let (payload, hash) = state
+        .db
+        .get_payload(char_id)?
+        .ok_or_else(|| "选中角色无快照，请先刷新".to_string())?;
     {
         let mut last = state.last_hash.lock().map_err(|e| e.to_string())?;
-        if !manual && last.as_deref() == Some(parsed.hash.as_str()) {
+        if !manual && last.as_deref() == Some(hash.as_str()) {
             emit_log(app, "info", "与上次上传内容相同，跳过");
             return Ok(serde_json::json!({ "skipped": true }));
         }
-        *last = Some(parsed.hash.clone());
+        *last = Some(hash.clone());
     }
     let res = state
         .api
-        .upload_snapshot(&cfg, &cfg.guild_id, &parsed.payload)
+        .upload_snapshot(&cfg, &cfg.guild_id, &payload)
         .await?;
-    let name = parsed
-        .payload
+    let name = payload
         .pointer("/character/name")
         .and_then(|v| v.as_str())
         .unwrap_or("?");
-    let realm = parsed
-        .payload
+    let realm = payload
         .pointer("/character/realm")
         .and_then(|v| v.as_str())
         .unwrap_or("?");
@@ -366,13 +435,255 @@ fn select_guild(
     state: State<'_, AppState>,
     id: String,
     name: String,
-) -> Result<(), String> {
+    membership: Option<String>,
+) -> Result<PublicConfig, String> {
     let mut c = state.cfg.lock().map_err(|e| e.to_string())?;
     c.guild_id = id;
     c.guild_name = name.clone();
+    c.guild_membership = membership.unwrap_or_else(|| "member".into());
     config::save(&c)?;
-    emit_log(&app, "info", format!("当前公会 → {name}"));
-    Ok(())
+    let pubc = public_cfg(&c);
+    emit_log(
+        &app,
+        "info",
+        format!("当前公会 → {name} ({})", pubc.guild_membership),
+    );
+    Ok(pubc)
+}
+
+#[tauri::command]
+async fn ensure_guild(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    flavor: String,
+    region_key: String,
+    realm_name: String,
+    guild_name: String,
+    is_leader: bool,
+    character_name: String,
+    message: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
+    let g = state
+        .api
+        .ensure_guild(
+            &cfg,
+            &flavor,
+            &region_key,
+            &realm_name,
+            &guild_name,
+            is_leader,
+            &character_name,
+            message.as_deref().unwrap_or(""),
+        )
+        .await?;
+    let id = g.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let name = g
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&guild_name)
+        .to_string();
+    let membership = g
+        .get("membership")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if !id.is_empty() {
+        let mut c = state.cfg.lock().map_err(|e| e.to_string())?;
+        c.guild_id = id;
+        c.guild_name = name.clone();
+        c.guild_membership = membership.clone();
+        config::save(&c)?;
+    }
+    emit_log(
+        &app,
+        "ok",
+        format!("公会关联 {name} · membership={membership}"),
+    );
+    Ok(g)
+}
+
+#[tauri::command]
+async fn get_guild(state: State<'_, AppState>, guild_id: String) -> Result<serde_json::Value, String> {
+    let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
+    state.api.get_guild(&cfg, &guild_id).await
+}
+
+#[tauri::command]
+async fn request_guild_verification(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    guild_id: String,
+    message: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
+    let g = state
+        .api
+        .request_guild_verification(&cfg, &guild_id, message.as_deref().unwrap_or(""))
+        .await?;
+    emit_log(&app, "ok", "已提交公会认证申请");
+    Ok(g)
+}
+
+#[tauri::command]
+async fn list_announcements(
+    state: State<'_, AppState>,
+    guild_id: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
+    state.api.list_announcements(&cfg, &guild_id).await
+}
+
+#[tauri::command]
+async fn list_guild_characters(
+    state: State<'_, AppState>,
+    guild_id: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
+    state.api.list_characters(&cfg, &guild_id).await
+}
+
+#[tauri::command]
+async fn get_character_settings(
+    state: State<'_, AppState>,
+    guild_id: String,
+    char_id: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
+    state
+        .api
+        .get_character_settings(&cfg, &guild_id, &char_id)
+        .await
+}
+
+#[tauri::command]
+async fn patch_character_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    guild_id: String,
+    char_id: String,
+    visibility: Option<String>,
+    hidden: Option<bool>,
+    upload_enabled: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
+    let mut body = serde_json::Map::new();
+    if let Some(v) = visibility {
+        body.insert("visibility".into(), serde_json::Value::String(v));
+    }
+    if let Some(v) = hidden {
+        body.insert("hidden".into(), serde_json::Value::Bool(v));
+    }
+    if let Some(v) = upload_enabled {
+        body.insert("upload_enabled".into(), serde_json::Value::Bool(v));
+    }
+    let g = state
+        .api
+        .patch_character_settings(&cfg, &guild_id, &char_id, &serde_json::Value::Object(body))
+        .await?;
+    emit_log(&app, "info", "角色设置已保存");
+    Ok(g)
+}
+
+#[tauri::command]
+async fn favorite_character(
+    state: State<'_, AppState>,
+    guild_id: String,
+    char_id: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
+    state.api.favorite_character(&cfg, &guild_id, &char_id).await
+}
+
+#[tauri::command]
+async fn unfavorite_character(
+    state: State<'_, AppState>,
+    guild_id: String,
+    char_id: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
+    state
+        .api
+        .unfavorite_character(&cfg, &guild_id, &char_id)
+        .await
+}
+
+#[tauri::command]
+async fn list_activities(
+    state: State<'_, AppState>,
+    guild_id: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
+    state.api.list_activities(&cfg, &guild_id).await
+}
+
+#[tauri::command]
+async fn create_activity(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    guild_id: String,
+    title: String,
+    description: String,
+    starts_at: String,
+    slots: Option<serde_json::Value>,
+    category: Option<String>,
+    instances: Option<Vec<String>>,
+) -> Result<serde_json::Value, String> {
+    let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
+    let g = state
+        .api
+        .create_activity(
+            &cfg,
+            &guild_id,
+            &title,
+            &description,
+            &starts_at,
+            slots.as_ref(),
+            category.as_deref(),
+            instances.as_deref(),
+        )
+        .await?;
+    emit_log(&app, "ok", format!("已创建活动 {title}"));
+    Ok(g)
+}
+
+#[tauri::command]
+async fn get_activity(
+    state: State<'_, AppState>,
+    activity_id: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
+    state.api.get_activity(&cfg, &activity_id).await
+}
+
+#[tauri::command]
+async fn signup_activity(
+    state: State<'_, AppState>,
+    activity_id: String,
+    status: Option<String>,
+    note: Option<String>,
+    role: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
+    state
+        .api
+        .signup_activity(
+            &cfg,
+            &activity_id,
+            status.as_deref().unwrap_or("signed"),
+            note.as_deref().unwrap_or(""),
+            role.as_deref(),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn check_in_activity(
+    state: State<'_, AppState>,
+    activity_id: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
+    state.api.check_in_activity(&cfg, &activity_id).await
 }
 
 #[tauri::command]
@@ -382,6 +693,7 @@ fn logout(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     c.username.clear();
     c.guild_id.clear();
     c.guild_name.clear();
+    c.guild_membership.clear();
     config::save(&c)?;
     emit_log(&app, "info", "已退出登录");
     Ok(())
@@ -411,18 +723,16 @@ fn get_local_snapshot(
         eprintln!("[snap] latest lua err: {e}");
         e
     })?;
-    let parsed = parse_sv::read_snapshot_from_lua(&path).map_err(|e| {
-        eprintln!("[snap] parse err: {e}");
+    let (char_id, payload, hash) = ingest_sv_into_db(&state, &path).map_err(|e| {
+        eprintln!("[snap] ingest err: {e}");
         e
     })?;
-    let equip_n = parsed
-        .payload
+    let equip_n = payload
         .get("equipment")
         .and_then(|v| v.as_array())
         .map(|a| a.len())
         .unwrap_or(0);
-    let with_fid = parsed
-        .payload
+    let with_fid = payload
         .get("equipment")
         .and_then(|v| v.as_array())
         .map(|a| {
@@ -431,22 +741,20 @@ fn get_local_snapshot(
                 .count()
         })
         .unwrap_or(0);
-    // tip HTML 体积大：IPC 约 94KB 时前端易卡住空白；列表只保留展示字段，tip 后续按需再取
-    let mut payload = parsed.payload;
-    slim_talent_payload(&mut payload);
-    slim_equip_tooltips(&mut payload);
     let body = serde_json::json!({
         "path": path.display().to_string(),
-        "hash": parsed.hash,
+        "hash": hash,
+        "character_id": char_id,
         "payload": payload,
     });
     let bytes = body.to_string().len();
     eprintln!(
-        "[snap] ok path={} equip={} with_file_id={} hash={} bytes={}",
+        "[snap] ok path={} char_id={} equip={} with_file_id={} hash={} bytes={}",
         path.display(),
+        char_id,
         equip_n,
         with_fid,
-        parsed.hash,
+        hash,
         bytes
     );
     let char_name = body
@@ -462,73 +770,103 @@ fn get_local_snapshot(
         &app,
         "info",
         &format!(
-            "Rust 快照就绪 char={char_name} equip={equip_n} sets={set_n} fileId={with_fid} bytes={bytes}"
+            "Rust 快照就绪 char={char_name} id={char_id} equip={equip_n} sets={set_n} fileId={with_fid} bytes={bytes}"
         ),
     );
+    let _ = app.emit("wga-characters-changed", serde_json::json!({ "active": char_id }));
     Ok(body)
 }
 
-fn slim_talent_nodes(nodes: Option<&mut Vec<serde_json::Value>>) {
-    let Some(nodes) = nodes else { return };
-    for n in nodes.iter_mut() {
-        if let Some(obj) = n.as_object_mut() {
-            obj.remove("tooltip_lines");
-            obj.remove("description");
-        }
-    }
+#[tauri::command]
+fn list_local_characters(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let list = state.db.list_characters()?;
+    let active = state
+        .cfg
+        .lock()
+        .map_err(|e| e.to_string())?
+        .active_character_id;
+    Ok(serde_json::json!({ "characters": list, "active_character_id": active }))
 }
 
-fn slim_talent_payload(payload: &mut serde_json::Value) {
-    let Some(groups) = payload
-        .pointer_mut("/talents/groups")
-        .and_then(|v| v.as_array_mut())
-    else {
-        return;
-    };
-    for g in groups {
-        slim_talent_nodes(g.get_mut("nodes").and_then(|v| v.as_array_mut()));
-        if let Some(tabs) = g.get_mut("tabs").and_then(|v| v.as_array_mut()) {
-            for tab in tabs {
-                slim_talent_nodes(tab.get_mut("nodes").and_then(|v| v.as_array_mut()));
-                if let Some(trees) = tab.get_mut("trees").and_then(|v| v.as_array_mut()) {
-                    for tree in trees {
-                        slim_talent_nodes(tree.get_mut("nodes").and_then(|v| v.as_array_mut()));
-                    }
-                }
-            }
-        }
-        if let Some(trees) = g.get_mut("trees").and_then(|v| v.as_array_mut()) {
-            for tree in trees {
-                slim_talent_nodes(tree.get_mut("nodes").and_then(|v| v.as_array_mut()));
-            }
-        }
-    }
+#[tauri::command]
+fn get_local_character_snapshot(
+    state: State<'_, AppState>,
+    character_id: i64,
+) -> Result<serde_json::Value, String> {
+    let (payload, hash) = state
+        .db
+        .get_payload(character_id)?
+        .ok_or_else(|| "角色不存在或无快照".to_string())?;
+    Ok(serde_json::json!({
+        "character_id": character_id,
+        "hash": hash,
+        "payload": payload,
+    }))
 }
 
-fn strip_item_tooltips(items: Option<&mut Vec<serde_json::Value>>) {
-    let Some(items) = items else { return };
-    for it in items.iter_mut() {
-        if let Some(obj) = it.as_object_mut() {
-            obj.remove("tooltip_lines");
-        }
-    }
-}
-
-fn slim_equip_tooltips(payload: &mut serde_json::Value) {
-    strip_item_tooltips(
-        payload
-            .get_mut("equipment")
-            .and_then(|v| v.as_array_mut()),
+#[tauri::command]
+fn set_local_character_privacy(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    character_id: i64,
+    visibility: String,
+    upload_enabled: bool,
+) -> Result<serde_json::Value, String> {
+    state
+        .db
+        .set_character_privacy(character_id, &visibility, upload_enabled)?;
+    emit_log(
+        &app,
+        "info",
+        format!("角色隐私 → {visibility} · upload={}", upload_enabled),
     );
-    if let Some(sets) = payload
-        .get_mut("equipment_sets")
-        .and_then(|v| v.as_array_mut())
-    {
-        for set in sets {
-            strip_item_tooltips(set.get_mut("items").and_then(|v| v.as_array_mut()));
-            strip_item_tooltips(set.get_mut("equipment").and_then(|v| v.as_array_mut()));
-        }
-    }
+    Ok(serde_json::json!({
+        "character_id": character_id,
+        "visibility": visibility,
+        "upload_enabled": upload_enabled,
+    }))
+}
+
+#[tauri::command]
+fn set_active_character(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    character_id: i64,
+) -> Result<PublicConfig, String> {
+    let (payload, _) = state
+        .db
+        .get_payload(character_id)?
+        .ok_or_else(|| "角色不存在或无快照".to_string())?;
+    let mut c = state.cfg.lock().map_err(|e| e.to_string())?;
+    c.active_character_id = Some(character_id);
+    config::save(&c)?;
+    let pubc = public_cfg(&c);
+    drop(c);
+    let name = payload
+        .pointer("/character/name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("?");
+    emit_log(&app, "info", format!("已切换角色 {name} (id={character_id})"));
+    let _ = app.emit(
+        "wga-characters-changed",
+        serde_json::json!({ "active": character_id }),
+    );
+    Ok(pubc)
+}
+
+#[tauri::command]
+fn set_character_list_group(
+    state: State<'_, AppState>,
+    group: String,
+) -> Result<PublicConfig, String> {
+    let g = match group.as_str() {
+        "flat" | "realm" | "guild" | "auto" => group,
+        _ => "auto".into(),
+    };
+    let mut c = state.cfg.lock().map_err(|e| e.to_string())?;
+    c.character_list_group = g;
+    config::save(&c)?;
+    Ok(public_cfg(&c))
 }
 
 /// 用物品 ID 向 Wowhead 解析图标文件名（桌面端绕过 CORS；无限新增物品可能没有）
@@ -597,15 +935,14 @@ async fn resolve_equip_icon(
 
 #[tauri::command]
 async fn upload_now(app: AppHandle, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    // 先尝试从 SV 刷新入库，再上传当前选中角色
     let wow_root = state.cfg.lock().map_err(|e| e.to_string())?.wow_root.clone();
-    let path = match latest_wga_lua(&wow_root) {
-        Ok(p) => p,
-        Err(e) => {
-            emit_log(&app, "warn", &e);
-            return Err(e);
+    if let Ok(path) = latest_wga_lua(&wow_root) {
+        if let Err(e) = ingest_sv_into_db(&state, &path) {
+            emit_log(&app, "warn", format!("上传前刷新 SV：{e}"));
         }
-    };
-    do_upload(&app, &state, path, true).await
+    }
+    do_upload_active(&app, &state, true).await
 }
 
 #[tauri::command]
@@ -619,7 +956,11 @@ async fn upload_path(
         emit_log(&app, "info", "自动上传已关闭，跳过");
         return Ok(serde_json::json!({ "skipped": true }));
     }
-    do_upload(&app, &state, PathBuf::from(path), false).await
+    if let Err(e) = ingest_sv_into_db(&state, PathBuf::from(&path).as_path()) {
+        emit_log(&app, "warn", format!("变更入库失败：{e}"));
+        return Err(e);
+    }
+    do_upload_active(&app, &state, false).await
 }
 
 #[tauri::command]
@@ -647,6 +988,7 @@ async fn pick_wow_root(app: AppHandle, state: State<'_, AppState>) -> Result<Opt
 pub fn run() {
     let cfg = config::load();
     let wow_root = cfg.wow_root.clone();
+    let db = LocalDb::open().expect("open local sqlite");
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -654,6 +996,7 @@ pub fn run() {
             cfg: Mutex::new(cfg),
             api: Api::new(),
             last_hash: Mutex::new(None),
+            db,
         })
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -723,6 +1066,20 @@ pub fn run() {
             me,
             lookup_guild,
             create_guild,
+            ensure_guild,
+            get_guild,
+            request_guild_verification,
+            list_announcements,
+            list_guild_characters,
+            get_character_settings,
+            patch_character_settings,
+            favorite_character,
+            unfavorite_character,
+            list_activities,
+            create_activity,
+            get_activity,
+            signup_activity,
+            check_in_activity,
             apply_join_guild,
             apply_claim_guild,
             list_join_applications,
@@ -734,6 +1091,11 @@ pub fn run() {
             select_guild,
             logout,
             get_local_snapshot,
+            list_local_characters,
+            get_local_character_snapshot,
+            set_local_character_privacy,
+            set_active_character,
+            set_character_list_group,
             resolve_item_icon,
             resolve_equip_icon,
             upload_now,

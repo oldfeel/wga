@@ -34,15 +34,17 @@ Base URL：`http://localhost:8080/api/v1`（生产由 Nginx 反代 `/api/`）
 | 方法 | 路径 | 权限 | 说明 |
 |------|------|------|------|
 | GET | `/guilds/lookup` | 登录 | query：`flavor,region_key,realm_name,guild_name` → `not_found` 或 `found`（含成员关系） |
-| POST | `/guilds` | 登录 | `{ name, flavor, region_key, realm_name }` 创建；创建者为 owner；`verification_status=pending` |
-| POST | `/guilds/join` | — | **已停用**（410）；改走入会申请 |
-| GET | `/guilds/{id}` | 成员 | 公会信息 + 认证状态 + 服务器层级 |
+| POST | `/guilds/ensure` | 登录 | `{ flavor, region_key, realm_name, guild_name, is_leader, character_name?, message? }`；`region_key` 不可为 `UNKNOWN`。无公会且 `is_leader`→创建并成为 owner（`membership=member`）；已存在→成员直接返回，非成员写入入会申请（`membership=pending_join`） |
+| POST | `/guilds` | 登录 | `{ name, flavor, region_key, realm_name }` 创建；创建者为 owner；`verification_status=pending`（桌面主流程改走 ensure） |
+| POST | `/guilds/join` | — | **已停用**（410）；改走入会申请 / ensure |
+| GET | `/guilds/{id}` | 成员或 `pending_join` | 公会信息 + `membership`（`member`\|`pending_join`）+ 认证状态；pending 仅见基础信息 |
 | GET | `/guilds/{id}/members` | 成员 | 成员与角色 |
 | PATCH | `/guilds/{id}/members/{userId}` | owner | `{ role }`；不可移除最后一位 owner |
 | POST | `/guilds/{id}/join-applications` | 登录非成员 | 申请加入 |
 | GET | `/guilds/{id}/join-applications` | officer+ | 列表（默认 pending） |
 | POST | `/guilds/{id}/join-applications/{appId}/decide` | officer+ | `{ decision: approve\|reject }` |
 | POST | `/guilds/{id}/claim-applications` | 登录 | `{ is_leader: true, character_name?, realm_name?, message? }` 认领 |
+| POST | `/guilds/{id}/verification-applications` | owner | `{ message? }` 会长申请公会认证（平台 admin 终审） |
 
 ## 平台管理
 
@@ -59,8 +61,12 @@ Base URL：`http://localhost:8080/api/v1`（生产由 Nginx 反代 `/api/`）
 
 | 方法 | 路径 | 权限 | 说明 |
 |------|------|------|------|
-| GET | `/guilds/{id}/characters` | 成员 | 筛选：`class`,`spec`,`min_ilvl`,`has_lockout`,`profession` |
-| GET | `/guilds/{id}/characters/{charId}` | 成员 | 档案 + 最新快照 |
+| GET | `/guilds/{id}/characters` | 成员 | 筛选：`class`,`spec`,`min_ilvl`,`has_lockout`,`profession`；按 `character_settings` 过滤可见性；含 `is_favorite`、`is_mine` |
+| GET | `/guilds/{id}/characters/{charId}` | 成员 | 档案 + 最新快照（受可见性约束） |
+| GET | `/guilds/{id}/characters/{charId}/settings` | 角色 owner | `{ visibility, hidden, upload_enabled }`；默认 `guild` / false / true |
+| PATCH | `/guilds/{id}/characters/{charId}/settings` | 角色 owner | 同上字段；`visibility`: `guild`\|`officers`\|`private` |
+| POST | `/guilds/{id}/characters/{charId}/favorite` | 成员 | 收藏（仅本会角色） |
+| DELETE | `/guilds/{id}/characters/{charId}/favorite` | 成员 | 取消收藏 |
 | GET | `/snapshots/{id}` | 成员 | 完整 `payload` |
 | POST | `/guilds/{id}/snapshots` | 成员 | 桌面端上传；按 `(realm,name)` upsert；**每角色只保留最新一份** |
 
@@ -68,11 +74,11 @@ Base URL：`http://localhost:8080/api/v1`（生产由 Nginx 反代 `/api/`）
 
 | 方法 | 路径 | 权限 | 说明 |
 |------|------|------|------|
-| GET | `/guilds/{id}/activities` | 成员 | 列表 |
-| POST | `/guilds/{id}/activities` | officer+ | 创建 |
-| GET | `/activities/{id}` | 成员 | 详情含报名与排表 |
-| PATCH | `/activities/{id}` | officer+ | 改标题/时间/状态 |
-| POST | `/activities/{id}/signups` | 成员 | `{ character_id?, status?, note? }` |
+| GET | `/guilds/{id}/activities` | 成员 | 列表；含 `category`、`instances`（地下城 id[]）、`slots` `{tank,healer,dps}` |
+| POST | `/guilds/{id}/activities` | officer+ | 创建；`category`=`dungeon`（地下城）/`quest`/`battleground`/`custom`；`dungeon` 时 `instances` 至少 1 个 Forever 地下城 id；可选 `slots`（默认 `2/4/14`） |
+| GET | `/activities/{id}` | 成员 | 详情含报名与排表；`category`、`instances`、`slots`；`signups[]` 含 `username`/`display_name`、`status`（`signed`/`backup`/`declined`/`checked_in`）、`role`（`tank`/`healer`/`dps` 或 null）、`checked_in_at` |
+| PATCH | `/activities/{id}` | officer+ | 改标题/时间/状态/`category` |
+| POST | `/activities/{id}/signups` | 成员 | `{ character_id?, status?, role?, note? }`；`signed`/`checked_in` 需 `role`；该职责满员时自动改为 `backup` |
 | POST | `/activities/{id}/check-in` | 本人或 officer+ | `{ user_id? }` |
 | PUT | `/activities/{id}/roster` | officer+ | 整表覆盖排表 |
 
@@ -80,7 +86,7 @@ Base URL：`http://localhost:8080/api/v1`（生产由 Nginx 反代 `/api/`）
 
 | 方法 | 路径 | 权限 | 说明 |
 |------|------|------|------|
-| GET | `/guilds/{id}/announcements` | 成员 | 列表（新→旧） |
+| GET | `/guilds/{id}/announcements` | 成员或 `pending_join` | 列表（新→旧）；pending 可见公告 |
 | POST | `/guilds/{id}/announcements` | officer+ | `{ title, body }` |
 
 ## 错误码

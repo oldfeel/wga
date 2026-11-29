@@ -71,6 +71,8 @@ local function enc(v)
   return "null"
 end
 
+WGA.EncodeJson = enc
+
 local function isoNow()
   -- WoW 无标准时区；用本地日期时间近似 ISO
   local d = C_DateAndTime and C_DateAndTime.GetCurrentCalendarTime and C_DateAndTime.GetCurrentCalendarTime()
@@ -78,6 +80,79 @@ local function isoNow()
     return string.format("%04d-%02d-%02dT%02d:%02d:%02d", d.year, d.month, d.monthDay, d.hour or 0, d.minute or 0, 0)
   end
   return date("!%Y-%m-%dT%H:%M:%SZ")
+end
+
+--- 深拷贝并去掉 tip / 长描述，供 WGADB.chars 归档（控制 SavedVariables 体积）
+local function stripTipsCopy(v)
+  if type(v) ~= "table" then
+    return v
+  end
+  local out = {}
+  for k, val in pairs(v) do
+    if k ~= "tooltip_lines" and k ~= "description" then
+      out[k] = stripTipsCopy(val)
+    end
+  end
+  return out
+end
+
+local function charStorageKey(snap)
+  if type(UnitGUID) == "function" then
+    local ok, guid = pcall(UnitGUID, "player")
+    if ok and type(guid) == "string" and guid ~= "" then
+      return guid
+    end
+  end
+  local c = (snap and snap.character) or {}
+  local g = (snap and snap.guild) or {}
+  return table.concat({
+    tostring(g.flavor or "forever"),
+    tostring(g.region_key or "UNKNOWN"),
+    tostring(c.realm or ""),
+    tostring(c.name or ""),
+  }, "|")
+end
+
+function WGA.CharStorageKey(snap)
+  return charStorageKey(snap)
+end
+
+function WGA.ListAltSummaries(sameFlavorOnly)
+  WGADB = WGADB or {}
+  WGADB.chars = WGADB.chars or {}
+  local curFlavor = detectFlavor()
+  local list = {}
+  for key, snap in pairs(WGADB.chars) do
+    if type(snap) == "table" then
+      local c = snap.character or {}
+      local g = snap.guild or {}
+      local flavor = g.flavor or "forever"
+      if (not sameFlavorOnly) or flavor == curFlavor then
+        list[#list + 1] = {
+          key = key,
+          flavor = flavor,
+          region_key = g.region_key or "UNKNOWN",
+          realm = c.realm or g.realm_name or "",
+          name = c.name or "?",
+          class = c.class,
+          spec = c.spec,
+          level = c.level,
+          item_level = c.item_level,
+          guild_name = g.name,
+          captured_at = snap.captured_at,
+          equipment = snap.equipment,
+          talents = snap.talents,
+        }
+      end
+    end
+  end
+  table.sort(list, function(a, b)
+    if a.realm == b.realm then
+      return tostring(a.name) < tostring(b.name)
+    end
+    return tostring(a.realm) < tostring(b.realm)
+  end)
+  return list, curFlavor
 end
 
 local function getSpecName()
@@ -1082,6 +1157,121 @@ local function detectRegionKey(flavor)
   return "UNKNOWN"
 end
 
+local function requestGuildRosterRefresh()
+  if type(GuildRoster) == "function" then
+    pcall(GuildRoster)
+  elseif C_GuildInfo and type(C_GuildInfo.GuildRoster) == "function" then
+    pcall(C_GuildInfo.GuildRoster)
+  end
+end
+
+local function splitNameRealm(full)
+  if type(full) ~= "string" or full == "" then
+    return nil, nil
+  end
+  local n, r = full:match("^([^%-]+)%-(.+)$")
+  if n then
+    return n, r
+  end
+  return full, nil
+end
+
+--- 公会组织（会阶）+ 会员名册。依赖客户端名册缓存；先 GuildRoster 再读。
+local function collectGuildOrgAndMembers()
+  local ranks = {}
+  local members = {}
+  local numMembers, numOnline = 0, 0
+
+  local nRanks
+  if type(GuildControlGetNumRanks) == "function" then
+    local ok, n = pcall(GuildControlGetNumRanks)
+    if ok and type(n) == "number" then nRanks = n end
+  elseif type(GetNumGuildRanks) == "function" then
+    local ok, n = pcall(GetNumGuildRanks)
+    if ok and type(n) == "number" then nRanks = n end
+  end
+  if type(nRanks) == "number" and nRanks > 0 then
+    for i = 1, nRanks do
+      local rname
+      if type(GuildControlGetRankName) == "function" then
+        local ok, v = pcall(GuildControlGetRankName, i)
+        if ok and type(v) == "string" and v ~= "" then rname = v end
+      end
+      ranks[#ranks + 1] = {
+        index = i - 1,
+        name = rname or ("Rank " .. tostring(i - 1)),
+      }
+    end
+  end
+
+  local total
+  if type(GetNumGuildMembers) == "function" then
+    local ok, a, b = pcall(GetNumGuildMembers)
+    if ok then
+      if type(a) == "number" then total = a end
+      if type(b) == "number" then numOnline = b end
+    end
+  end
+  if type(total) ~= "number" or total < 1 then
+    return {
+      ranks = ranks,
+      members = members,
+      num_members = 0,
+      num_online = 0,
+    }
+  end
+
+  numMembers = total
+  local onlineCounted = 0
+  for i = 1, total do
+    if type(GetGuildRosterInfo) ~= "function" then
+      break
+    end
+    local ok, name, rankName, rankIndex, level, classDisplayName, zone, publicNote, officerNote, isOnline, status, classFileName =
+      pcall(GetGuildRosterInfo, i)
+    if ok and type(name) == "string" and name ~= "" then
+      local charName, charRealm = splitNameRealm(name)
+      local online = false
+      if isOnline == true or isOnline == 1 then
+        online = true
+      end
+      if online then onlineCounted = onlineCounted + 1 end
+      members[#members + 1] = {
+        name = charName or name,
+        realm = charRealm,
+        full_name = name,
+        rank = rankName,
+        rank_index = rankIndex,
+        level = level,
+        class = classDisplayName,
+        class_file = classFileName,
+        zone = zone,
+        online = online,
+        status = status,
+        note = (type(publicNote) == "string" and publicNote ~= "") and publicNote or nil,
+        officer_note = (type(officerNote) == "string" and officerNote ~= "") and officerNote or nil,
+      }
+    end
+  end
+  if numOnline == 0 and onlineCounted > 0 then
+    numOnline = onlineCounted
+  end
+
+  table.sort(members, function(a, b)
+    local ra = tonumber(a.rank_index) or 99
+    local rb = tonumber(b.rank_index) or 99
+    if ra ~= rb then return ra < rb end
+    return tostring(a.name or "") < tostring(b.name or "")
+  end)
+
+  return {
+    ranks = ranks,
+    members = members,
+    num_members = numMembers,
+    num_online = numOnline,
+  }
+end
+
 local function collectGuild(realmName)
   -- 未入会直接跳过（部分客户端无 IsInGuild 则继续尝试）
   if type(IsInGuild) == "function" then
@@ -1091,11 +1281,7 @@ local function collectGuild(realmName)
     end
   end
   -- 触发名册刷新；多数客户端本地已有缓存，GetGuildInfo 仍可读
-  if type(GuildRoster) == "function" then
-    pcall(GuildRoster)
-  elseif C_GuildInfo and type(C_GuildInfo.GuildRoster) == "function" then
-    pcall(C_GuildInfo.GuildRoster)
-  end
+  requestGuildRosterRefresh()
 
   -- Forever: GetGuildInfo("player") → name, rankName, rankIndex, realm（C_GuildInfo 无自己公会名）
   local gname, grank, grankIndex, guildRealm
@@ -1171,6 +1357,16 @@ local function collectGuild(realmName)
   else
     realm = realmName or ((GetNormalizedRealmName and GetNormalizedRealmName()) or (GetRealmName and GetRealmName()) or "")
   end
+
+  -- 常规快照只记人数（O(1)），不扫全员名册——千人公会会卡 JSON/写盘
+  local numMembers, numOnline = 0, 0
+  if type(GetNumGuildMembers) == "function" then
+    local ok, a, b = pcall(GetNumGuildMembers)
+    if ok then
+      if type(a) == "number" then numMembers = a end
+      if type(b) == "number" then numOnline = b end
+    end
+  end
   return {
     name = gname,
     rank = grank,
@@ -1179,7 +1375,117 @@ local function collectGuild(realmName)
     flavor = flavor,
     region_key = detectRegionKey(flavor),
     realm_name = realm,
+    num_members = numMembers,
+    num_online = numOnline,
   }
+end
+
+--- 手动采集组织+名册并写入 SavedVariables（不进自动快照）
+function WGA.CaptureGuildRoster(opts)
+  opts = opts or {}
+  requestGuildRosterRefresh()
+  local realm = (GetNormalizedRealmName and GetNormalizedRealmName()) or (GetRealmName and GetRealmName()) or ""
+  local g = collectGuild(realm)
+  if not g or not g.name then
+    return nil, "not_in_guild"
+  end
+  local org = collectGuildOrgAndMembers()
+  local captured = (opts.captured_at) or isoNow()
+  local payload = {
+    captured_at = captured,
+    addon_version = WGA.VERSION,
+    name = g.name,
+    flavor = g.flavor,
+    region_key = g.region_key,
+    realm_name = g.realm_name,
+    is_leader = g.is_leader,
+    num_members = org.num_members,
+    num_online = org.num_online,
+    ranks = org.ranks,
+    members = org.members,
+  }
+  WGADB = WGADB or {}
+  WGADB.guild_roster = payload
+  -- 合并进当前 last，方便桌面读同一份；不改 last_content_json（避免干扰「无变化跳过」）
+  if WGADB.last and type(WGADB.last) == "table" then
+    WGADB.last.guild = WGADB.last.guild or {}
+    local lg = WGADB.last.guild
+    if not lg.name or lg.name == g.name then
+      lg.name = lg.name or g.name
+      lg.num_members = org.num_members
+      lg.num_online = org.num_online
+      lg.ranks = org.ranks
+      lg.members = org.members
+      lg.roster_captured_at = captured
+    end
+    if WGA.EncodeJson then
+      WGADB.last_json = WGA.EncodeJson(WGADB.last)
+    end
+  end
+  if opts.announce ~= false then
+    print(string.format(
+      "|cff33ff99WGA|r 已手动保存公会名册「%s」：会阶 %d · 会员 %d（在线 %d）。%s",
+      tostring(g.name),
+      #(org.ranks or {}),
+      tonumber(org.num_members) or #(org.members or {}),
+      tonumber(org.num_online) or 0,
+      opts.will_reload and "即将 /reload 写入磁盘。" or "需 /reload 后桌面端可读。"
+    ))
+  end
+  return payload
+end
+
+--- 聊天框打印公会组织与会员（在线优先）；不写盘
+function WGA.PrintGuildRoster(opts)
+  opts = opts or {}
+  requestGuildRosterRefresh()
+  local g = collectGuild((GetNormalizedRealmName and GetNormalizedRealmName()) or (GetRealmName and GetRealmName()) or "")
+  if not g or not g.name then
+    print("|cff33ff99WGA|r 当前角色未入会，或读不到公会名")
+    return nil
+  end
+  local org = collectGuildOrgAndMembers()
+  local ranks = org.ranks or {}
+  local members = org.members or {}
+  print(string.format(
+    "|cff33ff99WGA|r 公会「%s」· 成员 %d · 在线 %d · 会阶 %d%s（仅查看，未写盘；保存用 /wga roster save）",
+    tostring(g.name),
+    tonumber(org.num_members) or #members,
+    tonumber(org.num_online) or 0,
+    #ranks,
+    g.is_leader and " · 你是会长" or ""
+  ))
+  if #ranks > 0 then
+    local parts = {}
+    for _, r in ipairs(ranks) do
+      parts[#parts + 1] = string.format("[%d]%s", tonumber(r.index) or 0, tostring(r.name or "?"))
+    end
+    print("|cff33ff99WGA|r 组织: " .. table.concat(parts, " · "))
+  end
+  local onlineOnly = opts.online_only == true
+  local shown, limit = 0, tonumber(opts.limit) or 80
+  for _, m in ipairs(members) do
+    if (not onlineOnly) or m.online then
+      shown = shown + 1
+      if shown > limit then
+        print(string.format("|cff33ff99WGA|r …其余略（共 %d，可用 /wga roster all）", #members))
+        break
+      end
+      print(string.format(
+        "  %s%s · %s · Lv%s · %s · %s",
+        m.online and "|cff33ff33●|r " or "|cff888888○|r ",
+        tostring(m.full_name or m.name or "?"),
+        tostring(m.rank or "?"),
+        tostring(m.level or "?"),
+        tostring(m.class or "?"),
+        tostring(m.zone or "-")
+      ))
+    end
+  end
+  if shown == 0 then
+    print("|cff33ff99WGA|r 名册为空：请先打开公会面板刷新，或稍后再试")
+  end
+  return g, org
 end
 
 local function collectLockouts()
@@ -1360,6 +1666,7 @@ function WGA.CaptureSnapshot(announceOrOpts)
   -- 不含 captured_at，用于判重（避免无变化仍写盘）
   local contentJson = enc(content)
   WGADB = WGADB or {}
+  WGADB.chars = WGADB.chars or {}
   if skipUnchanged and not force and WGADB.last_content_json == contentJson then
     return nil, "unchanged"
   end
@@ -1367,11 +1674,16 @@ function WGA.CaptureSnapshot(announceOrOpts)
   local snap = content
   snap.captured_at = isoNow()
 
-  WGADB.snapshots = nil -- 不再保留本地历史
+  local key = charStorageKey(snap)
+  -- 当前角色完整份（桌面「刚推送」）
   WGADB.last = snap
   WGADB.last_content_json = contentJson
   WGADB.last_json = enc(snap)
+  WGADB.last_char_key = key
   WGADB.updated_at = snap.captured_at
+  -- 多角色累加：只覆盖本 key；归档去掉 tip 控制体积
+  WGADB.chars[key] = stripTipsCopy(snap)
+  WGADB.chars_json = enc(WGADB.chars)
 
   if announce ~= false then
     local eqCount, tmCount = 0, 0
@@ -1384,7 +1696,21 @@ function WGA.CaptureSnapshot(announceOrOpts)
       end
     end
     local g = snap.guild
-    local gPart = (g and g.name) and (" / 公会 " .. tostring(g.name) .. (g.is_leader and "·会长" or "")) or " / 无公会"
+    local gPart = " / 无公会"
+    if g and g.name then
+      local rosterHint = ""
+      if type(g.members) == "table" and #g.members > 0 then
+        rosterHint = string.format(" · 名册%d", #g.members)
+      elseif tonumber(g.num_members) and g.num_members > 0 then
+        rosterHint = string.format(" · %d人", g.num_members)
+      end
+      gPart = string.format(
+        " / 公会 %s%s%s",
+        tostring(g.name),
+        g.is_leader and "·会长" or "",
+        rosterHint
+      )
+    end
     local flushHint = opts.will_reload
       and "即将刷新界面写入磁盘。"
       or "数据仍在内存；桌面端要读到需 /reload（或 /wga flush on 后手动快照）。"

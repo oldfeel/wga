@@ -30,8 +30,10 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/v1/guilds/lookup", s.requireAuth(s.handleLookupGuild))
 	mux.HandleFunc("POST /api/v1/guilds", s.requireAuth(s.handleCreateGuild))
+	mux.HandleFunc("POST /api/v1/guilds/ensure", s.requireAuth(s.handleEnsureGuild))
 	mux.HandleFunc("POST /api/v1/guilds/join", s.requireAuth(s.handleJoinGuild))
 	mux.HandleFunc("GET /api/v1/guilds/{id}", s.requireAuth(s.handleGetGuild))
+	mux.HandleFunc("POST /api/v1/guilds/{id}/verification-applications", s.requireAuth(s.handleRequestGuildVerification))
 	mux.HandleFunc("POST /api/v1/guilds/{id}/invite/rotate", s.requireAuth(s.handleRotateInvite))
 	mux.HandleFunc("GET /api/v1/guilds/{id}/members", s.requireAuth(s.handleListMembers))
 	mux.HandleFunc("PATCH /api/v1/guilds/{id}/members/{userId}", s.requireAuth(s.handlePatchMember))
@@ -47,6 +49,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/guilds/{id}/characters", s.requireAuth(s.handleListCharacters))
 	mux.HandleFunc("GET /api/v1/guilds/{id}/characters/{charId}", s.requireAuth(s.handleGetCharacter))
 	mux.HandleFunc("PATCH /api/v1/guilds/{id}/characters/{charId}", s.requireAuth(s.handlePatchCharacter))
+	mux.HandleFunc("GET /api/v1/guilds/{id}/characters/{charId}/settings", s.requireAuth(s.handleGetCharacterSettings))
+	mux.HandleFunc("PATCH /api/v1/guilds/{id}/characters/{charId}/settings", s.requireAuth(s.handlePatchCharacterSettings))
+	mux.HandleFunc("POST /api/v1/guilds/{id}/characters/{charId}/favorite", s.requireAuth(s.handleFavoriteCharacter))
+	mux.HandleFunc("DELETE /api/v1/guilds/{id}/characters/{charId}/favorite", s.requireAuth(s.handleUnfavoriteCharacter))
 	mux.HandleFunc("POST /api/v1/guilds/{id}/snapshots", s.requireAuth(s.handleUploadSnapshot))
 	mux.HandleFunc("GET /api/v1/snapshots/{id}", s.requireAuth(s.handleGetSnapshot))
 

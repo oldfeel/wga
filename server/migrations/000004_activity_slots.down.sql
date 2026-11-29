@@ -1,0 +1,2 @@
+ALTER TABLE activity_signups DROP COLUMN IF EXISTS role;
+ALTER TABLE activities DROP COLUMN IF EXISTS slots;

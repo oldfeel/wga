@@ -99,6 +99,17 @@ func (s *Server) handleUploadSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var uploadEnabled bool
+	err = tx.QueryRow(r.Context(), `
+		SELECT upload_enabled FROM character_settings
+		WHERE user_id = $1 AND character_id = $2`,
+		uid, charID,
+	).Scan(&uploadEnabled)
+	if err == nil && !uploadEnabled {
+		writeError(w, http.StatusForbidden, "upload_disabled", "character upload disabled by privacy settings")
+		return
+	}
+
 	// 每角色只保留最新一份快照（不做历史归档）
 	if _, err := tx.Exec(r.Context(), `DELETE FROM snapshots WHERE character_id = $1`, charID); err != nil {
 		writeError(w, http.StatusInternalServerError, "server_error", err.Error())
@@ -131,38 +142,41 @@ func (s *Server) handleListCharacters(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "validation_error", "bad guild id")
 		return
 	}
-	if _, ok := s.memberRole(r, gid, userIDFrom(r.Context())); !ok {
+	uid := userIDFrom(r.Context())
+	role, ok := s.memberRole(r, gid, uid)
+	if !ok {
 		writeError(w, http.StatusForbidden, "forbidden", "not a guild member")
 		return
 	}
 
 	q := `
-		SELECT id, name, realm, race, class, spec, level, item_level, last_snapshot_at
-		FROM characters WHERE guild_id = $1`
-	args := []any{gid}
-	n := 2
+		SELECT c.id, c.name, c.realm, c.race, c.class, c.spec, c.level, c.item_level, c.last_snapshot_at,
+		       EXISTS(SELECT 1 FROM character_favorites f WHERE f.user_id = $2 AND f.character_id = c.id) AS is_favorite,
+		       (c.owner_user_id IS NOT NULL AND c.owner_user_id = $2) AS is_mine
+		FROM characters c WHERE c.guild_id = $1`
+	args := []any{gid, uid}
+	n := 3
 	if class := r.URL.Query().Get("class"); class != "" {
-		q += ` AND class = $` + itoa(n)
+		q += ` AND c.class = $` + itoa(n)
 		args = append(args, class)
 		n++
 	}
 	if spec := r.URL.Query().Get("spec"); spec != "" {
-		q += ` AND spec = $` + itoa(n)
+		q += ` AND c.spec = $` + itoa(n)
 		args = append(args, spec)
 		n++
 	}
 	if minIlvl := r.URL.Query().Get("min_ilvl"); minIlvl != "" {
 		if v, err := strconv.ParseFloat(minIlvl, 64); err == nil {
-			q += ` AND item_level >= $` + itoa(n)
+			q += ` AND c.item_level >= $` + itoa(n)
 			args = append(args, v)
 			n++
 		}
 	}
 	if prof := r.URL.Query().Get("profession"); prof != "" {
-		// match latest snapshot professions by name (contains)
 		q += ` AND EXISTS (
 			SELECT 1 FROM snapshots s
-			WHERE s.character_id = characters.id
+			WHERE s.character_id = c.id
 			  AND s.payload @> jsonb_build_object('professions', jsonb_build_array(jsonb_build_object('name', $` + itoa(n) + `::text)))
 		)`
 		args = append(args, prof)
@@ -171,13 +185,13 @@ func (s *Server) handleListCharacters(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("has_lockout") == "1" || r.URL.Query().Get("has_lockout") == "true" {
 		q += ` AND EXISTS (
 			SELECT 1 FROM snapshots s
-			WHERE s.character_id = characters.id
+			WHERE s.character_id = c.id
 			  AND jsonb_typeof(s.payload->'lockouts') = 'array'
 			  AND jsonb_array_length(s.payload->'lockouts') > 0
-			  AND s.captured_at = characters.last_snapshot_at
+			  AND s.captured_at = c.last_snapshot_at
 		)`
 	}
-	q += ` ORDER BY name`
+	q += ` ORDER BY is_favorite DESC, c.name`
 
 	rows, err := s.pool.Query(r.Context(), q, args...)
 	if err != nil {
@@ -189,21 +203,39 @@ func (s *Server) handleListCharacters(w http.ResponseWriter, r *http.Request) {
 	list := []map[string]any{}
 	for rows.Next() {
 		var (
-			id, name, realm     string
-			race, class, spec   *string
-			level               *int
-			ilvl                *float64
-			lastSnap            *time.Time
+			id, name, realm   string
+			race, class, spec *string
+			level             *int
+			ilvl              *float64
+			lastSnap          *time.Time
+			fav, mine         bool
 		)
-		if err := rows.Scan(&id, &name, &realm, &race, &class, &spec, &level, &ilvl, &lastSnap); err != nil {
+		if err := rows.Scan(&id, &name, &realm, &race, &class, &spec, &level, &ilvl, &lastSnap, &fav, &mine); err != nil {
 			writeError(w, http.StatusInternalServerError, "server_error", err.Error())
 			return
 		}
-		list = append(list, map[string]any{
+		cid, _ := uuid.Parse(id)
+		if !s.canViewCharacter(r, gid, cid, uid, role) {
+			continue
+		}
+		item := map[string]any{
 			"id": id, "name": name, "realm": realm,
 			"race": race, "class": class, "spec": spec,
 			"level": level, "item_level": ilvl, "last_snapshot_at": lastSnap,
-		})
+			"is_favorite": fav, "is_mine": mine,
+		}
+		if mine {
+			var vis string
+			errVis := s.pool.QueryRow(r.Context(), `
+				SELECT visibility::text FROM character_settings
+				WHERE user_id = $1 AND character_id = $2`, uid, cid,
+			).Scan(&vis)
+			if errVis != nil || vis == "" {
+				vis = "guild"
+			}
+			item["visibility"] = vis
+		}
+		list = append(list, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"characters": list})
 }
@@ -263,17 +295,23 @@ func (s *Server) handleGetCharacter(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "validation_error", "bad character id")
 		return
 	}
-	if _, ok := s.memberRole(r, gid, userIDFrom(r.Context())); !ok {
+	uid := userIDFrom(r.Context())
+	role, ok := s.memberRole(r, gid, uid)
+	if !ok {
 		writeError(w, http.StatusForbidden, "forbidden", "not a guild member")
+		return
+	}
+	if !s.canViewCharacter(r, gid, cid, uid, role) {
+		writeError(w, http.StatusNotFound, "not_found", "character not found")
 		return
 	}
 
 	var (
-		id, name, realm           string
-		race, class, spec, avail  *string
-		level                     *int
-		ilvl                      *float64
-		lastSnap                  *time.Time
+		id, name, realm          string
+		race, class, spec, avail *string
+		level                    *int
+		ilvl                     *float64
+		lastSnap                 *time.Time
 	)
 	err = s.pool.QueryRow(r.Context(), `
 		SELECT id, name, realm, race, class, spec, level, item_level, availability_note, last_snapshot_at
@@ -283,6 +321,11 @@ func (s *Server) handleGetCharacter(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "character not found")
 		return
 	}
+	var fav bool
+	_ = s.pool.QueryRow(r.Context(), `
+		SELECT EXISTS(SELECT 1 FROM character_favorites WHERE user_id = $1 AND character_id = $2)`,
+		uid, cid,
+	).Scan(&fav)
 
 	var (
 		snapID      *string
@@ -301,6 +344,7 @@ func (s *Server) handleGetCharacter(w http.ResponseWriter, r *http.Request) {
 		"race": race, "class": class, "spec": spec,
 		"level": level, "item_level": ilvl,
 		"availability_note": avail, "last_snapshot_at": lastSnap,
+		"is_favorite":       fav,
 	}
 	if snapID != nil && payload != nil {
 		var raw any

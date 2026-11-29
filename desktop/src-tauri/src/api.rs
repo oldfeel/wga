@@ -143,6 +143,222 @@ impl Api {
         .await
     }
 
+    pub async fn ensure_guild(
+        &self,
+        cfg: &AppConfig,
+        flavor: &str,
+        region_key: &str,
+        realm_name: &str,
+        guild_name: &str,
+        is_leader: bool,
+        character_name: &str,
+        message: &str,
+    ) -> Result<Value, String> {
+        self.request(
+            cfg,
+            reqwest::Method::POST,
+            "/guilds/ensure",
+            Some(&serde_json::json!({
+                "flavor": flavor,
+                "region_key": region_key,
+                "realm_name": realm_name,
+                "guild_name": guild_name,
+                "is_leader": is_leader,
+                "character_name": character_name,
+                "message": message
+            })),
+            true,
+        )
+        .await
+    }
+
+    pub async fn get_guild(&self, cfg: &AppConfig, guild_id: &str) -> Result<Value, String> {
+        let path = format!("/guilds/{guild_id}");
+        self.request(cfg, reqwest::Method::GET, &path, None, true)
+            .await
+    }
+
+    pub async fn request_guild_verification(
+        &self,
+        cfg: &AppConfig,
+        guild_id: &str,
+        message: &str,
+    ) -> Result<Value, String> {
+        let path = format!("/guilds/{guild_id}/verification-applications");
+        self.request(
+            cfg,
+            reqwest::Method::POST,
+            &path,
+            Some(&serde_json::json!({ "message": message })),
+            true,
+        )
+        .await
+    }
+
+    pub async fn list_announcements(
+        &self,
+        cfg: &AppConfig,
+        guild_id: &str,
+    ) -> Result<Value, String> {
+        let path = format!("/guilds/{guild_id}/announcements");
+        self.request(cfg, reqwest::Method::GET, &path, None, true)
+            .await
+    }
+
+    pub async fn list_characters(
+        &self,
+        cfg: &AppConfig,
+        guild_id: &str,
+    ) -> Result<Value, String> {
+        let path = format!("/guilds/{guild_id}/characters");
+        self.request(cfg, reqwest::Method::GET, &path, None, true)
+            .await
+    }
+
+    pub async fn get_character_settings(
+        &self,
+        cfg: &AppConfig,
+        guild_id: &str,
+        char_id: &str,
+    ) -> Result<Value, String> {
+        let path = format!("/guilds/{guild_id}/characters/{char_id}/settings");
+        self.request(cfg, reqwest::Method::GET, &path, None, true)
+            .await
+    }
+
+    pub async fn patch_character_settings(
+        &self,
+        cfg: &AppConfig,
+        guild_id: &str,
+        char_id: &str,
+        body: &Value,
+    ) -> Result<Value, String> {
+        let path = format!("/guilds/{guild_id}/characters/{char_id}/settings");
+        self.request(cfg, reqwest::Method::PATCH, &path, Some(body), true)
+            .await
+    }
+
+    pub async fn favorite_character(
+        &self,
+        cfg: &AppConfig,
+        guild_id: &str,
+        char_id: &str,
+    ) -> Result<Value, String> {
+        let path = format!("/guilds/{guild_id}/characters/{char_id}/favorite");
+        self.request(cfg, reqwest::Method::POST, &path, None, true)
+            .await
+    }
+
+    pub async fn unfavorite_character(
+        &self,
+        cfg: &AppConfig,
+        guild_id: &str,
+        char_id: &str,
+    ) -> Result<Value, String> {
+        let path = format!("/guilds/{guild_id}/characters/{char_id}/favorite");
+        self.request(cfg, reqwest::Method::DELETE, &path, None, true)
+            .await
+    }
+
+    pub async fn list_activities(
+        &self,
+        cfg: &AppConfig,
+        guild_id: &str,
+    ) -> Result<Value, String> {
+        let path = format!("/guilds/{guild_id}/activities");
+        self.request(cfg, reqwest::Method::GET, &path, None, true)
+            .await
+    }
+
+    pub async fn create_activity(
+        &self,
+        cfg: &AppConfig,
+        guild_id: &str,
+        title: &str,
+        description: &str,
+        starts_at: &str,
+        slots: Option<&serde_json::Value>,
+        category: Option<&str>,
+        instances: Option<&[String]>,
+    ) -> Result<Value, String> {
+        let path = format!("/guilds/{guild_id}/activities");
+        let mut body = serde_json::json!({
+            "title": title,
+            "description": description,
+            "starts_at": starts_at
+        });
+        if let Some(s) = slots {
+            body["slots"] = s.clone();
+        }
+        if let Some(c) = category {
+            if !c.is_empty() {
+                body["category"] = serde_json::Value::String(c.to_string());
+            }
+        }
+        if let Some(inst) = instances {
+            body["instances"] = serde_json::json!(inst);
+        }
+        self.request(
+            cfg,
+            reqwest::Method::POST,
+            &path,
+            Some(&body),
+            true,
+        )
+        .await
+    }
+
+    pub async fn get_activity(
+        &self,
+        cfg: &AppConfig,
+        activity_id: &str,
+    ) -> Result<Value, String> {
+        let path = format!("/activities/{activity_id}");
+        self.request(cfg, reqwest::Method::GET, &path, None, true)
+            .await
+    }
+
+    pub async fn signup_activity(
+        &self,
+        cfg: &AppConfig,
+        activity_id: &str,
+        status: &str,
+        note: &str,
+        role: Option<&str>,
+    ) -> Result<Value, String> {
+        let path = format!("/activities/{activity_id}/signups");
+        let mut body = serde_json::json!({ "status": status, "note": note });
+        if let Some(r) = role {
+            if !r.is_empty() {
+                body["role"] = serde_json::Value::String(r.to_string());
+            }
+        }
+        self.request(
+            cfg,
+            reqwest::Method::POST,
+            &path,
+            Some(&body),
+            true,
+        )
+        .await
+    }
+
+    pub async fn check_in_activity(
+        &self,
+        cfg: &AppConfig,
+        activity_id: &str,
+    ) -> Result<Value, String> {
+        let path = format!("/activities/{activity_id}/check-in");
+        self.request(
+            cfg,
+            reqwest::Method::POST,
+            &path,
+            Some(&serde_json::json!({})),
+            true,
+        )
+        .await
+    }
+
     pub async fn apply_join_guild(
         &self,
         cfg: &AppConfig,

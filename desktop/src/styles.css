@@ -21,6 +21,108 @@ body {
   min-height: 100vh;
 }
 .app-frame { max-width: 1120px; margin: 0 auto; padding: 16px 20px 28px; }
+.app-frame-wide { max-width: 1280px; }
+.app-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+.app-main { flex: 1; min-width: 0; }
+.char-sidebar {
+  width: 240px;
+  flex-shrink: 0;
+  position: sticky;
+  top: 12px;
+  max-height: calc(100vh - 88px);
+  overflow: auto;
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 10px 12px;
+}
+.char-side-head { margin-bottom: 8px; }
+.char-side-body { display: flex; flex-direction: column; gap: 6px; }
+.char-side-list { display: flex; flex-direction: column; gap: 4px; }
+.char-side-group { margin-bottom: 8px; }
+.char-side-group-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: none;
+  margin: 4px 0 2px;
+}
+.char-side-group-sub {
+  font-size: 0.7rem;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.char-side-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  width: 100%;
+  text-align: left;
+  margin: 0;
+  padding: 6px 28px 6px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+}
+.char-side-item:hover { background: #0f1319; border-color: var(--border); }
+.char-side-item.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.char-side-settings {
+  position: absolute !important;
+  top: 2px;
+  right: 2px;
+  padding: 2px !important;
+  color: var(--muted) !important;
+  opacity: 0.55;
+}
+.char-side-item:hover .char-side-settings,
+.char-side-item.active .char-side-settings {
+  opacity: 1;
+}
+.char-side-settings:hover {
+  color: var(--text) !important;
+  background: color-mix(in srgb, var(--border) 55%, transparent) !important;
+}
+.char-side-name {
+  font-weight: 600;
+  font-size: 0.9rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+.char-side-privacy {
+  font-size: 0.65rem;
+  font-weight: 600;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 4px;
+  line-height: 1.4;
+}
+.char-side-meta, .char-side-guild {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+@media (max-width: 900px) {
+  .app-body { flex-direction: column; }
+  .char-sidebar {
+    width: 100%;
+    position: static;
+    max-height: 220px;
+  }
+}
 button.MuiButton-root { margin-top: 0; }
 .topbar {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;

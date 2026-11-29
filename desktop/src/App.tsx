@@ -9,6 +9,7 @@ import Button from "@mui/material/Button";
 import CircularProgress from "@mui/material/CircularProgress";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
+import CharacterSidebar from "./components/CharacterSidebar";
 import { useConfig } from "./config";
 import { homeRefreshBound, runHomeRefresh } from "./homeRefresh";
 import { pushLog } from "./log";
@@ -18,6 +19,7 @@ const LoginPage = lazy(() => import("./pages/LoginPage"));
 const RegisterPage = lazy(() => import("./pages/RegisterPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 const HomePage = lazy(() => import("./pages/HomePage"));
+const GuildPage = lazy(() => import("./pages/GuildPage"));
 
 function PageFallback() {
   return (
@@ -73,7 +75,7 @@ function Shell({ children }: { children: ReactNode }) {
   }
 
   return (
-    <div className="app-frame">
+    <div className="app-frame app-frame-wide">
       <Stack
         direction="row"
         spacing={1.5}
@@ -104,8 +106,29 @@ function Shell({ children }: { children: ReactNode }) {
           <Typography variant="h6" sx={{ fontWeight: 700 }}>
             WGA Sync
           </Typography>
-          <Typography variant="body2" color="text.secondary">
-            公会同步
+          <Typography
+            variant="body2"
+            color="text.secondary"
+            sx={{
+              cursor: loggedIn ? "pointer" : "default",
+              textDecoration: loggedIn && config?.guild_name ? "underline" : "none",
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!loggedIn) {
+                navigate("/login");
+                return;
+              }
+              navigate("/guild");
+            }}
+          >
+            {config?.guild_name
+              ? `公会 · ${config.guild_name}${
+                  config.guild_membership === "pending_join" ? "（待审核）" : ""
+                }`
+              : loggedIn
+                ? "未关联公会"
+                : "公会同步"}
           </Typography>
         </Stack>
         <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
@@ -153,7 +176,10 @@ function Shell({ children }: { children: ReactNode }) {
           )}
         </Stack>
       </Stack>
-      <main>{children}</main>
+      <div className="app-body">
+        <CharacterSidebar />
+        <main className="app-main">{children}</main>
+      </div>
     </div>
   );
 }
@@ -166,6 +192,7 @@ export default function App() {
         <Suspense fallback={<PageFallback />}>
           <Routes>
             <Route path="/" element={<HomePage />} />
+            <Route path="/guild" element={<GuildPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />
             <Route path="/settings" element={<SettingsPage />} />

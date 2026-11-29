@@ -10,11 +10,12 @@
 | 项 | 决定 |
 |----|------|
 | 账号体系 | 本地账号（用户名 + 密码）；不做 Discord / Battle.net OAuth（MVP） |
-| 进公会 | 按 `(flavor, region_key, realm_name, guild_name)` 查库：无则创建（待认证）、有则申请加入（会长/官员审）；游戏会长可认领（平台管理员审） |
+| 进公会 | 桌面主流程 `POST /guilds/ensure`：规则集已知时自动/手动关联；无公会且游戏会长→创建（待认证、owner）；已存在→非成员写 `pending_join` 入会申请（官员审）；`UNKNOWN` 不创建。仍保留 lookup/认领作管理兜底 |
 | 服务器层级 | 一级 flavor（forever/retail/classic）；二级 region_key（无限服=官方规则集码 `NORMAL`/`PVP`/`RP`/`RP_PVP`/`HARDCORE`，读不出为 `UNKNOWN` 并由用户自选；正式/怀旧为大区）；三级 realm_name |
-| 认证 | 创建后 `pending`；平台管理员认证后显示「已认证」；认领通过默认同时认证 |
-| 角色 | `owner`（会长）/ `officer`（官员）/ `member`（成员）；另有平台 `is_admin`（`ADMIN_USERNAMES`） |
+| 认证 | 创建后 `pending`；会长可申请认证（`verification_requested_at`）；平台管理员终审后「已认证」；认领通过默认同时认证 |
+| 角色 | `owner`（会长）/ `officer`（官员）/ `member`（成员）；另有平台 `is_admin`（`ADMIN_USERNAMES`）；入会前 `pending_join` 仅见公会基础信息与公告 |
 | 一人多公会 | **允许**；请求需带当前 `guild_id` 上下文 |
+| 角色隐私 / 收藏 | `character_settings`（可见性 guild/officers/private、隐藏、上传开关）；收藏仅本会角色，强制 guild 隔离 |
 | Token | Bearer JWT；桌面端与 Web 共用同一套登录 |
 | 邀请码 | 主流程停用；库字段可保留但不对外暴露 |
 

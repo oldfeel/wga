@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import Button from "@mui/material/Button";
 import FormControl from "@mui/material/FormControl";
 import InputLabel from "@mui/material/InputLabel";
@@ -15,7 +16,6 @@ import { pushLog } from "../log";
 import { guildInfoText, snapGuildKey } from "../snapshot";
 import { api } from "../tauri";
 import type {
-  GuildLookup,
   JoinApp,
   MyGuild,
   PendingClaim,
@@ -23,7 +23,23 @@ import type {
   SnapshotPayload,
 } from "../types";
 
-type GuildMode = "none" | "create" | "join" | "claim" | "member";
+const FOREVER_RULESET_LS = "wga.foreverRuleset";
+
+function loadRememberedRuleset() {
+  try {
+    return coerceForeverRegionKey(localStorage.getItem(FOREVER_RULESET_LS) || "");
+  } catch {
+    return "UNKNOWN";
+  }
+}
+
+function rememberRuleset(region: string) {
+  try {
+    localStorage.setItem(FOREVER_RULESET_LS, region);
+  } catch {
+    /* ignore */
+  }
+}
 
 function verificationLabel(status?: string) {
   if (status === "verified") return "已认证";
@@ -33,20 +49,30 @@ function verificationLabel(status?: string) {
 
 export default function GuildPanel({ snap }: { snap: SnapshotPayload | null }) {
   const { config, refresh } = useConfig();
+  const navigate = useNavigate();
   const [guilds, setGuilds] = useState<MyGuild[]>([]);
   const [apps, setApps] = useState<JoinApp[]>([]);
   const [appsGuildId, setAppsGuildId] = useState("");
   const [adminGuilds, setAdminGuilds] = useState<PendingGuild[] | null>(null);
   const [adminClaims, setAdminClaims] = useState<PendingClaim[]>([]);
   const [msg, setMsg] = useState("");
-  const [mode, setMode] = useState<GuildMode>("none");
-  const [lookup, setLookup] = useState<GuildLookup | null>(null);
+  const [busy, setBusy] = useState(false);
   const snapKey = useMemo(() => snapGuildKey(snap), [snap]);
   const snapRegion = snapKey?.region_key || "UNKNOWN";
-  const [regionKey, setRegionKey] = useState(snapRegion);
+  const [regionKey, setRegionKey] = useState(() => {
+    const fromSnap = coerceForeverRegionKey(snapRegion);
+    if (fromSnap !== "UNKNOWN") return fromSnap;
+    return loadRememberedRuleset();
+  });
 
   useEffect(() => {
-    setRegionKey(coerceForeverRegionKey(snapRegion));
+    const fromSnap = coerceForeverRegionKey(snapRegion);
+    if (fromSnap !== "UNKNOWN") {
+      setRegionKey(fromSnap);
+      return;
+    }
+    const remembered = loadRememberedRuleset();
+    if (remembered !== "UNKNOWN") setRegionKey(remembered);
   }, [snapRegion]);
 
   const reload = useCallback(async () => {
@@ -100,116 +126,62 @@ export default function GuildPanel({ snap }: { snap: SnapshotPayload | null }) {
     void reload();
   }, [reload, config?.has_token, config?.username]);
 
-  async function onLookup() {
-    const key = snapGuildKey(snap);
-    if (!key?.guild_name || !key.realm_name) {
-      setMsg("需要带公会字段的本地快照（升级插件 0.1.19+ 后重新快照）");
-      setMode("none");
-      return;
-    }
-    const region =
-      key.flavor === "forever"
-        ? coerceForeverRegionKey(regionKey)
-        : regionKey.trim() || key.region_key;
-    if (key.flavor === "forever" && region === "UNKNOWN") {
-      setMsg("请先选择无限服规则集（普通 / PvP / 角色扮演…），再查询");
-      setMode("none");
-      return;
-    }
-    try {
-      const r = await api.lookupGuild({
-        flavor: key.flavor,
-        regionKey: region,
-        realmName: key.realm_name,
-        guildName: key.guild_name,
-      });
-      const merged: GuildLookup = { ...key, region_key: region, ...r };
-      setLookup(merged);
-      if (r.status === "not_found") {
-        setMsg(`未找到「${key.guild_name}」，可创建（创建后待管理员认证）`);
-        setMode("create");
-      } else if (r.is_member) {
-        setMsg(
-          `已在公会「${r.name}」· ${r.role} · ${
-            r.verification_status === "verified" ? "已认证" : "待认证"
-          }`
-        );
-        setMode("member");
-        if (r.id && r.name) {
-          await api.selectGuild(r.id, r.name);
-          await reload();
-        }
-      } else if (key.is_leader && !r.is_owner) {
-        setMsg(`公会「${r.name}」已被创建。你是游戏会长，可申请认领（需管理员审核）`);
-        setMode("claim");
-      } else {
-        setMsg(`公会「${r.name}」已存在，可申请加入（需会长审核）`);
-        setMode("join");
+  const runEnsure = useCallback(
+    async (pickedRegion?: string) => {
+      const key = snapGuildKey(snap);
+      if (!key?.guild_name || !key.realm_name) {
+        setMsg("需要带公会字段的本地快照（升级插件后重新 /wga）");
+        return;
       }
-    } catch (e) {
-      setMsg("查询失败: " + String(e));
-      setMode("none");
-    }
-  }
-
-  async function onCreate() {
-    const key = snapGuildKey(snap);
-    if (!key) return;
-    const region =
-      key.flavor === "forever"
-        ? coerceForeverRegionKey(regionKey)
-        : regionKey.trim() || key.region_key;
-    if (key.flavor === "forever" && region === "UNKNOWN") {
-      setMsg("创建前请选择规则集");
-      return;
-    }
-    try {
-      await api.createGuild({
-        name: key.guild_name,
-        flavor: key.flavor,
-        regionKey: region,
-        realmName: key.realm_name,
-      });
-      await reload();
-      setMsg("已创建，状态：待认证");
-      setMode("member");
-    } catch (e) {
-      window.alert("创建失败: " + e);
-    }
-  }
-
-  async function onJoin() {
-    if (!lookup?.id) return;
-    try {
-      await api.applyJoinGuild(lookup.id, "");
-      setMsg("已提交入会申请");
-      setMode("none");
-    } catch (e) {
-      window.alert("申请失败: " + e);
-    }
-  }
-
-  async function onClaim() {
-    const key = snapGuildKey(snap);
-    if (!lookup?.id || !key) return;
-    try {
-      await api.applyClaimGuild({
-        guildId: lookup.id,
-        characterName: key.character_name,
-        realmName: key.realm_name,
-        isLeader: true,
-        message: "",
-      });
-      setMsg("已提交认领申请");
-      setMode("none");
-    } catch (e) {
-      window.alert("认领失败: " + e);
-    }
-  }
+      if (!config?.has_token) {
+        setMsg("请先登录");
+        return;
+      }
+      const region =
+        key.flavor === "forever"
+          ? coerceForeverRegionKey(pickedRegion ?? regionKey)
+          : (pickedRegion ?? regionKey).trim() || key.region_key;
+      if (key.flavor === "forever" && region === "UNKNOWN") {
+        setMsg("请先选择无限服规则集（普通 / PvP / …），再关联公会");
+        return;
+      }
+      setBusy(true);
+      try {
+        rememberRuleset(region);
+        const r = await api.ensureGuild({
+          flavor: key.flavor,
+          regionKey: region,
+          realmName: key.realm_name,
+          guildName: key.guild_name,
+          isLeader: key.is_leader,
+          characterName: key.character_name,
+        });
+        await reload();
+        if (r.membership === "pending_join") {
+          setMsg(`已提交入会申请「${r.name}」，等待官员审核`);
+        } else {
+          setMsg(`已关联公会「${r.name}」`);
+        }
+      } catch (e) {
+        const raw = String(e);
+        const notFound =
+          /guild_not_found|does not exist|wait for guild master/i.test(raw);
+        setMsg(
+          notFound
+            ? "云端还没有这个公会。需要游戏会长先用会长角色关联一次；若你是会长但插件未标会长，可再点一次「按快照关联公会」。"
+            : "关联失败: " + raw
+        );
+        pushLog("error", "ensure 公会失败: " + raw);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [snap, config?.has_token, regionKey, reload]
+  );
 
   async function onSelect(g: MyGuild) {
     try {
-      await api.selectGuild(g.id, g.name);
+      await api.selectGuild(g.id, g.name, "member");
       await reload();
     } catch (e) {
       pushLog("error", String(e));
@@ -232,16 +204,44 @@ export default function GuildPanel({ snap }: { snap: SnapshotPayload | null }) {
     await reload();
   }
 
+  const membershipHint =
+    config?.guild_membership === "pending_join"
+      ? "（待审核）"
+      : config?.guild_membership === "member"
+        ? ""
+        : "";
   const currentLabel = config?.guild_name
-    ? config.guild_name
+    ? `${config.guild_name}${membershipHint}`
     : config?.guild_id || "未选择";
+  const effectiveRegion = coerceForeverRegionKey(regionKey);
+  const needsRuleset =
+    !!snapKey?.guild_name &&
+    snapKey.flavor === "forever" &&
+    effectiveRegion === "UNKNOWN" &&
+    !config?.guild_name;
 
   return (
     <section className="card">
       <h2>公会</h2>
       <p>
-        当前：<strong>{currentLabel}</strong>
+        当前：
+        <strong
+          style={{
+            cursor: config?.guild_id ? "pointer" : "default",
+            textDecoration: config?.guild_id ? "underline" : "none",
+          }}
+          onClick={() => {
+            if (config?.guild_id) navigate("/guild");
+          }}
+        >
+          {currentLabel}
+        </strong>
       </p>
+      {needsRuleset ? (
+        <p className="hint" style={{ color: "var(--mui-palette-warning-main, #b26a00)" }}>
+          快照里有公会「{snapKey?.guild_name}」，但规则集未知。先选规则集（与游戏内一致），会自动关联。
+        </p>
+      ) : null}
       <div id="guildList">
         {guilds.map((g) => (
           <button
@@ -262,8 +262,13 @@ export default function GuildPanel({ snap }: { snap: SnapshotPayload | null }) {
         <Select
           labelId="forever-ruleset-label"
           label="无限服规则集"
-          value={coerceForeverRegionKey(regionKey)}
-          onChange={(e) => setRegionKey(String(e.target.value))}
+          value={effectiveRegion}
+          onChange={(e) => {
+            const next = coerceForeverRegionKey(String(e.target.value));
+            setRegionKey(next);
+            rememberRuleset(next);
+            if (next !== "UNKNOWN") void runEnsure(next);
+          }}
         >
           {FOREVER_RULESETS.map((r) => (
             <MenuItem key={r.value} value={r.value}>
@@ -274,25 +279,19 @@ export default function GuildPanel({ snap }: { snap: SnapshotPayload | null }) {
         </Select>
       </FormControl>
       <p className="hint" style={{ marginTop: 6 }}>
-        插件常读不出规则集（显示「{foreverRulesetLabel(snapRegion)}」）。查询/创建公会以这里选择为准，须与游戏内一致。
+        插件常读不出规则集（显示「{foreverRulesetLabel(snapRegion)}」）。以这里选择为准，须与游戏内一致。
       </p>
       <Stack direction="row" spacing={1} sx={{ mt: 1, flexWrap: "wrap" }}>
-        <Button variant="outlined" onClick={() => void onLookup()}>
-          按快照查询
+        <Button
+          variant="contained"
+          disabled={busy}
+          onClick={() => void runEnsure()}
+        >
+          {busy ? "关联中…" : "按快照关联公会"}
         </Button>
-        {mode === "create" ? (
-          <Button variant="contained" onClick={() => void onCreate()}>
-            创建公会
-          </Button>
-        ) : null}
-        {mode === "join" ? (
-          <Button variant="contained" onClick={() => void onJoin()}>
-            申请加入
-          </Button>
-        ) : null}
-        {mode === "claim" ? (
-          <Button variant="contained" onClick={() => void onClaim()}>
-            申请认领
+        {config?.guild_id ? (
+          <Button variant="outlined" onClick={() => navigate("/guild")}>
+            打开公会页
           </Button>
         ) : null}
       </Stack>

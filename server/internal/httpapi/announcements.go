@@ -14,9 +14,12 @@ func (s *Server) handleListAnnouncements(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "validation_error", "bad guild id")
 		return
 	}
-	if _, ok := s.memberRole(r, gid, userIDFrom(r.Context())); !ok {
-		writeError(w, http.StatusForbidden, "forbidden", "not a guild member")
-		return
+	uid := userIDFrom(r.Context())
+	if _, ok := s.memberRole(r, gid, uid); !ok {
+		if _, pending := s.pendingJoinApp(r, gid, uid); !pending {
+			writeError(w, http.StatusForbidden, "forbidden", "not a guild member")
+			return
+		}
 	}
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT a.id, a.title, a.body, a.created_by, u.username, a.created_at, a.updated_at

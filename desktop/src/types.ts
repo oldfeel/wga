@@ -7,7 +7,123 @@ export type PublicConfig = {
   username: string;
   guild_id: string;
   guild_name: string;
+  guild_membership?: string;
   has_token: boolean;
+  active_character_id?: number | null;
+  character_list_group?: string;
+};
+
+export type GuildDetail = {
+  id: string;
+  name: string;
+  verification_status?: string;
+  verification_requested?: boolean;
+  flavor?: string;
+  region_key?: string;
+  realm_name?: string;
+  membership?: string;
+  role?: string;
+  join_application_id?: string;
+};
+
+export type GuildAnnouncement = {
+  id: string;
+  title: string;
+  body: string;
+  created_at?: string;
+};
+
+export type GuildCharacterRow = {
+  id: string;
+  name: string;
+  realm?: string;
+  class?: string;
+  spec?: string;
+  item_level?: number;
+  is_favorite?: boolean;
+  is_mine?: boolean;
+  visibility?: string;
+};
+
+export type ActivitySlots = {
+  tank: number;
+  healer: number;
+  dps: number;
+};
+
+/** dungeon=地下城 quest=任务 battleground=战场 custom=自定义 */
+export type ActivityCategory = "dungeon" | "quest" | "battleground" | "custom";
+
+export type GuildActivity = {
+  id: string;
+  title: string;
+  starts_at: string;
+  status: string;
+  description?: string;
+  slots?: ActivitySlots;
+  category?: ActivityCategory | string;
+  /** Forever 地下城 id 列表（category=dungeon） */
+  instances?: string[];
+};
+
+export type ActivitySignup = {
+  id: string;
+  user_id: string;
+  character_id?: string | null;
+  status: string;
+  role?: string | null;
+  note?: string | null;
+  signed_at?: string;
+  checked_in_at?: string | null;
+  username?: string;
+  display_name?: string | null;
+};
+
+export type ActivityDetail = {
+  id: string;
+  guild_id: string;
+  title: string;
+  description?: string | null;
+  starts_at: string;
+  ends_at?: string | null;
+  status: string;
+  category?: ActivityCategory | string;
+  instances?: string[];
+  slots?: ActivitySlots;
+  signups: ActivitySignup[];
+  roster?: unknown[];
+};
+
+export type CharacterSettings = {
+  character_id: string;
+  visibility: string;
+  hidden: boolean;
+  upload_enabled: boolean;
+};
+
+export type EnsureGuildResult = GuildDetail & {
+  join_application_id?: string;
+};
+
+export type LocalCharacter = {
+  id: number;
+  flavor: string;
+  region_key: string;
+  realm: string;
+  name: string;
+  guild_name?: string | null;
+  class?: string | null;
+  spec?: string | null;
+  level?: number | null;
+  item_level?: number | null;
+  captured_at?: string | null;
+  addon_version?: string | null;
+  content_hash?: string | null;
+  updated_at?: string | null;
+  addon_char_key?: string | null;
+  /** guild=公开(本会) | officers | private=隐私 */
+  visibility?: string;
+  upload_enabled?: boolean;
 };
 
 export type LogRow = { level: string; message: string; at: string };
@@ -117,8 +233,9 @@ export type SnapshotPayload = {
 };
 
 export type LocalSnapshot = {
-  path: string;
+  path?: string;
   hash: string;
+  character_id?: number;
   payload: SnapshotPayload;
 };
 

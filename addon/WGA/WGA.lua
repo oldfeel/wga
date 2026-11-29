@@ -6,7 +6,7 @@
 
 local ADDON_NAME = ...
 WGA = WGA or {}
-WGA.VERSION = "0.1.29"
+WGA.VERSION = "0.1.33"
 
 local DEFAULT_AUTO_MINUTES = 2
 local MIN_AUTO_MINUTES = 1
@@ -26,6 +26,23 @@ local function defaults()
   WGADB = WGADB or {}
   WGADB.snapshots = nil
   WGADB.last = WGADB.last or nil
+  WGADB.chars = WGADB.chars or {}
+  -- 旧版只有 last：迁入 chars，便于同账号多角色
+  if WGADB.last and type(WGADB.last) == "table" and WGADB.last.character then
+    local empty = true
+    for _ in pairs(WGADB.chars) do
+      empty = false
+      break
+    end
+    if empty and WGA.CharStorageKey then
+      local key = WGA.CharStorageKey(WGADB.last)
+      WGADB.chars[key] = WGADB.last
+      WGADB.last_char_key = key
+      if WGA.EncodeJson then
+        WGADB.chars_json = WGA.EncodeJson(WGADB.chars)
+      end
+    end
+  end
   WGADB.disclaimer_seen = WGADB.disclaimer_seen or false
   if WGADB.auto_save == nil then
     WGADB.auto_save = true
@@ -208,7 +225,46 @@ SlashCmdList["WGA"] = function(msg)
     print("|cff33ff99WGA|r /wga auto 2 — 变化后延迟写入的分钟数（1–120）")
     print("|cff33ff99WGA|r /wga flush on|off — 手动快照后是否自动 Reload（默认 on）")
     print("|cff33ff99WGA|r /wga last — 最近快照摘要")
+    print("|cff33ff99WGA|r /wga roster — 打印在线会员（不写盘）")
+    print("|cff33ff99WGA|r /wga roster all — 打印全部会员（不写盘）")
+    print("|cff33ff99WGA|r /wga roster save — 手动保存组织+名册到本地（千人公会可能稍卡）")
+    print("|cff33ff99WGA|r /wga alts — 同版本其它角色（本地 chars）")
     print("|cff33ff99WGA|r /wga export — 打印最近 JSON")
+    return
+  end
+  if msg == "roster" or msg:match("^roster%s") then
+    local arg = msg:match("^roster%s+(.+)$")
+    if arg == "save" or arg == "snap" or arg == "capture" then
+      if not WGA.CaptureGuildRoster then
+        print("|cffff6666WGA|r 名册保存未加载")
+        return
+      end
+      local willReload = WGA.ShouldReloadAfterSnap and WGA.ShouldReloadAfterSnap()
+      local ok, payloadOrErr = pcall(WGA.CaptureGuildRoster, {
+        announce = true,
+        will_reload = willReload,
+      })
+      if not ok then
+        print("|cffff6666WGA|r 保存名册失败: " .. tostring(payloadOrErr))
+        return
+      end
+      if not payloadOrErr then
+        print("|cff33ff99WGA|r 未入会，无法保存名册")
+        return
+      end
+      if willReload then
+        WGA.FlushToDisk("公会名册")
+      end
+      return
+    end
+    if WGA.PrintGuildRoster then
+      WGA.PrintGuildRoster({
+        online_only = not (arg == "all" or arg == "full"),
+        limit = (arg == "all" or arg == "full") and 500 or 80,
+      })
+    else
+      print("|cffff6666WGA|r 名册功能未加载")
+    end
     return
   end
   if msg == "config" or msg == "ui" or msg == "options" then
@@ -216,6 +272,29 @@ SlashCmdList["WGA"] = function(msg)
       WGA.ToggleConfig()
     else
       print("|cffff6666WGA|r 配置界面未加载")
+    end
+    return
+  end
+  if msg == "alts" or msg == "chars" or msg == "characters" then
+    defaults()
+    if WGA.ToggleAlts then
+      WGA.ToggleAlts()
+    else
+      local list = WGA.ListAltSummaries and select(1, WGA.ListAltSummaries(true)) or {}
+      if #list == 0 then
+        print("|cff33ff99WGA|r 尚无其它角色存档（各号 /wga snapshot 后会累加）")
+        return
+      end
+      print(string.format("|cff33ff99WGA|r 同版本角色 %d 个：", #list))
+      for _, a in ipairs(list) do
+        print(string.format(
+          "  %s-%s · %s · ilvl %s · %s",
+          tostring(a.name), tostring(a.realm),
+          tostring(a.guild_name or "无公会"),
+          tostring(a.item_level or "?"),
+          tostring(a.captured_at or "?")
+        ))
+      end
     end
     return
   end

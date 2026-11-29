@@ -77,20 +77,87 @@ local function refreshConfig()
   end
 end
 
+local function clearFrameFocus(f)
+  if not f then return end
+  if f.intervalBox and f.intervalBox.ClearFocus then
+    pcall(function() f.intervalBox:ClearFocus() end)
+  end
+  if f.GetChildren then
+    local kids = { f:GetChildren() }
+    for _, child in ipairs(kids) do
+      if child and child.ClearFocus then
+        pcall(function() child:ClearFocus() end)
+      end
+    end
+  end
+end
+
+local function closeFrameSafe(f)
+  if not f then return end
+  clearFrameFocus(f)
+  -- 战斗中模板自带 CloseButton 偶发关不掉：强制 Hide
+  pcall(function() f:Hide() end)
+end
+
+local function wireCloseable(f, name)
+  if not f then return end
+  f:EnableKeyboard(true)
+  if f.SetPropagateKeyboardInput then
+    pcall(function() f:SetPropagateKeyboardInput(false) end)
+  end
+  f:SetScript("OnKeyDown", function(self, key)
+    if key == "ESCAPE" then
+      closeFrameSafe(self)
+      if self.SetPropagateKeyboardInput then
+        pcall(function() self:SetPropagateKeyboardInput(false) end)
+      end
+    elseif self.SetPropagateKeyboardInput then
+      pcall(function() self:SetPropagateKeyboardInput(true) end)
+    end
+  end)
+  if f.CloseButton then
+    f.CloseButton:SetScript("OnClick", function()
+      closeFrameSafe(f)
+    end)
+  end
+  -- Esc 关闭（UISpecialFrames）
+  if name and UISpecialFrames then
+    local found = false
+    for _, n in ipairs(UISpecialFrames) do
+      if n == name then found = true break end
+    end
+    if not found then
+      table.insert(UISpecialFrames, name)
+    end
+  end
+  f:SetScript("OnDragStart", function(self)
+    if InCombatLockdown and InCombatLockdown() then
+      return
+    end
+    self:StartMoving()
+  end)
+  f:SetScript("OnDragStop", function(self)
+    self:StopMovingOrSizing()
+  end)
+  f:SetScript("OnHide", function(self)
+    clearFrameFocus(self)
+  end)
+end
+
 local function createConfig()
   if config then return config end
 
   local f = CreateFrame("Frame", "WGAConfigFrame", UIParent, "BasicFrameTemplateWithInset")
-  f:SetSize(340, 300)
+  f:SetSize(340, 360)
   f:SetPoint("CENTER")
   f:SetFrameStrata("DIALOG")
+  f:SetToplevel(true)
   f:SetMovable(true)
   f:EnableMouse(true)
   f:RegisterForDrag("LeftButton")
-  f:SetScript("OnDragStart", f.StartMoving)
-  f:SetScript("OnDragStop", f.StopMovingOrSizing)
   f:Hide()
   f:SetScript("OnShow", refreshConfig)
+  wireCloseable(f, "WGAConfigFrame")
 
   if f.TitleText then
     f.TitleText:SetText("WGA 公会助手")
@@ -162,6 +229,35 @@ local function createConfig()
     end
     refreshConfig()
   end)
+
+  local rosterBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+  rosterBtn:SetSize(140, 24)
+  rosterBtn:SetPoint("LEFT", snapBtn, "RIGHT", 8, 0)
+  rosterBtn:SetText("同步公会信息")
+  rosterBtn:SetScript("OnClick", function()
+    if InCombatLockdown and InCombatLockdown() then
+      print("|cffff6666WGA|r 战斗中请稍后再同步公会信息")
+      return
+    end
+    if not WGA.CaptureGuildRoster then
+      print("|cffff6666WGA|r 公会同步未加载")
+      return
+    end
+    local ok, payloadOrErr = pcall(WGA.CaptureGuildRoster, {
+      announce = true,
+      will_reload = false,
+    })
+    if not ok then
+      print("|cffff6666WGA|r 同步失败: " .. tostring(payloadOrErr))
+      return
+    end
+    if not payloadOrErr then
+      print("|cff33ff99WGA|r 未入会，无法同步")
+      return
+    end
+    print("|cff33ff99WGA|r 公会组织/会员已写入内存，请 /reload 落盘供桌面端读取")
+    refreshConfig()
+  end)
   y = y - 34
 
   local hideMini = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
@@ -184,7 +280,7 @@ local function createConfig()
   tip:SetPoint("BOTTOMRIGHT", -16, 16)
   tip:SetJustifyH("LEFT")
   tip:SetJustifyV("BOTTOM")
-  tip:SetText("小地图：左键配置 · 右键快照 · 拖拽移动\n命令：/wga config")
+  tip:SetText("小地图：左键配置 · 右键快照 · 拖拽移动\nEsc/右上角关闭；命令：/wga config")
 
   local status = f:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
   status:SetPoint("BOTTOMLEFT", tip, "TOPLEFT", 0, 12)
@@ -200,7 +296,7 @@ end
 function WGA.ToggleConfig()
   local f = createConfig()
   if f:IsShown() then
-    f:Hide()
+    closeFrameSafe(f)
   else
     if f.hideMini then
       f.hideMini:SetChecked(ensureDB().hide and true or false)
@@ -287,5 +383,125 @@ function WGA.InitUI()
     btn:Hide()
   else
     btn:Show()
+  end
+end
+
+-- 同版本角色列表（最小可用）
+local altsFrame
+
+local function refreshAlts()
+  local f = altsFrame
+  if not f or not f.lines then return end
+  for _, line in ipairs(f.lines) do
+    line:Hide()
+  end
+  local list = {}
+  if WGA.ListAltSummaries then
+    list = select(1, WGA.ListAltSummaries(true)) or {}
+  end
+  f.title:SetText(string.format("WGA 同版本角色（%d）", #list))
+  if #list == 0 then
+    f.empty:SetText("尚无存档。各角色执行 /wga snapshot 后会累加到本账号。")
+    f.empty:Show()
+    f.detail:SetText("")
+    return
+  end
+  f.empty:Hide()
+  for i, a in ipairs(list) do
+    local line = f.lines[i]
+    if not line then
+      line = CreateFrame("Button", nil, f.scrollChild)
+      line:SetSize(360, 22)
+      line:SetPoint("TOPLEFT", 0, -((i - 1) * 24))
+      line.text = line:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      line.text:SetPoint("LEFT", 4, 0)
+      line.text:SetPoint("RIGHT", -4, 0)
+      line.text:SetJustifyH("LEFT")
+      line:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+      line:SetScript("OnClick", function(self)
+        local d = self.data
+        if not d then return end
+        local eqNames = {}
+        for _, e in ipairs(d.equipment or {}) do
+          if e.name then eqNames[#eqNames + 1] = e.name end
+        end
+        local loadout = ""
+        if d.talents and d.talents.loadout_string then
+          loadout = tostring(d.talents.loadout_string)
+          if #loadout > 80 then loadout = loadout:sub(1, 80) .. "…" end
+        end
+        f.detail:SetText(string.format(
+          "%s-%s\n%s · Lv%s · ilvl %s\n公会：%s\n规则集：%s\n采集：%s\n装备：%s\n天赋串：%s",
+          tostring(d.name), tostring(d.realm),
+          tostring(d.class or "?"), tostring(d.level or "?"), tostring(d.item_level or "?"),
+          tostring(d.guild_name or "无"),
+          tostring(d.region_key or "?"),
+          tostring(d.captured_at or "?"),
+          (#eqNames > 0) and table.concat(eqNames, "、") or "无",
+          loadout ~= "" and loadout or "无"
+        ))
+      end)
+      f.lines[i] = line
+    else
+      line:SetPoint("TOPLEFT", 0, -((i - 1) * 24))
+    end
+    line.data = a
+    line.text:SetText(string.format(
+      "%s-%s · %s · ilvl %s",
+      tostring(a.name), tostring(a.realm),
+      tostring(a.guild_name or "无公会"),
+      tostring(a.item_level or "?")
+    ))
+    line:Show()
+  end
+  f.scrollChild:SetHeight(math.max(120, #list * 24))
+end
+
+function WGA.ToggleAlts()
+  if not altsFrame then
+    local f = CreateFrame("Frame", "WGAAltsFrame", UIParent, "BasicFrameTemplateWithInset")
+    f:SetSize(420, 420)
+    f:SetPoint("CENTER")
+    f:SetFrameStrata("DIALOG")
+    f:SetToplevel(true)
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:Hide()
+    wireCloseable(f, "WGAAltsFrame")
+    f.TitleText:SetText("WGA 角色")
+    f.title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    f.title:SetPoint("TOPLEFT", 12, -32)
+    f.title:SetText("WGA 同版本角色")
+
+    local scroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 12, -52)
+    scroll:SetPoint("BOTTOMRIGHT", -30, 140)
+    local child = CreateFrame("Frame", nil, scroll)
+    child:SetSize(360, 120)
+    scroll:SetScrollChild(child)
+    f.scroll = scroll
+    f.scrollChild = child
+    f.lines = {}
+
+    f.empty = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    f.empty:SetPoint("TOPLEFT", scroll, "TOPLEFT", 4, -4)
+    f.empty:SetPoint("RIGHT", scroll, "RIGHT", -4, 0)
+    f.empty:SetJustifyH("LEFT")
+
+    f.detail = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    f.detail:SetPoint("TOPLEFT", scroll, "BOTTOMLEFT", 0, -8)
+    f.detail:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 12)
+    f.detail:SetJustifyH("LEFT")
+    f.detail:SetJustifyV("TOP")
+    f.detail:SetWordWrap(true)
+
+    altsFrame = f
+  end
+  if altsFrame:IsShown() then
+    closeFrameSafe(altsFrame)
+  else
+    refreshAlts()
+    altsFrame:Show()
   end
 end

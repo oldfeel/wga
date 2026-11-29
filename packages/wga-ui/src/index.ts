@@ -23,4 +23,10 @@ export {
   foreverRulesetLabel,
   type ForeverRuleset,
 } from "./rulesets";
+export {
+  FOREVER_DUNGEONS,
+  foreverDungeonById,
+  foreverDungeonNames,
+  type ForeverDungeon,
+} from "./foreverDungeons";
 

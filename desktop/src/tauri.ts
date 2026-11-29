@@ -9,7 +9,15 @@ import type {
   PendingClaim,
   PendingGuild,
   PublicConfig,
+  CharacterSettings,
+  EnsureGuildResult,
+  ActivityDetail,
+  GuildActivity,
+  GuildAnnouncement,
+  GuildCharacterRow,
+  GuildDetail,
   GuildLookup,
+  LocalCharacter,
 } from "./types";
 
 function ensureInvoke() {
@@ -64,8 +72,91 @@ export const api = {
     realmName: string;
     guildName: string;
   }) => invoke<GuildLookup>("lookup_guild", body),
-  selectGuild: (id: string, name: string) =>
-    invoke<unknown>("select_guild", { id, name }),
+  selectGuild: (id: string, name: string, membership?: string) =>
+    invoke<PublicConfig>("select_guild", { id, name, membership: membership ?? null }),
+  ensureGuild: (body: {
+    flavor: string;
+    regionKey: string;
+    realmName: string;
+    guildName: string;
+    isLeader: boolean;
+    characterName: string;
+    message?: string;
+  }) =>
+    invoke<EnsureGuildResult>("ensure_guild", {
+      flavor: body.flavor,
+      regionKey: body.regionKey,
+      realmName: body.realmName,
+      guildName: body.guildName,
+      isLeader: body.isLeader,
+      characterName: body.characterName,
+      message: body.message ?? null,
+    }),
+  getGuild: (guildId: string) => invoke<GuildDetail>("get_guild", { guildId }),
+  requestGuildVerification: (guildId: string, message: string) =>
+    invoke<unknown>("request_guild_verification", { guildId, message }),
+  listAnnouncements: (guildId: string) =>
+    invoke<{ announcements: GuildAnnouncement[] }>("list_announcements", {
+      guildId,
+    }),
+  listCharacters: (guildId: string) =>
+    invoke<{ characters: GuildCharacterRow[] }>("list_guild_characters", {
+      guildId,
+    }),
+  getCharacterSettings: (guildId: string, charId: string) =>
+    invoke<CharacterSettings>("get_character_settings", { guildId, charId }),
+  patchCharacterSettings: (
+    guildId: string,
+    charId: string,
+    body: { visibility?: string; hidden?: boolean; uploadEnabled?: boolean }
+  ) =>
+    invoke<CharacterSettings>("patch_character_settings", {
+      guildId,
+      charId,
+      visibility: body.visibility ?? null,
+      hidden: body.hidden ?? null,
+      uploadEnabled: body.uploadEnabled ?? null,
+    }),
+  favoriteCharacter: (guildId: string, charId: string) =>
+    invoke<unknown>("favorite_character", { guildId, charId }),
+  unfavoriteCharacter: (guildId: string, charId: string) =>
+    invoke<unknown>("unfavorite_character", { guildId, charId }),
+  listActivities: (guildId: string) =>
+    invoke<{ activities: GuildActivity[] }>("list_activities", { guildId }),
+  createActivity: (
+    guildId: string,
+    title: string,
+    description: string,
+    startsAt: string,
+    slots?: { tank: number; healer: number; dps: number },
+    category?: string,
+    instances?: string[]
+  ) =>
+    invoke<unknown>("create_activity", {
+      guildId,
+      title,
+      description,
+      startsAt,
+      slots: slots ?? null,
+      category: category ?? null,
+      instances: instances ?? null,
+    }),
+  getActivity: (activityId: string) =>
+    invoke<ActivityDetail>("get_activity", { activityId }),
+  signupActivity: (
+    activityId: string,
+    status: string,
+    note: string,
+    role?: string
+  ) =>
+    invoke<unknown>("signup_activity", {
+      activityId,
+      status,
+      note,
+      role: role ?? null,
+    }),
+  checkInActivity: (activityId: string) =>
+    invoke<unknown>("check_in_activity", { activityId }),
   createGuild: (body: {
     name: string;
     flavor: string;
@@ -93,6 +184,25 @@ export const api = {
   adminDecideClaim: (appId: string, decision: string) =>
     invoke<unknown>("admin_decide_claim", { appId, decision }),
   getLocalSnapshot: () => invoke<LocalSnapshot>("get_local_snapshot"),
+  listLocalCharacters: () =>
+    invoke<{ characters: LocalCharacter[]; active_character_id?: number | null }>(
+      "list_local_characters"
+    ),
+  setLocalCharacterPrivacy: (
+    characterId: number,
+    visibility: string,
+    uploadEnabled: boolean
+  ) =>
+    invoke<{ character_id: number; visibility: string; upload_enabled: boolean }>(
+      "set_local_character_privacy",
+      { characterId, visibility, uploadEnabled }
+    ),
+  getLocalCharacterSnapshot: (characterId: number) =>
+    invoke<LocalSnapshot>("get_local_character_snapshot", { characterId }),
+  setActiveCharacter: (characterId: number) =>
+    invoke<PublicConfig>("set_active_character", { characterId }),
+  setCharacterListGroup: (group: string) =>
+    invoke<PublicConfig>("set_character_list_group", { group }),
   uploadNow: () => invoke<unknown>("upload_now"),
   uploadPath: (path: string) => invoke<unknown>("upload_path", { path }),
   resolveEquipIcon: (iconFileId: number) =>
