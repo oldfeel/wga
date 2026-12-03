@@ -233,6 +233,8 @@ export const api = {
     invoke<PublicConfig>("set_forever_region_key", { regionKey }),
   uploadNow: () => invoke<unknown>("upload_now"),
   uploadPath: (path: string) => invoke<unknown>("upload_path", { path }),
+  syncActivityBridge: () =>
+    invoke<{ ok: boolean; message: string }>("sync_activity_bridge"),
   resolveEquipIcon: (iconFileId: number) =>
     invoke<IconSrc | null>("resolve_equip_icon", {
       icon: null,

@@ -32,12 +32,6 @@ type HostOption = {
   level?: number | null;
 };
 
-function roleAtLeast(role: string | undefined, min: "officer" | "owner") {
-  if (!role) return false;
-  if (min === "owner") return role === "owner";
-  return role === "owner" || role === "officer";
-}
-
 const DEFAULT_SLOTS: ActivitySlots = { tank: 2, healer: 4, dps: 14 };
 const DUNGEON_SLOTS: ActivitySlots = { tank: 1, healer: 1, dps: 3 };
 const CATEGORY_OPTIONS: { value: ActivityCategory; label: string }[] = [
@@ -82,8 +76,8 @@ export default function CreateActivityPage() {
         await api.selectGuild(g.id, g.name, g.membership || "member");
         await refresh();
       }
-      if (g.membership !== "member" || !roleAtLeast(g.role, "officer")) {
-        setMsg("需要公会官员或会长才能创建活动");
+      if (g.membership !== "member") {
+        setMsg("需要已加入公会的成员才能创建活动");
         setAllowed(false);
         setReady(true);
         return;

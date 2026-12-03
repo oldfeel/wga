@@ -69,3 +69,14 @@
 | 开发（Windows） | 本机 PostgreSQL + `go run` + `pnpm dev` + `tauri dev` |
 | 生产（Ubuntu 1C2G） | `apt` 装 PostgreSQL + Go 二进制（systemd）+ Nginx 静态前端 |
 | 玩家端 | Lua 插件 + Tauri 桌面端（不上服务器） |
+
+## 7. 公会活动（插件优先）
+
+| 项 | 决定 |
+|----|------|
+| UX | **游戏内插件为主入口**（创建/列表/报名/签到）；桌面托盘为同步管道；Web/桌面窗为补充 |
+| 真相源 | 自托管 Go API + PostgreSQL；见 [activity-bridge.md](activity-bridge.md) |
+| 可见范围 | **仅本公会**活动数据 |
+| 创建权限 | 任意正式 `member+`（集合石式开组）；编辑/取消 = 主持人所属用户或 `officer+` |
+| 集合石 | **不对接、不拉取** MeetingStone / `C_LFGList`；UI 可参考观感与信息架构，禁止复制源码/资源 |
+| P2P | 不以公会 `SendAddonMessage` 作为活动权威 |

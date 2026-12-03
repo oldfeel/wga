@@ -6,7 +6,7 @@
 
 local ADDON_NAME = ...
 WGA = WGA or {}
-WGA.VERSION = "0.1.35"
+WGA.VERSION = "0.1.42"
 
 local DEFAULT_AUTO_MINUTES = 2
 local MIN_AUTO_MINUTES = 1
@@ -69,6 +69,9 @@ local function defaults()
   if WGADB.auto_reload_on_snap == nil then
     WGADB.auto_reload_on_snap = true
   end
+  WGADB.activity_outbox = WGADB.activity_outbox or {}
+  WGADB.activity_cache = WGADB.activity_cache or {}
+  WGADB.activity_meta = WGADB.activity_meta or {}
 end
 
 --- 客户端禁止插件随意写盘；SavedVariables 只在登出 / ReloadUI 时落盘
@@ -177,6 +180,9 @@ frame:SetScript("OnEvent", function(_, event, arg1)
     defaults()
   elseif event == "PLAYER_LOGIN" then
     defaults()
+    if WGA.InitGuildScope then pcall(WGA.InitGuildScope) end
+    if WGA.InitActivity then pcall(WGA.InitActivity) end
+    if WGA.InitActivityUI then pcall(WGA.InitActivityUI) end
     markDirty("login")
     startAuto()
     if WGA.InitUI then
@@ -184,7 +190,7 @@ frame:SetScript("OnEvent", function(_, event, arg1)
     end
     if WGADB.auto_save then
       print(string.format(
-        "|cff33ff99WGA|r 自动快照：有变化后约 %d 分钟写入。小地图按钮可配置（或 /wga）。",
+        "|cff33ff99WGA|r 自动快照：有变化后约 %d 分钟写入。小地图按钮可配置（或 /wga）。本会活动：/wga activity",
         WGADB.auto_interval_min or DEFAULT_AUTO_MINUTES
       ))
     end
@@ -216,10 +222,19 @@ end)
 SLASH_WGA1 = "/wga"
 SlashCmdList["WGA"] = function(msg)
   msg = (msg or ""):lower():match("^%s*(.-)%s*$")
-  if msg == "" or msg == "help" then
+  if msg == "" or msg == "show" or msg == "open" then
+    if WGA.ToggleActivityUI then
+      WGA.ToggleActivityUI()
+    else
+      print("|cffff6666WGA|r 活动界面未加载")
+    end
+    return
+  end
+  if msg == "help" then
+    print("|cff33ff99WGA|r /wga — 打开本会活动（默认）")
+    print("|cff33ff99WGA|r /wga config — 打开设置")
     print("|cff33ff99WGA|r /wga snapshot — 立即采集并刷新界面写入磁盘")
     print("|cff33ff99WGA|r /wga snapshot noreload — 只采集到内存，不 Reload")
-    print("|cff33ff99WGA|r /wga config — 打开配置面板（同小地图左键）")
     print("|cff33ff99WGA|r /wga auto — 查看自动状态")
     print("|cff33ff99WGA|r /wga auto on|off — 开关")
     print("|cff33ff99WGA|r /wga auto 2 — 变化后延迟写入的分钟数（1–120）")
@@ -229,7 +244,16 @@ SlashCmdList["WGA"] = function(msg)
     print("|cff33ff99WGA|r /wga roster all — 打印全部会员（不写盘）")
     print("|cff33ff99WGA|r /wga roster save — 手动保存组织+名册到本地（千人公会可能稍卡）")
     print("|cff33ff99WGA|r /wga alts — 同版本其它角色（本地 chars）")
+    print("|cff33ff99WGA|r /wga activity — 打开本会活动")
     print("|cff33ff99WGA|r /wga export — 打印最近 JSON")
+    return
+  end
+  if msg == "activity" or msg == "activities" or msg == "act" or msg == "raid" then
+    if WGA.ToggleActivityUI then
+      WGA.ToggleActivityUI()
+    else
+      print("|cffff6666WGA|r 活动界面未加载")
+    end
     return
   end
   if msg == "roster" or msg:match("^roster%s") then

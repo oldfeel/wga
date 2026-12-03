@@ -351,7 +351,7 @@ export default function GuildPage() {
                     ? `（${filteredActivities.length}/${activities.length}）`
                     : ""}
                 </Typography>
-                {canOfficer ? (
+                {isMember ? (
                   <Button
                     size="small"
                     variant="contained"

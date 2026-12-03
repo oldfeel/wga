@@ -26,6 +26,13 @@ fn last_char_key_re() -> &'static Regex {
     })
 }
 
+fn json_field_re(field: &str) -> Regex {
+    Regex::new(&format!(
+        r#"(?:\["{field}"\]|{field})\s*=\s*"((?:\\.|[^"\\])*)""#
+    ))
+    .expect("regex")
+}
+
 fn unescape_lua_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
@@ -62,6 +69,92 @@ pub fn extract_chars_json(lua_text: &str) -> Option<String> {
 pub fn extract_last_char_key(lua_text: &str) -> Option<String> {
     let caps = last_char_key_re().captures(lua_text)?;
     Some(unescape_lua_string(caps.get(1)?.as_str()))
+}
+
+pub fn extract_named_json(lua_text: &str, field: &str) -> Option<String> {
+    let re = json_field_re(field);
+    let caps = re.captures(lua_text)?;
+    Some(unescape_lua_string(caps.get(1)?.as_str()))
+}
+
+fn escape_lua_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// 替换或追加 `WGADB` 内某个 JSON 字符串字段（仅改该字段，不整文件重写业务表）。
+pub fn upsert_named_json_field(lua_text: &str, field: &str, json: &str) -> String {
+    let escaped = escape_lua_string(json);
+    let re = json_field_re(field);
+    let replacement = format!(r#"["{field}"] = "{escaped}""#);
+    if re.is_match(lua_text) {
+        return re.replace(lua_text, replacement.as_str()).into_owned();
+    }
+    // 插到文件末尾 return 前或文末
+    if let Some(idx) = lua_text.rfind("WGADB") {
+        let _ = idx;
+    }
+    let insert = format!("\nWGADB[\"{field}\"] = \"{escaped}\"\n");
+    if let Some(pos) = lua_text.rfind('\n') {
+        let mut out = String::with_capacity(lua_text.len() + insert.len());
+        out.push_str(&lua_text[..=pos]);
+        out.push_str(&insert);
+        out.push_str(&lua_text[pos + 1..]);
+        out
+    } else {
+        format!("{lua_text}{insert}")
+    }
+}
+
+pub fn read_activity_outbox(path: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let Some(raw) = extract_named_json(&text, "activity_outbox_json") else {
+        return Ok(vec![]);
+    };
+    let v: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("activity_outbox_json: {e}"))?;
+    Ok(v.as_array().cloned().unwrap_or_default())
+}
+
+pub fn write_activity_bridge_fields(
+    path: &Path,
+    outbox: &serde_json::Value,
+    cache: &serde_json::Value,
+    meta: &serde_json::Value,
+) -> Result<(), String> {
+    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let outbox_s = serde_json::to_string(outbox).map_err(|e| e.to_string())?;
+    let cache_s = serde_json::to_string(cache).map_err(|e| e.to_string())?;
+    let meta_s = serde_json::to_string(meta).map_err(|e| e.to_string())?;
+    let mut next = upsert_named_json_field(&text, "activity_outbox_json", &outbox_s);
+    next = upsert_named_json_field(&next, "activity_cache_json", &cache_s);
+    next = upsert_named_json_field(&next, "activity_meta_json", &meta_s);
+    fs::write(path, next).map_err(|e| e.to_string())?;
+
+    // 同步写入 WGA_Bridge.lua，避免主插件 Reload 冲掉 ack/cache
+    if let Some(account_sv) = path.parent() {
+        let bridge = account_sv.join("WGA_Bridge.lua");
+        let bridge_body = format!(
+            "WGABridgeDB = WGABridgeDB or {{}}\n\
+WGABridgeDB[\"activity_outbox_json\"] = \"{}\"\n\
+WGABridgeDB[\"activity_cache_json\"] = \"{}\"\n\
+WGABridgeDB[\"activity_meta_json\"] = \"{}\"\n",
+            escape_lua_string(&outbox_s),
+            escape_lua_string(&cache_s),
+            escape_lua_string(&meta_s),
+        );
+        let _ = fs::write(bridge, bridge_body);
+    }
+    Ok(())
 }
 
 #[derive(Debug)]

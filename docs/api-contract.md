@@ -77,9 +77,9 @@ Base URL：`http://localhost:8080/api/v1`（生产由 Nginx 反代 `/api/`）
 | 方法 | 路径 | 权限 | 说明 |
 |------|------|------|------|
 | GET | `/guilds/{id}/activities` | 成员 | 列表；含 `category`、`instances`、`schedule_mode`（`fill`/`scheduled`）、`host_character`/`host_character_id`、`slots` `{tank,healer,dps}` |
-| POST | `/guilds/{id}/activities` | officer+ | 创建；必填 `host_character_id`（本会且归自己的角色）；`schedule_mode`=`fill`（在线组满开，可不传 `starts_at`）/`scheduled`（预约，必填 `starts_at`）；`category`=`dungeon`（地下城）/`quest`/`battleground`/`custom`；`dungeon` 时 `instances` 至少 1 个 Forever 地下城 id；可选 `slots`（默认 `2/4/14`） |
+| POST | `/guilds/{id}/activities` | 成员+ | 创建；必填 `host_character_id`（本会且归自己的角色）；`schedule_mode`=`fill`（组满开，可不传 `starts_at`）/`scheduled`（预约，必填 `starts_at`）；`category`=`dungeon`/`quest`/`battleground`/`custom`；`dungeon` 时 `instances` 至少 1 个 Forever 地下城 id；可选 `slots`（默认 `2/4/14`） |
 | GET | `/activities/{id}` | 成员 | 详情含报名与排表；`category`、`instances`、`schedule_mode`、`slots`；`signups[]` 含 `username`/`display_name`、`status`（`signed`/`backup`/`declined`/`checked_in`）、`role`（`tank`/`healer`/`dps` 或 null）、`checked_in_at` |
-| PATCH | `/activities/{id}` | officer+ | 改标题/时间/状态/`category` |
+| PATCH | `/activities/{id}` | 主持人用户或 officer+ | 改标题/时间/状态/`category` |
 | POST | `/activities/{id}/signups` | 成员 | `{ character_id?, status?, role?, note? }`；`signed`/`checked_in` 需 `role`；该职责满员时自动改为 `backup` |
 | POST | `/activities/{id}/check-in` | 本人或 officer+ | `{ user_id? }` |
 | PUT | `/activities/{id}/roster` | officer+ | 整表覆盖排表 |

@@ -128,16 +128,15 @@ function DesktopEvents() {
             // 角色页：刷新纸娃娃；自动上传开启时一并上传
             if (isCharacterHomePath(pathRef.current) && homeRefreshBound()) {
               await runHomeRefresh(path);
+              try {
+                await api.syncActivityBridge();
+              } catch (e) {
+                pushLog("warn", "活动桥接: " + String(e));
+              }
               return;
             }
-            if (!autoUploadRef.current) {
-              pushLog(
-                "info",
-                "全局自动上传已关闭，跳过（可在设置 → 全局连接开启）"
-              );
-              return;
-            }
-            pushLog("info", "文件已稳定，开始自动上传…");
+            // upload_path 内会跑活动桥接；自动上传关闭时仍处理 outbox
+            pushLog("info", "文件已稳定，开始处理快照/活动队列…");
             await api.uploadPath(path);
           } catch (e) {
             pushLog("warn", "变更处理失败: " + String(e));

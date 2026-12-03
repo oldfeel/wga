@@ -1,3 +1,4 @@
+mod activity_bridge;
 mod api;
 mod casc_local;
 mod config;
@@ -1051,8 +1052,24 @@ async fn upload_now(app: AppHandle, state: State<'_, AppState>) -> Result<serde_
         if let Err(e) = ingest_sv_into_db(&state, &path) {
             emit_log(&app, "warn", format!("上传前刷新 SV：{e}"));
         }
+        run_activity_bridge(&app, &state, path.as_path()).await;
     }
     do_upload_active(&app, &state, true).await
+}
+
+async fn run_activity_bridge(app: &AppHandle, state: &AppState, sv_path: &std::path::Path) {
+    let cfg = match state.cfg.lock() {
+        Ok(c) => c.clone(),
+        Err(e) => {
+            emit_log(app, "warn", format!("活动桥接锁失败：{e}"));
+            return;
+        }
+    };
+    let gname = cfg.guild_name.clone();
+    match activity_bridge::sync_activity_bridge(&state.api, &cfg, sv_path, &gname).await {
+        Ok(msg) => emit_log(app, "info", msg),
+        Err(e) => emit_log(app, "warn", format!("活动桥接：{e}")),
+    }
 }
 
 #[tauri::command]
@@ -1062,15 +1079,37 @@ async fn upload_path(
     path: String,
 ) -> Result<serde_json::Value, String> {
     let auto = state.cfg.lock().map_err(|e| e.to_string())?.auto_upload;
-    if !auto {
-        emit_log(&app, "info", "自动上传已关闭，跳过");
-        return Ok(serde_json::json!({ "skipped": true }));
-    }
-    if let Err(e) = ingest_sv_into_db(&state, PathBuf::from(&path).as_path()) {
+    let sv_path = PathBuf::from(&path);
+    // 活动桥接不依赖快照自动上传开关（本会活动队列仍需落库）
+    if let Err(e) = ingest_sv_into_db(&state, sv_path.as_path()) {
         emit_log(&app, "warn", format!("变更入库失败：{e}"));
+        // 仍尝试活动桥接（outbox 不依赖 sqlite 角色）
+        run_activity_bridge(&app, &state, sv_path.as_path()).await;
+        if !auto {
+            return Ok(serde_json::json!({ "skipped": true, "ingest_error": e }));
+        }
         return Err(e);
     }
+    run_activity_bridge(&app, &state, sv_path.as_path()).await;
+    if !auto {
+        emit_log(&app, "info", "自动上传已关闭，跳过快照上传（活动桥接已执行）");
+        return Ok(serde_json::json!({ "skipped": true }));
+    }
     do_upload_active(&app, &state, false).await
+}
+
+#[tauri::command]
+async fn sync_activity_bridge(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
+    let path = latest_wga_lua(&cfg.wow_root)?;
+    let msg =
+        activity_bridge::sync_activity_bridge(&state.api, &cfg, path.as_path(), &cfg.guild_name)
+            .await?;
+    emit_log(&app, "info", msg.clone());
+    Ok(serde_json::json!({ "ok": true, "message": msg }))
 }
 
 #[tauri::command]
@@ -1213,6 +1252,7 @@ pub fn run() {
             resolve_equip_icon,
             upload_now,
             upload_path,
+            sync_activity_bridge,
             pick_wow_root
         ])
         .on_window_event(|window, event| {

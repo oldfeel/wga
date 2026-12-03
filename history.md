@@ -1,3 +1,9 @@
+# 2026/12/4
+
+本会活动：插件优先 UI（/wga activity）；outbox→桌面托盘→API；WGA_Bridge 回写 cache；不接集合石
+
+创建活动权限放宽为正式成员；编辑=主持人用户或官员
+
 # 2026/12/3
 
 成员列表与角色详情均读服务器；点击进入 `/guild/characters/:id` 云端快照页

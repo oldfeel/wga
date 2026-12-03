@@ -1,0 +1,12 @@
+## Interface: 16001, 11507
+## Title: WGA Bridge
+## Title-zhCN: WGA 活动桥接
+## Notes: Desktop-written activity cache/outbox ack. Do not edit in-game.
+## Notes-zhCN: 桌面端回写的本会活动缓存与队列确认；游戏内勿改。
+## Author: 宜阳县树皮软件开发工作室
+## Version: 0.1.41
+## SavedVariables: WGABridgeDB
+## DefaultState: enabled
+## LoadOnDemand: 0
+
+WGA_Bridge.lua

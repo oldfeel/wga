@@ -16,6 +16,7 @@
 param(
     [string]$WowRoot = $env:WOW_FOREVER_ROOT,
     [string]$AddonName = "WGA",
+    [switch]$SkipBridge,
     [switch]$WhatIf
 )
 
@@ -62,5 +63,18 @@ if (Test-Path $Dest) {
 }
 
 Copy-Item -Path $Source -Destination $Dest -Recurse -Force
-Write-Host "完成。请在游戏内确认插件列表已启用 $AddonName，必要时 /reload。"
+
+if (-not $SkipBridge) {
+    $BridgeSource = Join-Path $RepoRoot "addon\WGA_Bridge"
+    $BridgeDest = Join-Path $DestAddOns "WGA_Bridge"
+    if (Test-Path $BridgeSource) {
+        if (Test-Path $BridgeDest) {
+            Remove-Item -Recurse -Force $BridgeDest
+        }
+        Copy-Item -Path $BridgeSource -Destination $BridgeDest -Recurse -Force
+        Write-Host "已安装活动桥接插件: $BridgeDest"
+    }
+}
+
+Write-Host "完成。请在游戏内确认插件列表已启用 $AddonName（及 WGA_Bridge），必要时 /reload。"
 Write-Host "SavedVariables 预计路径: $(Join-Path $WowRoot 'WTF\Account\<账号>\SavedVariables')\$AddonName.lua"

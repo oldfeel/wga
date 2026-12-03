@@ -191,9 +191,8 @@ func (s *Server) handleCreateActivity(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "validation_error", "bad guild id")
 		return
 	}
-	role, ok := s.memberRole(r, gid, userIDFrom(r.Context()))
-	if !ok || !roleAtLeast(role, "officer") {
-		writeError(w, http.StatusForbidden, "forbidden", "officer or owner required")
+	if _, ok := s.memberRole(r, gid, userIDFrom(r.Context())); !ok {
+		writeError(w, http.StatusForbidden, "forbidden", "not a guild member")
 		return
 	}
 	var req struct {
@@ -282,6 +281,31 @@ func (s *Server) handleCreateActivity(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) canEditActivity(r *http.Request, gid, aid, uid uuid.UUID) bool {
+	role, ok := s.memberRole(r, gid, uid)
+	if !ok {
+		return false
+	}
+	if roleAtLeast(role, "officer") {
+		return true
+	}
+	var createdBy uuid.UUID
+	var hostOwner *uuid.UUID
+	err := s.pool.QueryRow(r.Context(), `
+		SELECT a.created_by, c.owner_user_id
+		FROM activities a
+		LEFT JOIN characters c ON c.id = a.host_character_id
+		WHERE a.id = $1`, aid,
+	).Scan(&createdBy, &hostOwner)
+	if err != nil {
+		return false
+	}
+	if createdBy == uid {
+		return true
+	}
+	return hostOwner != nil && *hostOwner == uid
+}
+
 func (s *Server) handlePatchActivity(w http.ResponseWriter, r *http.Request) {
 	aid, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
@@ -293,9 +317,9 @@ func (s *Server) handlePatchActivity(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "activity not found")
 		return
 	}
-	role, ok := s.memberRole(r, gid, userIDFrom(r.Context()))
-	if !ok || !roleAtLeast(role, "officer") {
-		writeError(w, http.StatusForbidden, "forbidden", "officer or owner required")
+	uid := userIDFrom(r.Context())
+	if !s.canEditActivity(r, gid, aid, uid) {
+		writeError(w, http.StatusForbidden, "forbidden", "host or officer required")
 		return
 	}
 	var req struct {
