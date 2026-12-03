@@ -215,6 +215,42 @@ impl Api {
             .await
     }
 
+    pub async fn get_character(
+        &self,
+        cfg: &AppConfig,
+        guild_id: &str,
+        char_id: &str,
+    ) -> Result<Value, String> {
+        let path = format!("/guilds/{guild_id}/characters/{char_id}");
+        self.request(cfg, reqwest::Method::GET, &path, None, true)
+            .await
+    }
+
+    pub async fn ensure_character(
+        &self,
+        cfg: &AppConfig,
+        guild_id: &str,
+        name: &str,
+        realm: &str,
+        class: Option<&str>,
+        spec: Option<&str>,
+        level: Option<i64>,
+    ) -> Result<Value, String> {
+        let path = format!("/guilds/{guild_id}/characters/ensure");
+        let mut body = serde_json::json!({ "name": name, "realm": realm });
+        if let Some(c) = class {
+            body["class"] = serde_json::Value::String(c.to_string());
+        }
+        if let Some(s) = spec {
+            body["spec"] = serde_json::Value::String(s.to_string());
+        }
+        if let Some(l) = level {
+            body["level"] = serde_json::json!(l);
+        }
+        self.request(cfg, reqwest::Method::POST, &path, Some(&body), true)
+            .await
+    }
+
     pub async fn get_character_settings(
         &self,
         cfg: &AppConfig,
@@ -280,13 +316,17 @@ impl Api {
         slots: Option<&serde_json::Value>,
         category: Option<&str>,
         instances: Option<&[String]>,
+        host_character_id: Option<&str>,
+        schedule_mode: Option<&str>,
     ) -> Result<Value, String> {
         let path = format!("/guilds/{guild_id}/activities");
         let mut body = serde_json::json!({
             "title": title,
             "description": description,
-            "starts_at": starts_at
         });
+        if !starts_at.is_empty() {
+            body["starts_at"] = serde_json::Value::String(starts_at.to_string());
+        }
         if let Some(s) = slots {
             body["slots"] = s.clone();
         }
@@ -297,6 +337,16 @@ impl Api {
         }
         if let Some(inst) = instances {
             body["instances"] = serde_json::json!(inst);
+        }
+        if let Some(hid) = host_character_id {
+            if !hid.is_empty() {
+                body["host_character_id"] = serde_json::Value::String(hid.to_string());
+            }
+        }
+        if let Some(m) = schedule_mode {
+            if !m.is_empty() {
+                body["schedule_mode"] = serde_json::Value::String(m.to_string());
+            }
         }
         self.request(
             cfg,
@@ -484,6 +534,35 @@ impl Api {
         .await
     }
 
+    async fn post_snapshot(
+        &self,
+        cfg: &AppConfig,
+        path: &str,
+        payload: &Value,
+    ) -> Result<Value, String> {
+        let url = format!("{}{}", cfg.api_base_url.trim_end_matches('/'), path);
+        let mut req = self.client.request(reqwest::Method::POST, &url);
+        if !cfg.token.is_empty() {
+            req = req.bearer_auth(&cfg.token);
+        }
+        let res = req.json(payload).send().await.map_err(|e| e.to_string())?;
+        let status = res.status();
+        let text = res.text().await.map_err(|e| e.to_string())?;
+        let data: Value = if text.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&text).unwrap_or(serde_json::json!({ "raw": text }))
+        };
+        if !status.is_success() {
+            let msg = data
+                .pointer("/error/message")
+                .and_then(|v| v.as_str())
+                .unwrap_or(status.as_str());
+            return Err(msg.to_string());
+        }
+        Ok(data)
+    }
+
     pub async fn upload_snapshot(
         &self,
         cfg: &AppConfig,
@@ -491,8 +570,16 @@ impl Api {
         payload: &Value,
     ) -> Result<Value, String> {
         let path = format!("/guilds/{guild_id}/snapshots");
-        self.request(cfg, reqwest::Method::POST, &path, Some(payload), true)
-            .await
+        self.post_snapshot(cfg, &path, payload).await
+    }
+
+    /// 按快照内公会身份上传（无需预先选择 guild_id；可匿名）
+    pub async fn upload_snapshot_open(
+        &self,
+        cfg: &AppConfig,
+        payload: &Value,
+    ) -> Result<Value, String> {
+        self.post_snapshot(cfg, "/snapshots", payload).await
     }
 }
 

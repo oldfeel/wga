@@ -197,6 +197,65 @@ func (s *Server) handleUnfavoriteCharacter(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "favorited": false})
 }
 
+// handleEnsureCharacter upserts a guild character owned by the caller (for host selection without prior snapshot).
+func (s *Server) handleEnsureCharacter(w http.ResponseWriter, r *http.Request) {
+	gid, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "validation_error", "bad guild id")
+		return
+	}
+	uid := userIDFrom(r.Context())
+	if _, ok := s.memberRole(r, gid, uid); !ok {
+		writeError(w, http.StatusForbidden, "forbidden", "not a guild member")
+		return
+	}
+	var req struct {
+		Name  string  `json:"name"`
+		Realm string  `json:"realm"`
+		Class *string `json:"class"`
+		Spec  *string `json:"spec"`
+		Level *int    `json:"level"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "validation_error", "invalid json")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	realm := strings.TrimSpace(req.Realm)
+	if name == "" || realm == "" {
+		writeError(w, http.StatusBadRequest, "validation_error", "name and realm required")
+		return
+	}
+	var id uuid.UUID
+	err = s.pool.QueryRow(r.Context(), `
+		INSERT INTO characters (guild_id, owner_user_id, name, realm, class, spec, level, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,now())
+		ON CONFLICT (guild_id, realm, name) DO UPDATE SET
+			owner_user_id = COALESCE(characters.owner_user_id, EXCLUDED.owner_user_id),
+			class = COALESCE(EXCLUDED.class, characters.class),
+			spec = COALESCE(EXCLUDED.spec, characters.spec),
+			level = COALESCE(EXCLUDED.level, characters.level),
+			updated_at = now()
+		RETURNING id`,
+		gid, uid, name, realm, req.Class, req.Spec, req.Level,
+	).Scan(&id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "server_error", err.Error())
+		return
+	}
+	// Must end up owned by caller (reject if someone else already claimed)
+	var owner *uuid.UUID
+	_ = s.pool.QueryRow(r.Context(), `SELECT owner_user_id FROM characters WHERE id = $1`, id).Scan(&owner)
+	if owner == nil || *owner != uid {
+		writeError(w, http.StatusForbidden, "forbidden", "character already owned by another user")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id": id, "name": name, "realm": realm, "is_mine": true,
+		"class": req.Class, "spec": req.Spec,
+	})
+}
+
 // canViewCharacter applies guild-scoped privacy. Owner always sees own chars.
 func (s *Server) canViewCharacter(r *http.Request, guildID, charID, viewer uuid.UUID, viewerRole string) bool {
 	owner, ok := s.assertGuildCharacter(r, guildID, charID)

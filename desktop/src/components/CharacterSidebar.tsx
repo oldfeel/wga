@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useNavigate } from "react-router-dom";
 import SettingsIcon from "@mui/icons-material/Settings";
 import Button from "@mui/material/Button";
 import Checkbox from "@mui/material/Checkbox";
@@ -14,9 +15,16 @@ import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Typography from "@mui/material/Typography";
 import { foreverRulesetLabel } from "@wga/ui";
 import { useConfig } from "../config";
+import {
+  buildCharacterGuildKey,
+  isGuildRegionUnknown,
+  syncGuildForCharacter,
+} from "../guildSync";
 import { pushLog } from "../log";
 import { api, listen } from "../tauri";
 import type { LocalCharacter } from "../types";
+
+const GLOBAL_AUTO_TIP = "请先在「设置 → 全局连接」中打开自动上传";
 
 type GroupMode = "auto" | "flat" | "realm" | "guild";
 
@@ -31,6 +39,7 @@ function normName(s: string) {
 
 export default function CharacterSidebar() {
   const { config, refresh } = useConfig();
+  const navigate = useNavigate();
   const [chars, setChars] = useState<LocalCharacter[]>([]);
   const [active, setActive] = useState<number | null>(null);
   const [mode, setMode] = useState<GroupMode>(
@@ -93,7 +102,26 @@ export default function CharacterSidebar() {
     try {
       await api.setActiveCharacter(id);
       setActive(id);
-      await refresh();
+      const cfg = await refresh();
+      const row = chars.find((c) => c.id === id) || null;
+      const key = buildCharacterGuildKey(row, null);
+      // 规则集 UNKNOWN 时不同步公会，避免串到错误公会
+      if (key?.guild_name && cfg?.has_token && !isGuildRegionUnknown(key, cfg)) {
+        try {
+          const r = await syncGuildForCharacter({
+            key,
+            config: cfg,
+            refreshConfig: refresh,
+            allowEnsure: true,
+          });
+          if (r?.switched) {
+            pushLog("info", `已切换公会「${r.name}」`);
+          }
+        } catch (e) {
+          pushLog("warn", "切换角色时同步公会跳过: " + String(e));
+        }
+      }
+      navigate(`/character/${id}`);
     } catch (e) {
       pushLog("error", "切换角色失败: " + String(e));
     }
@@ -129,6 +157,9 @@ export default function CharacterSidebar() {
     try {
       const visibility = vis === "private" ? "private" : "guild";
       const allowUpload = visibility === "private" ? false : uploadEnabled;
+      if (allowUpload && !config?.auto_upload) {
+        window.alert(GLOBAL_AUTO_TIP);
+      }
       await api.setLocalCharacterPrivacy(settingsFor.id, visibility, allowUpload);
 
       const guildId = config?.guild_id;
@@ -160,7 +191,9 @@ export default function CharacterSidebar() {
       }
       pushLog(
         "info",
-        `${settingsFor.name} → ${visibility === "private" ? "隐私" : "公开"}`
+        `${settingsFor.name} → ${visibility === "private" ? "隐私" : "公开"}${
+          allowUpload ? " · 角色自动上传开" : " · 角色自动上传关"
+        }`
       );
       await reload();
       closeSettings();
@@ -297,9 +330,9 @@ export default function CharacterSidebar() {
         anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
         transformOrigin={{ vertical: "top", horizontal: "right" }}
       >
-        <Stack spacing={1.25} sx={{ p: 1.5, minWidth: 200 }}>
+        <Stack spacing={1.25} sx={{ p: 1.5, minWidth: 240 }}>
           <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-            {settingsFor?.name} · 公开/隐私
+            {settingsFor?.name} · 角色设置
           </Typography>
           <ToggleButtonGroup
             exclusive
@@ -321,13 +354,23 @@ export default function CharacterSidebar() {
                 size="small"
                 checked={uploadEnabled}
                 disabled={vis === "private"}
-                onChange={(e) => setUploadEnabled(e.target.checked)}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  if (next && !config?.auto_upload) {
+                    window.alert(GLOBAL_AUTO_TIP);
+                  }
+                  setUploadEnabled(next);
+                }}
               />
             }
-            label="允许上传"
+            label="该角色自动上传"
           />
           <Typography variant="caption" color="text.secondary">
-            公开：本会可见。隐私：仅自己，且不上传。
+            公开：本会可见。隐私：仅自己且关闭自动上传。实际上传需「全局自动上传 +
+            该角色自动上传」都开。
+            {!config?.auto_upload
+              ? " 当前全局未开，请到设置 → 全局连接开启。"
+              : ""}
           </Typography>
           <Stack direction="row" spacing={1} sx={{ justifyContent: "flex-end" }}>
             <Button size="small" onClick={closeSettings} disabled={saving}>

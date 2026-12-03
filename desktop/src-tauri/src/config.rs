@@ -18,6 +18,8 @@ pub struct AppConfig {
     pub active_character_id: Option<i64>,
     /// 侧栏分组：auto | flat | realm | guild
     pub character_list_group: String,
+    /// 用户自选的无限服规则集（插件常为 UNKNOWN）
+    pub forever_region_key: String,
 }
 
 impl Default for AppConfig {
@@ -33,6 +35,7 @@ impl Default for AppConfig {
             guild_membership: String::new(),
             active_character_id: None,
             character_list_group: "auto".into(),
+            forever_region_key: String::new(),
         }
     }
 }

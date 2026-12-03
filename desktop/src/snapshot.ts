@@ -111,11 +111,20 @@ export function buildSnapTabs(payload: SnapshotPayload): SnapTab[] {
   }
   const groups = payload.talents?.groups || [];
   if (groups.length) {
-    for (const g of groups) {
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i];
+      const idx = typeof g.index === "number" && g.index > 0 ? g.index : i + 1;
+      let label = g.name || `天赋${idx}`;
+      // 双天赋统一主/次；旧快照里专精/职业名重复时也纠正
+      if (groups.length >= 2) {
+        label = idx === 1 ? "主天赋" : "次天赋";
+      } else if (label === "副天赋") {
+        label = "次天赋";
+      }
       tabs.push({
-        key: `talent:${g.index ?? g.name}`,
+        key: `talent:${g.index ?? g.name ?? idx}`,
         kind: "talent",
-        label: g.name || `天赋${g.index ?? ""}`,
+        label,
         group: g,
       });
     }

@@ -39,6 +39,7 @@ struct PublicConfig {
     has_token: bool,
     active_character_id: Option<i64>,
     character_list_group: String,
+    forever_region_key: String,
 }
 
 fn public_cfg(c: &AppConfig) -> PublicConfig {
@@ -53,6 +54,7 @@ fn public_cfg(c: &AppConfig) -> PublicConfig {
         has_token: !c.token.is_empty(),
         active_character_id: c.active_character_id,
         character_list_group: c.character_list_group.clone(),
+        forever_region_key: c.forever_region_key.clone(),
     }
 }
 
@@ -116,8 +118,8 @@ async fn do_upload_active(
     manual: bool,
 ) -> Result<serde_json::Value, String> {
     let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
-    if cfg.token.is_empty() || cfg.guild_id.is_empty() {
-        return Err("请先登录并选择公会".into());
+    if cfg.api_base_url.trim().is_empty() {
+        return Err("未配置 API 地址".into());
     }
     let char_id = cfg
         .active_character_id
@@ -127,10 +129,29 @@ async fn do_upload_active(
             return Err("该角色已设为隐私/禁止上传，已跳过".into());
         }
     }
-    let (payload, hash) = state
+    let (mut payload, hash) = state
         .db
         .get_payload(char_id)?
         .ok_or_else(|| "选中角色无快照，请先刷新".to_string())?;
+    // 旧插件 captured_at 无时区，补 Z 以免服务端拒收
+    if let Some(captured) = payload.get("captured_at").and_then(|v| v.as_str()) {
+        let t = captured.trim();
+        if !t.is_empty()
+            && !t.ends_with('Z')
+            && !t.contains('+')
+            && t.matches('-').count() >= 2
+        {
+            payload["captured_at"] = serde_json::Value::String(format!("{t}Z"));
+        }
+    }
+    let has_guild_in_snap = payload
+        .pointer("/guild/name")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    if cfg.guild_id.is_empty() && !has_guild_in_snap {
+        return Err("快照无公会信息，请先登录并选择公会，或在游戏内加入公会后重新采集".into());
+    }
     {
         let mut last = state.last_hash.lock().map_err(|e| e.to_string())?;
         if !manual && last.as_deref() == Some(hash.as_str()) {
@@ -139,10 +160,15 @@ async fn do_upload_active(
         }
         *last = Some(hash.clone());
     }
-    let res = state
-        .api
-        .upload_snapshot(&cfg, &cfg.guild_id, &payload)
-        .await?;
+    // 优先按快照公会上传（可匿名）；否则回退到当前选中公会
+    let res = if has_guild_in_snap {
+        state.api.upload_snapshot_open(&cfg, &payload).await?
+    } else {
+        state
+            .api
+            .upload_snapshot(&cfg, &cfg.guild_id, &payload)
+            .await?
+    };
     let name = payload
         .pointer("/character/name")
         .and_then(|v| v.as_str())
@@ -151,8 +177,23 @@ async fn do_upload_active(
         .pointer("/character/realm")
         .and_then(|v| v.as_str())
         .unwrap_or("?");
+    if res.get("skipped").and_then(|v| v.as_bool()).unwrap_or(false) {
+        emit_log(
+            app,
+            "info",
+            format!(
+                "跳过上传 {name}-{realm}（云端已有更新快照）"
+            ),
+        );
+        return Ok(res);
+    }
     let sid = res.get("snapshot_id").and_then(|v| v.as_str()).unwrap_or("?");
-    emit_log(app, "ok", format!("已上传 {name}-{realm} → snapshot {sid}"));
+    let anon = if cfg.token.is_empty() { " · 匿名" } else { "" };
+    emit_log(
+        app,
+        "ok",
+        format!("已上传 {name}-{realm} → snapshot {sid}{anon}"),
+    );
     Ok(res)
 }
 
@@ -544,6 +585,41 @@ async fn list_guild_characters(
 }
 
 #[tauri::command]
+async fn get_guild_character(
+    state: State<'_, AppState>,
+    guild_id: String,
+    char_id: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
+    state.api.get_character(&cfg, &guild_id, &char_id).await
+}
+
+#[tauri::command]
+async fn ensure_character(
+    state: State<'_, AppState>,
+    guild_id: String,
+    name: String,
+    realm: String,
+    class: Option<String>,
+    spec: Option<String>,
+    level: Option<i64>,
+) -> Result<serde_json::Value, String> {
+    let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
+    state
+        .api
+        .ensure_character(
+            &cfg,
+            &guild_id,
+            &name,
+            &realm,
+            class.as_deref(),
+            spec.as_deref(),
+            level,
+        )
+        .await
+}
+
+#[tauri::command]
 async fn get_character_settings(
     state: State<'_, AppState>,
     guild_id: String,
@@ -628,6 +704,8 @@ async fn create_activity(
     slots: Option<serde_json::Value>,
     category: Option<String>,
     instances: Option<Vec<String>>,
+    host_character_id: Option<String>,
+    schedule_mode: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let cfg = state.cfg.lock().map_err(|e| e.to_string())?.clone();
     let g = state
@@ -641,6 +719,8 @@ async fn create_activity(
             slots.as_ref(),
             category.as_deref(),
             instances.as_deref(),
+            host_character_id.as_deref(),
+            schedule_mode.as_deref(),
         )
         .await?;
     emit_log(&app, "ok", format!("已创建活动 {title}"));
@@ -779,12 +859,16 @@ fn get_local_snapshot(
 
 #[tauri::command]
 fn list_local_characters(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let _ = state.db.dedupe_characters_by_identity()?;
     let list = state.db.list_characters()?;
-    let active = state
-        .cfg
-        .lock()
-        .map_err(|e| e.to_string())?
-        .active_character_id;
+    let mut cfg = state.cfg.lock().map_err(|e| e.to_string())?;
+    if let Some(aid) = cfg.active_character_id {
+        if !list.iter().any(|c| c.id == aid) {
+            cfg.active_character_id = list.first().map(|c| c.id);
+            let _ = config::save(&cfg);
+        }
+    }
+    let active = cfg.active_character_id;
     Ok(serde_json::json!({ "characters": list, "active_character_id": active }))
 }
 
@@ -867,6 +951,32 @@ fn set_character_list_group(
     c.character_list_group = g;
     config::save(&c)?;
     Ok(public_cfg(&c))
+}
+
+#[tauri::command]
+fn set_forever_region_key(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    region_key: String,
+) -> Result<PublicConfig, String> {
+    let key = region_key.trim().to_uppercase();
+    let key = match key.as_str() {
+        "NORMAL" | "PVP" | "RP" | "RP_PVP" | "HARDCORE" => key,
+        _ => return Err("无效规则集".into()),
+    };
+    let updated = state.db.apply_forever_region_key(&key)?;
+    let mut c = state.cfg.lock().map_err(|e| e.to_string())?;
+    c.forever_region_key = key.clone();
+    config::save(&c)?;
+    let pubc = public_cfg(&c);
+    drop(c);
+    emit_log(
+        &app,
+        "ok",
+        format!("已保存无限服规则集 {key}（更新本机角色 {updated} 个）"),
+    );
+    let _ = app.emit("wga-characters-changed", serde_json::json!({}));
+    Ok(pubc)
 }
 
 /// 用物品 ID 向 Wowhead 解析图标文件名（桌面端绕过 CORS；无限新增物品可能没有）
@@ -1071,6 +1181,8 @@ pub fn run() {
             request_guild_verification,
             list_announcements,
             list_guild_characters,
+            get_guild_character,
+            ensure_character,
             get_character_settings,
             patch_character_settings,
             favorite_character,
@@ -1096,6 +1208,7 @@ pub fn run() {
             set_local_character_privacy,
             set_active_character,
             set_character_list_group,
+            set_forever_region_key,
             resolve_item_icon,
             resolve_equip_icon,
             upload_now,

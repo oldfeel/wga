@@ -1,19 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import Button from "@mui/material/Button";
-import Checkbox from "@mui/material/Checkbox";
 import Collapse from "@mui/material/Collapse";
-import FormControlLabel from "@mui/material/FormControlLabel";
 import MenuItem from "@mui/material/MenuItem";
 import Paper from "@mui/material/Paper";
 import Stack from "@mui/material/Stack";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
-import {
-  FOREVER_DUNGEONS,
-  foreverDungeonNames,
-  foreverRulesetLabel,
-} from "@wga/ui";
+import { foreverDungeonNames, foreverRulesetLabel } from "@wga/ui";
 import { useConfig } from "../config";
 import { pushLog } from "../log";
 import { api } from "../tauri";
@@ -26,12 +20,6 @@ import type {
   GuildDetail,
   JoinApp,
 } from "../types";
-
-function verificationLabel(status?: string, requested?: boolean) {
-  if (status === "verified") return "已认证";
-  if (requested) return "认证审核中";
-  return "待认证";
-}
 
 function roleAtLeast(role: string | undefined, min: "officer" | "owner") {
   if (!role) return false;
@@ -71,6 +59,15 @@ function activityCategoryLabel(category?: string) {
   }
 }
 
+function activityScheduleLabel(
+  mode?: string,
+  startsAt?: string
+) {
+  if (mode === "fill") return "在线 · 组满开";
+  if (startsAt) return `预约 · ${new Date(startsAt).toLocaleString()}`;
+  return "预约";
+}
+
 function signupDisplayName(s: ActivitySignup) {
   return s.display_name || s.username || s.user_id.slice(0, 8);
 }
@@ -82,31 +79,47 @@ const CATEGORY_OPTIONS: { value: ActivityCategory; label: string }[] = [
   { value: "battleground", label: "战场" },
   { value: "custom", label: "自定义" },
 ];
-const DUNGEON_SLOTS: ActivitySlots = { tank: 1, healer: 1, dps: 3 };
+const STATUS_FILTER_OPTIONS: { value: string; label: string }[] = [
+  { value: "all", label: "全部状态" },
+  { value: "open", label: "报名中" },
+  { value: "locked", label: "已锁定" },
+  { value: "done", label: "已结束" },
+  { value: "cancelled", label: "已取消" },
+  { value: "draft", label: "草稿" },
+];
+const LAST_ACTIVITY_KEY = "wga.last_activity_id";
 
 export default function GuildPage() {
   const { config, refresh } = useConfig();
   const navigate = useNavigate();
-  const guildId = config?.guild_id || "";
+  const location = useLocation();
+  const qsGuild =
+    new URLSearchParams(location.search).get("guild")?.trim() || "";
+  const navGuildId =
+    location.state &&
+    typeof location.state === "object" &&
+    "guildId" in location.state &&
+    typeof (location.state as { guildId?: unknown }).guildId === "string"
+      ? (location.state as { guildId: string }).guildId
+      : "";
+  const guildId = qsGuild || navGuildId || config?.guild_id || "";
   const [guild, setGuild] = useState<GuildDetail | null>(null);
   const [activities, setActivities] = useState<GuildActivity[]>([]);
   const [apps, setApps] = useState<JoinApp[]>([]);
   const [detail, setDetail] = useState<ActivityDetail | null>(null);
   const [msg, setMsg] = useState("");
-  const [actTitle, setActTitle] = useState("");
-  const [actStarts, setActStarts] = useState("");
-  const [actDesc, setActDesc] = useState("");
-  const [actCategory, setActCategory] = useState<ActivityCategory>("dungeon");
-  const [actInstances, setActInstances] = useState<string[]>([]);
-  const [actSlots, setActSlots] = useState<ActivitySlots>({ ...DUNGEON_SLOTS });
   const [busy, setBusy] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
+  const [filterStatus, setFilterStatus] = useState("all");
+  const [filterCategory, setFilterCategory] = useState<"all" | ActivityCategory>(
+    "all"
+  );
+  const [filterQuery, setFilterQuery] = useState("");
 
   const membership = guild?.membership || config?.guild_membership || "";
   const isMember = membership === "member";
   const isPending = membership === "pending_join";
   const canOfficer = isMember && roleAtLeast(guild?.role, "officer");
-  const canOwner = isMember && roleAtLeast(guild?.role, "owner");
 
   const loadList = useCallback(async () => {
     if (!guildId) {
@@ -153,9 +166,11 @@ export default function GuildPage() {
     try {
       const d = await api.getActivity(activityId);
       setDetail(d);
+      localStorage.setItem(LAST_ACTIVITY_KEY, activityId);
       setMsg("");
     } catch (e) {
       setMsg(String(e));
+      localStorage.removeItem(LAST_ACTIVITY_KEY);
       pushLog("error", "加载活动详情失败: " + String(e));
     } finally {
       setBusy(false);
@@ -163,14 +178,35 @@ export default function GuildPage() {
   }, []);
 
   useEffect(() => {
+    // 公会页默认进活动列表，不自动恢复上次详情
+    localStorage.removeItem(LAST_ACTIVITY_KEY);
+    setDetail(null);
     void loadList();
-  }, [loadList]);
+  }, [loadList, guildId]);
 
   const title = useMemo(() => {
     if (!guild?.name) return config?.guild_name || "公会";
     if (isPending) return `${guild.name}（待审核）`;
     return guild.name;
   }, [guild, config?.guild_name, isPending]);
+
+  const filteredActivities = useMemo(() => {
+    const q = filterQuery.trim().toLowerCase();
+    return activities.filter((a) => {
+      if (filterStatus !== "all" && a.status !== filterStatus) return false;
+      if (filterCategory !== "all" && a.category !== filterCategory) return false;
+      if (!q) return true;
+      const hay = [
+        a.title,
+        a.description || "",
+        a.host_character?.name || "",
+        ...(a.instances || []).flatMap((id) => foreverDungeonNames([id])),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [activities, filterStatus, filterCategory, filterQuery]);
 
   const slots = detail?.slots || DEFAULT_SLOTS;
 
@@ -191,79 +227,8 @@ export default function GuildPage() {
     return { tank, healer, dps, backup, declined };
   }, [detail]);
 
-  async function requestVerify() {
-    if (!guildId) return;
-    try {
-      await api.requestGuildVerification(guildId, "");
-      await loadList();
-    } catch (e) {
-      window.alert("申请认证失败: " + e);
-    }
-  }
-
   async function decideJoin(appId: string, decision: "approve" | "reject") {
     await api.decideJoinApplication(guildId, appId, decision);
-    await loadList();
-  }
-
-  function setCategory(next: ActivityCategory) {
-    setActCategory(next);
-    if (next === "dungeon") {
-      setActSlots((s) =>
-        s.tank === DEFAULT_SLOTS.tank &&
-        s.healer === DEFAULT_SLOTS.healer &&
-        s.dps === DEFAULT_SLOTS.dps
-          ? { ...DUNGEON_SLOTS }
-          : s
-      );
-    } else {
-      setActInstances([]);
-    }
-  }
-
-  function toggleInstance(id: string) {
-    setActInstances((prev) => {
-      const has = prev.includes(id);
-      const next = has ? prev.filter((x) => x !== id) : [...prev, id];
-      if (!actTitle.trim()) {
-        const names = foreverDungeonNames(next);
-        if (names.length === 1) setActTitle(names[0]);
-        else if (names.length > 1) setActTitle(names.join(" / "));
-        else setActTitle("");
-      }
-      return next;
-    });
-  }
-
-  async function createActivity() {
-    if (!actTitle.trim() || !actStarts.trim()) {
-      window.alert("请填写标题与开始时间");
-      return;
-    }
-    if (actCategory === "dungeon" && actInstances.length === 0) {
-      window.alert("请至少选择一个地下城");
-      return;
-    }
-    const iso = new Date(actStarts).toISOString();
-    await api.createActivity(
-      guildId,
-      actTitle.trim(),
-      actDesc.trim(),
-      iso,
-      {
-        tank: Math.max(0, actSlots.tank | 0),
-        healer: Math.max(0, actSlots.healer | 0),
-        dps: Math.max(0, actSlots.dps | 0),
-      },
-      actCategory,
-      actCategory === "dungeon" ? actInstances : []
-    );
-    setActTitle("");
-    setActDesc("");
-    setActStarts("");
-    setActCategory("dungeon");
-    setActInstances([]);
-    setActSlots({ ...DUNGEON_SLOTS });
     await loadList();
   }
 
@@ -273,6 +238,7 @@ export default function GuildPage() {
 
   async function backToList() {
     setDetail(null);
+    localStorage.removeItem(LAST_ACTIVITY_KEY);
     await loadList();
   }
 
@@ -324,7 +290,18 @@ export default function GuildPage() {
     <Paper sx={{ p: 2.5 }}>
       <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", mb: 1 }}>
         <Typography variant="h6">{title}</Typography>
-        <Stack direction="row" spacing={1}>
+        <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
+          {guildId ? (
+            <Button
+              size="small"
+              variant="outlined"
+              onClick={() => {
+                navigate(`/guild/members?guild=${encodeURIComponent(guildId)}`);
+              }}
+            >
+              成员
+            </Button>
+          ) : null}
           <Button
             size="small"
             variant="outlined"
@@ -346,8 +323,7 @@ export default function GuildPage() {
       {guild ? (
         <Stack spacing={2}>
           <Typography variant="body2" color="text.secondary">
-            {guild.flavor}/{foreverRulesetLabel(guild.region_key)}/{guild.realm_name} ·{" "}
-            {verificationLabel(guild.verification_status, guild.verification_requested)}
+            {guild.flavor}/{foreverRulesetLabel(guild.region_key)}/{guild.realm_name}
             {guild.role ? ` · ${guild.role}` : ""}
             {isPending ? " · 入会申请审核中" : ""}
           </Typography>
@@ -360,180 +336,89 @@ export default function GuildPage() {
 
           {isMember && !detail ? (
             <>
-              <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                活动
-              </Typography>
-
-              {canOfficer ? (
-                <Paper variant="outlined" sx={{ p: 1.5 }}>
-                  <Typography variant="body2" sx={{ mb: 1, fontWeight: 600 }}>
+              <Stack
+                direction="row"
+                sx={{
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 1,
+                }}
+              >
+                <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                  活动
+                  {activities.length > 0
+                    ? `（${filteredActivities.length}/${activities.length}）`
+                    : ""}
+                </Typography>
+                {canOfficer ? (
+                  <Button
+                    size="small"
+                    variant="contained"
+                    onClick={() => navigate("/guild/activities/new")}
+                  >
                     创建活动
-                  </Typography>
-                  <Stack spacing={1}>
-                    <TextField
-                      size="small"
-                      label="活动标题"
-                      value={actTitle}
-                      onChange={(e) => setActTitle(e.target.value)}
-                    />
-                    <TextField
-                      size="small"
-                      select
-                      label="分类"
-                      value={actCategory}
-                      onChange={(e) =>
-                        setCategory(e.target.value as ActivityCategory)
-                      }
-                    >
-                      {CATEGORY_OPTIONS.map((o) => (
-                        <MenuItem key={o.value} value={o.value}>
-                          {o.label}
-                        </MenuItem>
-                      ))}
-                    </TextField>
-                    {actCategory === "dungeon" ? (
-                      <Paper
-                        variant="outlined"
-                        sx={{
-                          p: 1,
-                          maxHeight: 220,
-                          overflow: "auto",
-                          bgcolor: "action.hover",
-                        }}
-                      >
-                        <Stack
-                          direction="row"
-                          sx={{
-                            justifyContent: "space-between",
-                            alignItems: "center",
-                            mb: 0.5,
-                            px: 0.5,
-                          }}
-                        >
-                          <Typography variant="caption" color="text.secondary">
-                            地下城（可多选）· 已选 {actInstances.length}
-                          </Typography>
-                          <Stack direction="row" spacing={0.5}>
-                            <Button
-                              size="small"
-                              onClick={() =>
-                                setActInstances(FOREVER_DUNGEONS.map((d) => d.id))
-                              }
-                            >
-                              全选
-                            </Button>
-                            <Button
-                              size="small"
-                              onClick={() => setActInstances([])}
-                            >
-                              清空
-                            </Button>
-                          </Stack>
-                        </Stack>
-                        <Stack>
-                          {FOREVER_DUNGEONS.map((d) => (
-                            <FormControlLabel
-                              key={d.id}
-                              sx={{
-                                m: 0,
-                                px: 0.5,
-                                py: 0.15,
-                                "& .MuiFormControlLabel-label": {
-                                  fontSize: "0.85rem",
-                                },
-                              }}
-                              control={
-                                <Checkbox
-                                  size="small"
-                                  checked={actInstances.includes(d.id)}
-                                  onChange={() => toggleInstance(d.id)}
-                                />
-                              }
-                              label={`${d.name}（${d.level}）`}
-                            />
-                          ))}
-                        </Stack>
-                      </Paper>
-                    ) : null}
-                    <TextField
-                      size="small"
-                      label="开始时间"
-                      type="datetime-local"
-                      value={actStarts}
-                      onChange={(e) => setActStarts(e.target.value)}
-                      slotProps={{ inputLabel: { shrink: true } }}
-                    />
-                    <TextField
-                      size="small"
-                      label="说明"
-                      value={actDesc}
-                      onChange={(e) => setActDesc(e.target.value)}
-                      multiline
-                      minRows={2}
-                    />
-                    <Stack direction="row" spacing={1}>
-                      <TextField
-                        size="small"
-                        label="坦克"
-                        type="number"
-                        value={actSlots.tank}
-                        onChange={(e) =>
-                          setActSlots((s) => ({
-                            ...s,
-                            tank: Number(e.target.value) || 0,
-                          }))
-                        }
-                        sx={{ width: 100 }}
-                        slotProps={{ htmlInput: { min: 0 } }}
-                      />
-                      <TextField
-                        size="small"
-                        label="治疗"
-                        type="number"
-                        value={actSlots.healer}
-                        onChange={(e) =>
-                          setActSlots((s) => ({
-                            ...s,
-                            healer: Number(e.target.value) || 0,
-                          }))
-                        }
-                        sx={{ width: 100 }}
-                        slotProps={{ htmlInput: { min: 0 } }}
-                      />
-                      <TextField
-                        size="small"
-                        label="输出"
-                        type="number"
-                        value={actSlots.dps}
-                        onChange={(e) =>
-                          setActSlots((s) => ({
-                            ...s,
-                            dps: Number(e.target.value) || 0,
-                          }))
-                        }
-                        sx={{ width: 100 }}
-                        slotProps={{ htmlInput: { min: 0 } }}
-                      />
-                    </Stack>
-                    <Button
-                      size="small"
-                      variant="contained"
-                      sx={{ alignSelf: "flex-start" }}
-                      onClick={() => void createActivity()}
-                    >
-                      创建
-                    </Button>
-                  </Stack>
-                </Paper>
-              ) : null}
+                  </Button>
+                ) : null}
+              </Stack>
+
+              <Stack
+                direction={{ xs: "column", sm: "row" }}
+                spacing={1}
+                sx={{ alignItems: { sm: "center" } }}
+              >
+                <TextField
+                  size="small"
+                  label="搜索"
+                  placeholder="标题 / 地下城 / 开组"
+                  value={filterQuery}
+                  onChange={(e) => setFilterQuery(e.target.value)}
+                  sx={{ flex: 1, minWidth: 160 }}
+                />
+                <TextField
+                  size="small"
+                  select
+                  label="状态"
+                  value={filterStatus}
+                  onChange={(e) => setFilterStatus(e.target.value)}
+                  sx={{ minWidth: 128 }}
+                >
+                  {STATUS_FILTER_OPTIONS.map((o) => (
+                    <MenuItem key={o.value} value={o.value}>
+                      {o.label}
+                    </MenuItem>
+                  ))}
+                </TextField>
+                <TextField
+                  size="small"
+                  select
+                  label="分类"
+                  value={filterCategory}
+                  onChange={(e) =>
+                    setFilterCategory(e.target.value as "all" | ActivityCategory)
+                  }
+                  sx={{ minWidth: 128 }}
+                >
+                  <MenuItem value="all">全部分类</MenuItem>
+                  {CATEGORY_OPTIONS.map((o) => (
+                    <MenuItem key={o.value} value={o.value}>
+                      {o.label}
+                    </MenuItem>
+                  ))}
+                </TextField>
+              </Stack>
 
               {activities.length === 0 ? (
                 <Typography variant="body2" color="text.secondary">
                   暂无活动
                 </Typography>
+              ) : filteredActivities.length === 0 ? (
+                <Typography variant="body2" color="text.secondary">
+                  没有符合筛选条件的活动
+                </Typography>
               ) : (
                 <Stack spacing={1}>
-                  {activities.map((a) => (
+                  {filteredActivities.map((a) => (
                     <Paper
                       key={a.id}
                       variant="outlined"
@@ -549,8 +434,11 @@ export default function GuildPage() {
                         {activityCategoryLabel(a.category)}
                         {a.category === "dungeon" && a.instances?.length
                           ? ` · ${foreverDungeonNames(a.instances).join("、")}`
+                          : ""}
+                        {a.host_character?.name
+                          ? ` · 开组 ${a.host_character.name}`
                           : ""}{" "}
-                        · {new Date(a.starts_at).toLocaleString()} ·{" "}
+                        · {activityScheduleLabel(a.schedule_mode, a.starts_at)} ·{" "}
                         {activityStatusLabel(a.status)}
                         {a.slots
                           ? ` · T${a.slots.tank}/H${a.slots.healer}/D${a.slots.dps}`
@@ -591,9 +479,12 @@ export default function GuildPage() {
                 {activityCategoryLabel(detail.category)}
                 {detail.category === "dungeon" && detail.instances?.length
                   ? ` · ${foreverDungeonNames(detail.instances).join("、")}`
+                  : ""}
+                {detail.host_character?.name
+                  ? ` · 开组 ${detail.host_character.name}`
                   : ""}{" "}
-                · {new Date(detail.starts_at).toLocaleString()} ·{" "}
-                {activityStatusLabel(detail.status)} · T{slots.tank}/H
+                · {activityScheduleLabel(detail.schedule_mode, detail.starts_at)}{" "}
+                · {activityStatusLabel(detail.status)} · T{slots.tank}/H
                 {slots.healer}/D{slots.dps}
               </Typography>
               {detail.description ? (
@@ -663,71 +554,50 @@ export default function GuildPage() {
             </Stack>
           ) : null}
 
-          {isMember && (canOwner || canOfficer) ? (
+          {isMember && canOfficer ? (
             <div>
               <Button size="small" onClick={() => setAdminOpen((v) => !v)}>
                 {adminOpen ? "收起管理" : "管理"}
               </Button>
               <Collapse in={adminOpen}>
                 <Stack spacing={1.5} sx={{ mt: 1 }}>
-                  {canOwner && guild.verification_status !== "verified" ? (
-                    <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-                      <Typography variant="body2">
-                        {guild.verification_requested
-                          ? "已提交公会认证申请，等待平台管理员终审"
-                          : "公会尚未认证"}
+                  <div>
+                    <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
+                      入会申请
+                    </Typography>
+                    {apps.length === 0 ? (
+                      <Typography variant="body2" color="text.secondary">
+                        无待审申请
                       </Typography>
-                      {!guild.verification_requested ? (
-                        <Button
-                          size="small"
-                          variant="contained"
-                          onClick={() => void requestVerify()}
+                    ) : (
+                      apps.map((a) => (
+                        <Stack
+                          key={a.id}
+                          direction="row"
+                          spacing={1}
+                          sx={{ alignItems: "center", mb: 0.75 }}
                         >
-                          申请认证
-                        </Button>
-                      ) : null}
-                    </Stack>
-                  ) : null}
-
-                  {canOfficer ? (
-                    <div>
-                      <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
-                        入会申请
-                      </Typography>
-                      {apps.length === 0 ? (
-                        <Typography variant="body2" color="text.secondary">
-                          无待审申请
-                        </Typography>
-                      ) : (
-                        apps.map((a) => (
-                          <Stack
-                            key={a.id}
-                            direction="row"
-                            spacing={1}
-                            sx={{ alignItems: "center", mb: 0.75 }}
+                          <Typography sx={{ flex: 1 }}>
+                            {a.display_name || a.username}
+                            {a.message ? ` · ${a.message}` : ""}
+                          </Typography>
+                          <Button
+                            size="small"
+                            onClick={() => void decideJoin(a.id, "approve")}
                           >
-                            <Typography sx={{ flex: 1 }}>
-                              {a.display_name || a.username}
-                              {a.message ? ` · ${a.message}` : ""}
-                            </Typography>
-                            <Button
-                              size="small"
-                              onClick={() => void decideJoin(a.id, "approve")}
-                            >
-                              通过
-                            </Button>
-                            <Button
-                              size="small"
-                              variant="outlined"
-                              onClick={() => void decideJoin(a.id, "reject")}
-                            >
-                              拒绝
-                            </Button>
-                          </Stack>
-                        ))
-                      )}
-                    </div>
-                  ) : null}
+                            通过
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            onClick={() => void decideJoin(a.id, "reject")}
+                          >
+                            拒绝
+                          </Button>
+                        </Stack>
+                      ))
+                    )}
+                  </div>
                 </Stack>
               </Collapse>
             </div>

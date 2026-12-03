@@ -74,10 +74,10 @@ end
 WGA.EncodeJson = enc
 
 local function isoNow()
-  -- WoW 无标准时区；用本地日期时间近似 ISO
+  -- WoW 无标准时区；本地日历时间按 UTC 标记（带 Z），便于服务端 RFC3339 解析
   local d = C_DateAndTime and C_DateAndTime.GetCurrentCalendarTime and C_DateAndTime.GetCurrentCalendarTime()
   if d and d.year then
-    return string.format("%04d-%02d-%02dT%02d:%02d:%02d", d.year, d.month, d.monthDay, d.hour or 0, d.minute or 0, 0)
+    return string.format("%04d-%02d-%02dT%02d:%02d:%02dZ", d.year, d.month, d.monthDay, d.hour or 0, d.minute or 0, 0)
   end
   return date("!%Y-%m-%dT%H:%M:%SZ")
 end
@@ -996,16 +996,8 @@ local function collectTalentGroups()
   WGADB.talent_group_cache = WGADB.talent_group_cache or {}
 
   for i = 1, num do
-    local label = (i == 1) and "主天赋" or "副天赋"
-    if C_SpecializationInfo and C_SpecializationInfo.GetSpecialization then
-      local ok, specIdx = pcall(C_SpecializationInfo.GetSpecialization, false, false, i)
-      if ok and specIdx and C_SpecializationInfo.GetSpecializationInfo then
-        local ok2, _id, sn = pcall(C_SpecializationInfo.GetSpecializationInfo, specIdx, false, false, i)
-        if ok2 and type(sn) == "string" and sn ~= "" then
-          label = sn
-        end
-      end
-    end
+    -- Forever/双天赋：固定主/次，不取专精名（常会变成职业名重复两遍）
+    local label = (i == 1) and "主天赋" or "次天赋"
     local isActive = (i == active)
     local g = {
       index = i,

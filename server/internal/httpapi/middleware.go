@@ -61,6 +61,21 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// optionalAuth：有合法 Bearer 则写入 user；无/非法则按匿名继续（不 401）。
+func (s *Server) optionalAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		h := r.Header.Get("Authorization")
+		if strings.HasPrefix(h, "Bearer ") {
+			if claims, err := s.tokens.Parse(strings.TrimPrefix(h, "Bearer ")); err == nil {
+				ctx := context.WithValue(r.Context(), ctxUserID, claims.UserID)
+				ctx = context.WithValue(ctx, ctxUsername, claims.Username)
+				r = r.WithContext(ctx)
+			}
+		}
+		next(w, r)
+	}
+}
+
 func userIDFrom(ctx context.Context) uuid.UUID {
 	v, _ := ctx.Value(ctxUserID).(uuid.UUID)
 	return v

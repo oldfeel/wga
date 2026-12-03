@@ -105,7 +105,12 @@ export default function SettingsPage() {
 
   async function saveChar(c: CharPrivacy) {
     const visibility = c.visibility === "private" ? "private" : "guild";
-    const uploadEnabled = c.upload_enabled !== false;
+    const uploadEnabled =
+      visibility === "private" ? false : c.upload_enabled !== false;
+    const globalOn = autoUpload || !!config?.auto_upload;
+    if (uploadEnabled && !globalOn) {
+      window.alert("请先在上方「全局连接」中打开全局自动上传");
+    }
     setBusyId(c.id);
     try {
       await api.setLocalCharacterPrivacy(c.id, visibility, uploadEnabled);
@@ -169,7 +174,7 @@ export default function SettingsPage() {
               onChange={(e) => setAutoUpload(e.target.checked)}
             />
           }
-          label="自动上传"
+          label="全局自动上传（监听 WGA.lua，稳定 30 秒后上传；仍需角色侧开启）"
         />
         <Button variant="contained" onClick={() => void save()} sx={{ alignSelf: "flex-start" }}>
           保存设置
@@ -182,10 +187,11 @@ export default function SettingsPage() {
       </Stack>
 
       <Typography variant="subtitle1" sx={{ mt: 3, mb: 0.5 }}>
-        角色公开 / 隐私
+        角色设置
       </Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-        公开：本会成员可见。隐私：仅自己可见，且默认不上传。先写本机，已上传角色会同步到云端。
+        公开：本会成员可见。隐私：仅自己可见并关闭自动上传。实际上传需「全局自动上传 +
+        该角色自动上传」都开。
       </Typography>
       {chars.length === 0 ? (
         <Typography variant="body2" color="text.secondary">
@@ -230,18 +236,25 @@ export default function SettingsPage() {
                     control={
                       <Checkbox
                         checked={c.upload_enabled !== false}
-                        onChange={(e) =>
+                        disabled={vis === "private"}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          if (next && !(autoUpload || config?.auto_upload)) {
+                            window.alert(
+                              "请先在上方「全局连接」中打开全局自动上传"
+                            );
+                          }
                           setChars((prev) =>
                             prev.map((x) =>
                               x.id === c.id
-                                ? { ...x, upload_enabled: e.target.checked }
+                                ? { ...x, upload_enabled: next }
                                 : x
                             )
-                          )
-                        }
+                          );
+                        }}
                       />
                     }
-                    label="允许上传该角色快照"
+                    label="该角色自动上传"
                   />
                   <Button
                     size="small"

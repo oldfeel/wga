@@ -193,8 +193,8 @@ func (s *Server) handleCreateGuild(w http.ResponseWriter, r *http.Request) {
 
 	var gid uuid.UUID
 	err = tx.QueryRow(r.Context(),
-		`INSERT INTO guilds (name, invite_code, created_by, server_id, verification_status)
-		 VALUES ($1, $2, $3, $4, 'pending') RETURNING id`,
+		`INSERT INTO guilds (name, invite_code, created_by, server_id, verification_status, verified_at)
+		 VALUES ($1, $2, $3, $4, 'verified', now()) RETURNING id`,
 		id.GuildName, invite, uid, sid,
 	).Scan(&gid)
 	if err != nil {
@@ -221,7 +221,7 @@ func (s *Server) handleCreateGuild(w http.ResponseWriter, r *http.Request) {
 		"id":                  gid,
 		"name":                id.GuildName,
 		"role":                "owner",
-		"verification_status": "pending",
+		"verification_status": "verified",
 		"flavor":              id.Flavor,
 		"region_key":          id.RegionKey,
 		"realm_name":          id.RealmName,
@@ -302,6 +302,33 @@ func (s *Server) handleEnsureGuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 规则集不一致时（快照 UNKNOWN / 用户选了 PVP）：同 flavor+realm+name 兜底匹配
+	if !found {
+		err = tx.QueryRow(r.Context(), `
+			SELECT g.id, g.name, g.verification_status::text, g.verification_requested_at
+			FROM guilds g
+			JOIN servers s ON s.id = g.server_id
+			WHERE lower(btrim(s.flavor)) = lower(btrim($1))
+			  AND lower(btrim(s.realm_name)) = lower(btrim($2))
+			  AND lower(btrim(g.name)) = lower(btrim($3))
+			ORDER BY
+			  CASE
+			    WHEN lower(btrim(s.region_key)) = lower(btrim($4)) THEN 0
+			    WHEN upper(btrim(s.region_key)) = 'UNKNOWN' THEN 1
+			    ELSE 2
+			  END,
+			  g.created_at
+			LIMIT 1`,
+			id.Flavor, id.RealmName, id.GuildName, id.RegionKey,
+		).Scan(&gid, &name, &vstatus, &reqAt)
+		if err == nil {
+			found = true
+		} else if err != pgx.ErrNoRows {
+			writeError(w, http.StatusInternalServerError, "server_error", err.Error())
+			return
+		}
+	}
+
 	if !found {
 		if !req.IsLeader {
 			writeError(w, http.StatusNotFound, "guild_not_found", "guild does not exist; wait for guild master to link first")
@@ -313,8 +340,8 @@ func (s *Server) handleEnsureGuild(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		err = tx.QueryRow(r.Context(),
-			`INSERT INTO guilds (name, invite_code, created_by, server_id, verification_status)
-			 VALUES ($1, $2, $3, $4, 'pending') RETURNING id, name, verification_status::text`,
+			`INSERT INTO guilds (name, invite_code, created_by, server_id, verification_status, verified_at)
+			 VALUES ($1, $2, $3, $4, 'verified', now()) RETURNING id, name, verification_status::text`,
 			id.GuildName, invite, uid, sid,
 		).Scan(&gid, &name, &vstatus)
 		if err != nil {
@@ -369,6 +396,39 @@ func (s *Server) handleEnsureGuild(w http.ResponseWriter, r *http.Request) {
 			out["verification_requested_at"] = reqAt
 		}
 		writeJSON(w, http.StatusOK, out)
+		return
+	}
+
+	// 空壳公会（匿名上传留下、尚无成员）：第一个关联的登录用户直接成为 owner
+	var memberCount int
+	_ = s.pool.QueryRow(r.Context(),
+		`SELECT COUNT(*) FROM guild_members WHERE guild_id = $1`, gid,
+	).Scan(&memberCount)
+	if memberCount == 0 {
+		_, err = s.pool.Exec(r.Context(),
+			`INSERT INTO guild_members (guild_id, user_id, role) VALUES ($1, $2, 'owner')
+			 ON CONFLICT DO NOTHING`,
+			gid, uid,
+		)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "server_error", err.Error())
+			return
+		}
+		_, _ = s.pool.Exec(r.Context(),
+			`UPDATE guilds SET created_by = COALESCE(created_by, $2), updated_at = now() WHERE id = $1`,
+			gid, uid,
+		)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":                     gid,
+			"name":                   name,
+			"verification_status":    vstatus,
+			"flavor":                 id.Flavor,
+			"region_key":             id.RegionKey,
+			"realm_name":             id.RealmName,
+			"membership":             "member",
+			"role":                   "owner",
+			"verification_requested": reqAt != nil,
+		})
 		return
 	}
 

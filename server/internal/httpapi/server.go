@@ -47,13 +47,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/admin/claim-applications", s.requireAdmin(s.handleAdminListClaims))
 	mux.HandleFunc("POST /api/v1/admin/claim-applications/{appId}/decide", s.requireAdmin(s.handleAdminDecideClaim))
 	mux.HandleFunc("GET /api/v1/guilds/{id}/characters", s.requireAuth(s.handleListCharacters))
+	mux.HandleFunc("POST /api/v1/guilds/{id}/characters/ensure", s.requireAuth(s.handleEnsureCharacter))
 	mux.HandleFunc("GET /api/v1/guilds/{id}/characters/{charId}", s.requireAuth(s.handleGetCharacter))
 	mux.HandleFunc("PATCH /api/v1/guilds/{id}/characters/{charId}", s.requireAuth(s.handlePatchCharacter))
 	mux.HandleFunc("GET /api/v1/guilds/{id}/characters/{charId}/settings", s.requireAuth(s.handleGetCharacterSettings))
 	mux.HandleFunc("PATCH /api/v1/guilds/{id}/characters/{charId}/settings", s.requireAuth(s.handlePatchCharacterSettings))
 	mux.HandleFunc("POST /api/v1/guilds/{id}/characters/{charId}/favorite", s.requireAuth(s.handleFavoriteCharacter))
 	mux.HandleFunc("DELETE /api/v1/guilds/{id}/characters/{charId}/favorite", s.requireAuth(s.handleUnfavoriteCharacter))
-	mux.HandleFunc("POST /api/v1/guilds/{id}/snapshots", s.requireAuth(s.handleUploadSnapshot))
+	// 上传快照：可匿名；有 token 则记 uploaded_by / 更新 owner；同角色以更新 captured_at 为准
+	mux.HandleFunc("POST /api/v1/snapshots", s.optionalAuth(s.handleUploadSnapshotOpen))
+	mux.HandleFunc("POST /api/v1/guilds/{id}/snapshots", s.optionalAuth(s.handleUploadSnapshot))
 	mux.HandleFunc("GET /api/v1/snapshots/{id}", s.requireAuth(s.handleGetSnapshot))
 
 	mux.HandleFunc("GET /api/v1/guilds/{id}/activities", s.requireAuth(s.handleListActivities))

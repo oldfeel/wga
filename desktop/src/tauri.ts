@@ -14,6 +14,7 @@ import type {
   ActivityDetail,
   GuildActivity,
   GuildAnnouncement,
+  GuildCharacterDetail,
   GuildCharacterRow,
   GuildDetail,
   GuildLookup,
@@ -47,7 +48,7 @@ export function listen<T>(
 
 export const api = {
   getConfig: () => invoke<PublicConfig>("get_config"),
-  saveSettings: (apiBaseUrl: string, autoUpload: boolean) =>
+  saveSettings: (apiBaseUrl: string | null, autoUpload: boolean | null) =>
     invoke<PublicConfig>("save_settings", {
       apiBaseUrl,
       autoUpload,
@@ -103,6 +104,27 @@ export const api = {
     invoke<{ characters: GuildCharacterRow[] }>("list_guild_characters", {
       guildId,
     }),
+  getGuildCharacter: (guildId: string, charId: string) =>
+    invoke<GuildCharacterDetail>("get_guild_character", {
+      guildId,
+      charId,
+    }),
+  ensureCharacter: (body: {
+    guildId: string;
+    name: string;
+    realm: string;
+    class?: string;
+    spec?: string;
+    level?: number;
+  }) =>
+    invoke<GuildCharacterRow>("ensure_character", {
+      guildId: body.guildId,
+      name: body.name,
+      realm: body.realm,
+      class: body.class ?? null,
+      spec: body.spec ?? null,
+      level: body.level ?? null,
+    }),
   getCharacterSettings: (guildId: string, charId: string) =>
     invoke<CharacterSettings>("get_character_settings", { guildId, charId }),
   patchCharacterSettings: (
@@ -130,7 +152,9 @@ export const api = {
     startsAt: string,
     slots?: { tank: number; healer: number; dps: number },
     category?: string,
-    instances?: string[]
+    instances?: string[],
+    hostCharacterId?: string,
+    scheduleMode?: string
   ) =>
     invoke<unknown>("create_activity", {
       guildId,
@@ -140,6 +164,8 @@ export const api = {
       slots: slots ?? null,
       category: category ?? null,
       instances: instances ?? null,
+      hostCharacterId: hostCharacterId ?? null,
+      scheduleMode: scheduleMode ?? null,
     }),
   getActivity: (activityId: string) =>
     invoke<ActivityDetail>("get_activity", { activityId }),
@@ -203,6 +229,8 @@ export const api = {
     invoke<PublicConfig>("set_active_character", { characterId }),
   setCharacterListGroup: (group: string) =>
     invoke<PublicConfig>("set_character_list_group", { group }),
+  setForeverRegionKey: (regionKey: string) =>
+    invoke<PublicConfig>("set_forever_region_key", { regionKey }),
   uploadNow: () => invoke<unknown>("upload_now"),
   uploadPath: (path: string) => invoke<unknown>("upload_path", { path }),
   resolveEquipIcon: (iconFileId: number) =>

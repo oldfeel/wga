@@ -40,6 +40,19 @@ func parseSlotsJSON(raw []byte) activitySlots {
 	return normalizeSlots(&s)
 }
 
+func normalizeScheduleMode(in string) (string, bool) {
+	m := strings.ToLower(strings.TrimSpace(in))
+	if m == "" {
+		return "scheduled", true
+	}
+	switch m {
+	case "fill", "scheduled":
+		return m, true
+	default:
+		return "", false
+	}
+}
+
 func normalizeCategory(in string) (string, bool) {
 	c := strings.ToLower(strings.TrimSpace(in))
 	if c == "" {
@@ -126,8 +139,13 @@ func (s *Server) handleListActivities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := s.pool.Query(r.Context(), `
-		SELECT id, title, description, starts_at, ends_at, status::text, created_at, slots, category::text, instances
-		FROM activities WHERE guild_id = $1 ORDER BY starts_at DESC`, gid)
+		SELECT a.id, a.title, a.description, a.starts_at, a.ends_at, a.status::text, a.created_at,
+		       a.slots, a.category::text, a.instances, a.schedule_mode::text,
+		       a.host_character_id, c.name, c.class, c.spec
+		FROM activities a
+		LEFT JOIN characters c ON c.id = a.host_character_id
+		WHERE a.guild_id = $1
+		ORDER BY a.starts_at DESC`, gid)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "server_error", err.Error())
 		return
@@ -136,23 +154,33 @@ func (s *Server) handleListActivities(w http.ResponseWriter, r *http.Request) {
 	list := []map[string]any{}
 	for rows.Next() {
 		var (
-			id, title, status, category string
-			desc                        *string
-			starts                      time.Time
-			ends                        *time.Time
-			created                     time.Time
-			slotsRaw, instRaw           []byte
+			id, title, status, category, scheduleMode string
+			desc                                      *string
+			starts                                    time.Time
+			ends                                      *time.Time
+			created                                   time.Time
+			slotsRaw, instRaw                         []byte
+			hostID, hostName                          *string
+			hostClass, hostSpec                       *string
 		)
-		if err := rows.Scan(&id, &title, &desc, &starts, &ends, &status, &created, &slotsRaw, &category, &instRaw); err != nil {
+		if err := rows.Scan(&id, &title, &desc, &starts, &ends, &status, &created, &slotsRaw, &category, &instRaw,
+			&scheduleMode, &hostID, &hostName, &hostClass, &hostSpec); err != nil {
 			writeError(w, http.StatusInternalServerError, "server_error", err.Error())
 			return
 		}
 		slots := parseSlotsJSON(slotsRaw)
-		list = append(list, map[string]any{
+		item := map[string]any{
 			"id": id, "title": title, "description": desc,
 			"starts_at": starts, "ends_at": ends, "status": status, "created_at": created,
 			"slots": slots, "category": category, "instances": parseInstancesJSON(instRaw),
-		})
+			"schedule_mode": scheduleMode, "host_character_id": hostID,
+		}
+		if hostID != nil {
+			item["host_character"] = map[string]any{
+				"id": *hostID, "name": hostName, "class": hostClass, "spec": hostSpec,
+			}
+		}
+		list = append(list, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"activities": list})
 }
@@ -169,16 +197,59 @@ func (s *Server) handleCreateActivity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Title       string         `json:"title"`
-		Description string         `json:"description"`
-		StartsAt    time.Time      `json:"starts_at"`
-		EndsAt      *time.Time     `json:"ends_at"`
-		Slots       *activitySlots `json:"slots"`
-		Category    string         `json:"category"`
-		Instances   []string       `json:"instances"`
+		Title           string         `json:"title"`
+		Description     string         `json:"description"`
+		StartsAt        *time.Time     `json:"starts_at"`
+		EndsAt          *time.Time     `json:"ends_at"`
+		Slots           *activitySlots `json:"slots"`
+		Category        string         `json:"category"`
+		Instances       []string       `json:"instances"`
+		ScheduleMode    string         `json:"schedule_mode"`
+		HostCharacterID *uuid.UUID     `json:"host_character_id"`
 	}
-	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Title) == "" || req.StartsAt.IsZero() {
-		writeError(w, http.StatusBadRequest, "validation_error", "title and starts_at required")
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Title) == "" {
+		writeError(w, http.StatusBadRequest, "validation_error", "title required")
+		return
+	}
+	scheduleMode, okMode := normalizeScheduleMode(req.ScheduleMode)
+	if !okMode {
+		writeError(w, http.StatusBadRequest, "validation_error", "schedule_mode must be fill|scheduled")
+		return
+	}
+	var startsAt time.Time
+	if scheduleMode == "fill" {
+		if req.StartsAt != nil && !req.StartsAt.IsZero() {
+			startsAt = *req.StartsAt
+		} else {
+			startsAt = time.Now().UTC()
+		}
+	} else {
+		if req.StartsAt == nil || req.StartsAt.IsZero() {
+			writeError(w, http.StatusBadRequest, "validation_error", "starts_at required for scheduled activities")
+			return
+		}
+		startsAt = *req.StartsAt
+	}
+	if req.HostCharacterID == nil {
+		writeError(w, http.StatusBadRequest, "validation_error", "host_character_id required")
+		return
+	}
+	uid := userIDFrom(r.Context())
+	var hostOwner *uuid.UUID
+	var hostGuild uuid.UUID
+	err = s.pool.QueryRow(r.Context(), `
+		SELECT guild_id, owner_user_id FROM characters WHERE id = $1`, *req.HostCharacterID,
+	).Scan(&hostGuild, &hostOwner)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "validation_error", "host character not found")
+		return
+	}
+	if hostGuild != gid {
+		writeError(w, http.StatusBadRequest, "validation_error", "host character not in this guild")
+		return
+	}
+	if hostOwner == nil || *hostOwner != uid {
+		writeError(w, http.StatusBadRequest, "validation_error", "host character must be owned by you")
 		return
 	}
 	category, ok := normalizeCategory(req.Category)
@@ -196,15 +267,19 @@ func (s *Server) handleCreateActivity(w http.ResponseWriter, r *http.Request) {
 	instJSON, _ := json.Marshal(instances)
 	var id uuid.UUID
 	err = s.pool.QueryRow(r.Context(), `
-		INSERT INTO activities (guild_id, title, description, starts_at, ends_at, created_by, slots, category, instances)
-		VALUES ($1,$2,NULLIF($3,''),$4,$5,$6,$7,$8::activity_category,$9) RETURNING id`,
-		gid, strings.TrimSpace(req.Title), req.Description, req.StartsAt, req.EndsAt, userIDFrom(r.Context()), slotsJSON, category, instJSON,
+		INSERT INTO activities (guild_id, title, description, starts_at, ends_at, created_by, slots, category, instances, schedule_mode, host_character_id)
+		VALUES ($1,$2,NULLIF($3,''),$4,$5,$6,$7,$8::activity_category,$9,$10::activity_schedule_mode,$11) RETURNING id`,
+		gid, strings.TrimSpace(req.Title), req.Description, startsAt, req.EndsAt, uid, slotsJSON, category, instJSON, scheduleMode, *req.HostCharacterID,
 	).Scan(&id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "server_error", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "slots": slots, "category": category, "instances": instances})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id": id, "slots": slots, "category": category, "instances": instances,
+		"schedule_mode": scheduleMode, "starts_at": startsAt,
+		"host_character_id": req.HostCharacterID,
+	})
 }
 
 func (s *Server) handlePatchActivity(w http.ResponseWriter, r *http.Request) {
@@ -270,17 +345,24 @@ func (s *Server) handleGetActivity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var (
-		gid                     uuid.UUID
-		title, status, category string
-		desc                    *string
-		starts                  time.Time
-		ends                    *time.Time
-		slotsRaw, instRaw       []byte
+		gid                                      uuid.UUID
+		title, status, category, scheduleMode    string
+		desc                                     *string
+		starts                                   time.Time
+		ends                                     *time.Time
+		slotsRaw, instRaw                        []byte
+		hostID                                   *string
+		hostName, hostClass, hostSpec            *string
 	)
 	err = s.pool.QueryRow(r.Context(), `
-		SELECT guild_id, title, description, starts_at, ends_at, status::text, slots, category::text, instances
-		FROM activities WHERE id = $1`, aid,
-	).Scan(&gid, &title, &desc, &starts, &ends, &status, &slotsRaw, &category, &instRaw)
+		SELECT a.guild_id, a.title, a.description, a.starts_at, a.ends_at, a.status::text, a.slots,
+		       a.category::text, a.instances, a.schedule_mode::text,
+		       a.host_character_id, c.name, c.class, c.spec
+		FROM activities a
+		LEFT JOIN characters c ON c.id = a.host_character_id
+		WHERE a.id = $1`, aid,
+	).Scan(&gid, &title, &desc, &starts, &ends, &status, &slotsRaw, &category, &instRaw,
+		&scheduleMode, &hostID, &hostName, &hostClass, &hostSpec)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not_found", "activity not found")
 		return
@@ -350,12 +432,19 @@ func (s *Server) handleGetActivity(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"id": aid, "guild_id": gid, "title": title, "description": desc,
 		"starts_at": starts, "ends_at": ends, "status": status, "slots": slots,
-		"category": category, "instances": instances,
+		"category": category, "instances": instances, "schedule_mode": scheduleMode,
+		"host_character_id": hostID,
 		"signups": signups, "roster": roster,
-	})
+	}
+	if hostID != nil {
+		out["host_character"] = map[string]any{
+			"id": *hostID, "name": hostName, "class": hostClass, "spec": hostSpec,
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {

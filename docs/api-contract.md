@@ -34,8 +34,8 @@ Base URL：`http://localhost:8080/api/v1`（生产由 Nginx 反代 `/api/`）
 | 方法 | 路径 | 权限 | 说明 |
 |------|------|------|------|
 | GET | `/guilds/lookup` | 登录 | query：`flavor,region_key,realm_name,guild_name` → `not_found` 或 `found`（含成员关系） |
-| POST | `/guilds/ensure` | 登录 | `{ flavor, region_key, realm_name, guild_name, is_leader, character_name?, message? }`；`region_key` 不可为 `UNKNOWN`。无公会且 `is_leader`→创建并成为 owner（`membership=member`）；已存在→成员直接返回，非成员写入入会申请（`membership=pending_join`） |
-| POST | `/guilds` | 登录 | `{ name, flavor, region_key, realm_name }` 创建；创建者为 owner；`verification_status=pending`（桌面主流程改走 ensure） |
+| POST | `/guilds/ensure` | 登录 | `{ flavor, region_key, realm_name, guild_name, is_leader, character_name?, message? }`；`region_key` 不可为 `UNKNOWN`。同服同名可跨规则集兜底；空壳公会（无成员）首个登录用户成为 owner；无公会且 `is_leader`→创建为 owner；已存在非成员→`pending_join` |
+| POST | `/guilds` | 登录 | `{ name, flavor, region_key, realm_name }` 创建；创建者为 owner；前期直接 `verification_status=verified`（桌面主流程改走 ensure） |
 | POST | `/guilds/join` | — | **已停用**（410）；改走入会申请 / ensure |
 | GET | `/guilds/{id}` | 成员或 `pending_join` | 公会信息 + `membership`（`member`\|`pending_join`）+ 认证状态；pending 仅见基础信息 |
 | GET | `/guilds/{id}/members` | 成员 | 成员与角色 |
@@ -61,22 +61,24 @@ Base URL：`http://localhost:8080/api/v1`（生产由 Nginx 反代 `/api/`）
 
 | 方法 | 路径 | 权限 | 说明 |
 |------|------|------|------|
-| GET | `/guilds/{id}/characters` | 成员 | 筛选：`class`,`spec`,`min_ilvl`,`has_lockout`,`profession`；按 `character_settings` 过滤可见性；含 `is_favorite`、`is_mine` |
+| GET | `/guilds/{id}/characters` | 成员 | 筛选：`class`,`spec`,`min_ilvl`,`has_lockout`,`profession`；按 `character_settings` 过滤可见性；含 `is_favorite`、`is_mine`；附最新快照摘要 `talent_label`/`talent_points`（如「神圣 32/11/8」）、`professions[]` |
+| POST | `/guilds/{id}/characters/ensure` | 成员 | `{ name, realm, class?, spec?, level? }` upsert 本会角色并归自己（开组用，无需先传快照） |
 | GET | `/guilds/{id}/characters/{charId}` | 成员 | 档案 + 最新快照（受可见性约束） |
 | GET | `/guilds/{id}/characters/{charId}/settings` | 角色 owner | `{ visibility, hidden, upload_enabled }`；默认 `guild` / false / true |
 | PATCH | `/guilds/{id}/characters/{charId}/settings` | 角色 owner | 同上字段；`visibility`: `guild`\|`officers`\|`private` |
 | POST | `/guilds/{id}/characters/{charId}/favorite` | 成员 | 收藏（仅本会角色） |
 | DELETE | `/guilds/{id}/characters/{charId}/favorite` | 成员 | 取消收藏 |
 | GET | `/snapshots/{id}` | 成员 | 完整 `payload` |
-| POST | `/guilds/{id}/snapshots` | 成员 | 桌面端上传；按 `(realm,name)` upsert；**每角色只保留最新一份** |
+| POST | `/snapshots` | 可选登录 | 按快照 `guild`（flavor/region/realm/name）解析或创建公会壳后上传；**可匿名**；同会同名角色以更新的 `captured_at` 覆盖，登录则 `owner`/`uploaded_by` 记为本次上传者 |
+| POST | `/guilds/{id}/snapshots` | 可选登录 | 指定公会上传（无需已是成员）；规则同上；无快照公会字段时桌面端回退用此路径 |
 
 ## 活动 / 报名 / 签到 / 排表
 
 | 方法 | 路径 | 权限 | 说明 |
 |------|------|------|------|
-| GET | `/guilds/{id}/activities` | 成员 | 列表；含 `category`、`instances`（地下城 id[]）、`slots` `{tank,healer,dps}` |
-| POST | `/guilds/{id}/activities` | officer+ | 创建；`category`=`dungeon`（地下城）/`quest`/`battleground`/`custom`；`dungeon` 时 `instances` 至少 1 个 Forever 地下城 id；可选 `slots`（默认 `2/4/14`） |
-| GET | `/activities/{id}` | 成员 | 详情含报名与排表；`category`、`instances`、`slots`；`signups[]` 含 `username`/`display_name`、`status`（`signed`/`backup`/`declined`/`checked_in`）、`role`（`tank`/`healer`/`dps` 或 null）、`checked_in_at` |
+| GET | `/guilds/{id}/activities` | 成员 | 列表；含 `category`、`instances`、`schedule_mode`（`fill`/`scheduled`）、`host_character`/`host_character_id`、`slots` `{tank,healer,dps}` |
+| POST | `/guilds/{id}/activities` | officer+ | 创建；必填 `host_character_id`（本会且归自己的角色）；`schedule_mode`=`fill`（在线组满开，可不传 `starts_at`）/`scheduled`（预约，必填 `starts_at`）；`category`=`dungeon`（地下城）/`quest`/`battleground`/`custom`；`dungeon` 时 `instances` 至少 1 个 Forever 地下城 id；可选 `slots`（默认 `2/4/14`） |
+| GET | `/activities/{id}` | 成员 | 详情含报名与排表；`category`、`instances`、`schedule_mode`、`slots`；`signups[]` 含 `username`/`display_name`、`status`（`signed`/`backup`/`declined`/`checked_in`）、`role`（`tank`/`healer`/`dps` 或 null）、`checked_in_at` |
 | PATCH | `/activities/{id}` | officer+ | 改标题/时间/状态/`category` |
 | POST | `/activities/{id}/signups` | 成员 | `{ character_id?, status?, role?, note? }`；`signed`/`checked_in` 需 `role`；该职责满员时自动改为 `backup` |
 | POST | `/activities/{id}/check-in` | 本人或 officer+ | `{ user_id? }` |

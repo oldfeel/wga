@@ -2,19 +2,23 @@ package httpapi
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 type snapshotPayload struct {
 	SchemaVersion int             `json:"schema_version"`
 	AddonVersion  string          `json:"addon_version"`
 	ClientVersion *string         `json:"client_version"`
-	CapturedAt    time.Time       `json:"captured_at"`
+	CapturedAt    flexTime        `json:"captured_at"`
 	Character     snapshotChar    `json:"character"`
+	Guild         *snapshotGuild  `json:"guild"`
 	Equipment     json.RawMessage `json:"equipment"`
 	Talents       json.RawMessage `json:"talents"`
 	Lockouts      json.RawMessage `json:"lockouts"`
@@ -32,33 +36,223 @@ type snapshotChar struct {
 	ItemLevel *float64 `json:"item_level"`
 }
 
+type snapshotGuild struct {
+	Name      string `json:"name"`
+	Flavor    string `json:"flavor"`
+	RegionKey string `json:"region_key"`
+	RealmName string `json:"realm_name"`
+	IsLeader  bool   `json:"is_leader"`
+}
+
+// flexTime accepts RFC3339 and addon timestamps without timezone.
+type flexTime struct{ time.Time }
+
+func parseCapturedAt(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, false
+	}
+	layouts := []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04:05",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			if layout == "2006-01-02T15:04:05" || layout == "2006-01-02 15:04:05" {
+				t = time.Date(
+					t.Year(), t.Month(), t.Day(),
+					t.Hour(), t.Minute(), t.Second(), t.Nanosecond(),
+					time.UTC,
+				)
+			}
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func (t *flexTime) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" || len(b) == 0 {
+		t.Time = time.Time{}
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return err
+	}
+	if parsed, ok := parseCapturedAt(s); ok {
+		t.Time = parsed
+		return nil
+	}
+	return &time.ParseError{Layout: "RFC3339", Value: s, Message: "unsupported captured_at"}
+}
+
+func (t flexTime) MarshalJSON() ([]byte, error) {
+	if t.Time.IsZero() {
+		return []byte("null"), nil
+	}
+	return json.Marshal(t.Time.UTC().Format(time.RFC3339))
+}
+
+func (s *Server) handleUploadSnapshotOpen(w http.ResponseWriter, r *http.Request) {
+	s.ingestSnapshot(w, r, nil)
+}
+
 func (s *Server) handleUploadSnapshot(w http.ResponseWriter, r *http.Request) {
 	gid, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "validation_error", "bad guild id")
 		return
 	}
+	s.ingestSnapshot(w, r, &gid)
+}
+
+// resolveGuildForUpload：按快照公会身份查找或创建壳公会（可无成员、可匿名）。
+// 同 flavor+realm+name 会跨规则集兜底，优先精确规则集，其次已有非 UNKNOWN 公会，避免再造重复壳。
+func (s *Server) resolveGuildForUpload(r *http.Request, payload *snapshotPayload, charRealm string) (uuid.UUID, error) {
+	gName, flavor, region, realm := "", "forever", "UNKNOWN", strings.TrimSpace(charRealm)
+	if payload.Guild != nil {
+		gName = strings.TrimSpace(payload.Guild.Name)
+		if v := strings.TrimSpace(payload.Guild.Flavor); v != "" {
+			flavor = v
+		}
+		if v := strings.TrimSpace(payload.Guild.RegionKey); v != "" {
+			region = v
+		}
+		if v := strings.TrimSpace(payload.Guild.RealmName); v != "" {
+			realm = v
+		}
+	}
+	if gName == "" || realm == "" {
+		return uuid.Nil, errGuildIdentity
+	}
+
+	tx, err := s.pool.Begin(r.Context())
+	if err != nil {
+		return uuid.Nil, err
+	}
+	defer tx.Rollback(r.Context())
+
+	var gid uuid.UUID
+	err = tx.QueryRow(r.Context(), `
+		SELECT g.id
+		FROM guilds g
+		JOIN servers s ON s.id = g.server_id
+		WHERE lower(btrim(s.flavor)) = lower(btrim($1))
+		  AND lower(btrim(s.realm_name)) = lower(btrim($2))
+		  AND lower(btrim(g.name)) = lower(btrim($3))
+		ORDER BY
+		  CASE
+		    WHEN lower(btrim(s.region_key)) = lower(btrim($4)) THEN 0
+		    WHEN upper(btrim(s.region_key)) <> 'UNKNOWN' THEN 1
+		    ELSE 2
+		  END,
+		  (SELECT COUNT(*) FROM guild_members gm WHERE gm.guild_id = g.id) DESC,
+		  g.created_at
+		LIMIT 1`,
+		flavor, realm, gName, region,
+	).Scan(&gid)
+	if err == nil {
+		if err := tx.Commit(r.Context()); err != nil {
+			return uuid.Nil, err
+		}
+		return gid, nil
+	}
+	if err != pgx.ErrNoRows {
+		return uuid.Nil, err
+	}
+
+	// 没有任何同名公会：在目标规则集下建壳（UNKNOWN 也允许，供匿名上传）
+	sid, err := s.upsertServer(r, tx, flavor, region, realm)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	invite, err := randomInvite()
+	if err != nil {
+		return uuid.Nil, err
+	}
+	var createdBy any
+	if uid := userIDFrom(r.Context()); uid != uuid.Nil {
+		createdBy = uid
+	}
+	err = tx.QueryRow(r.Context(), `
+		INSERT INTO guilds (name, invite_code, created_by, server_id, verification_status, verified_at)
+		VALUES ($1, $2, $3, $4, 'verified', now())
+		RETURNING id`,
+		gName, invite, createdBy, sid,
+	).Scan(&gid)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		return uuid.Nil, err
+	}
+	return gid, nil
+}
+
+type guildIdentityError struct{}
+
+func (guildIdentityError) Error() string {
+	return "snapshot guild name/realm required"
+}
+
+var errGuildIdentity = guildIdentityError{}
+
+func (s *Server) ingestSnapshot(w http.ResponseWriter, r *http.Request, pathGuildID *uuid.UUID) {
 	uid := userIDFrom(r.Context())
-	if _, ok := s.memberRole(r, gid, uid); !ok {
-		writeError(w, http.StatusForbidden, "forbidden", "not a guild member")
+	var uploader *uuid.UUID
+	if uid != uuid.Nil {
+		uploader = &uid
+	}
+
+	rawBody, err := io.ReadAll(r.Body)
+	if err != nil || len(rawBody) == 0 {
+		writeError(w, http.StatusBadRequest, "validation_error", "empty body")
 		return
 	}
 
 	var payload snapshotPayload
-	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(&payload); err != nil {
-		writeError(w, http.StatusBadRequest, "validation_error", "invalid snapshot json")
+	if err := json.Unmarshal(rawBody, &payload); err != nil {
+		writeError(w, http.StatusBadRequest, "validation_error", "invalid snapshot json: "+err.Error())
 		return
 	}
 	if payload.SchemaVersion != 1 || payload.Character.Name == "" || payload.Character.Realm == "" {
 		writeError(w, http.StatusBadRequest, "validation_error", "schema_version=1 and character name/realm required")
 		return
 	}
-	if payload.CapturedAt.IsZero() {
-		payload.CapturedAt = time.Now()
+	captured := payload.CapturedAt.Time
+	if captured.IsZero() {
+		captured = time.Now().UTC()
+		payload.CapturedAt = flexTime{Time: captured}
 	}
 
-	raw, err := json.Marshal(payload)
+	var gid uuid.UUID
+	if pathGuildID != nil {
+		gid = *pathGuildID
+	} else {
+		resolved, err := s.resolveGuildForUpload(r, &payload, payload.Character.Realm)
+		if err != nil {
+			if err == errGuildIdentity {
+				writeError(w, http.StatusBadRequest, "validation_error", "guild name/realm required in snapshot when guild id omitted")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "server_error", err.Error())
+			return
+		}
+		gid = resolved
+	}
+
+	// 保留完整原始 payload，仅规范化 captured_at
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(rawBody, &rawMap); err != nil {
+		writeError(w, http.StatusBadRequest, "validation_error", "invalid snapshot json")
+		return
+	}
+	normCaptured, _ := json.Marshal(captured.UTC().Format(time.RFC3339))
+	rawMap["captured_at"] = normCaptured
+	raw, err := json.Marshal(rawMap)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "server_error", "marshal failed")
 		return
@@ -71,46 +265,89 @@ func (s *Server) handleUploadSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 
-	var charID uuid.UUID
+	var (
+		charID     uuid.UUID
+		lastSnapAt *time.Time
+	)
 	err = tx.QueryRow(r.Context(), `
-		INSERT INTO characters (
-			guild_id, owner_user_id, name, realm, race, class, spec, level, item_level,
-			availability_note, last_snapshot_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now())
-		ON CONFLICT (guild_id, realm, name) DO UPDATE SET
-			owner_user_id = COALESCE(characters.owner_user_id, EXCLUDED.owner_user_id),
-			race = EXCLUDED.race,
-			class = EXCLUDED.class,
-			spec = EXCLUDED.spec,
-			level = EXCLUDED.level,
-			item_level = EXCLUDED.item_level,
-			availability_note = COALESCE(EXCLUDED.availability_note, characters.availability_note),
-			last_snapshot_at = EXCLUDED.last_snapshot_at,
-			updated_at = now()
-		RETURNING id`,
-		gid, uid,
-		payload.Character.Name, payload.Character.Realm,
-		payload.Character.Race, payload.Character.Class, payload.Character.Spec,
-		payload.Character.Level, payload.Character.ItemLevel,
-		payload.Availability, payload.CapturedAt,
-	).Scan(&charID)
+		SELECT id, last_snapshot_at FROM characters
+		WHERE guild_id = $1 AND realm = $2 AND name = $3`,
+		gid, payload.Character.Realm, payload.Character.Name,
+	).Scan(&charID, &lastSnapAt)
+	if err != nil && err != pgx.ErrNoRows {
+		writeError(w, http.StatusInternalServerError, "server_error", err.Error())
+		return
+	}
+	exists := err == nil
+
+	// 已有更新的快照：拒绝用更旧数据覆盖
+	if exists && lastSnapAt != nil && lastSnapAt.After(captured) {
+		var snapID uuid.UUID
+		_ = tx.QueryRow(r.Context(), `
+			SELECT id FROM snapshots WHERE character_id = $1
+			ORDER BY captured_at DESC NULLS LAST LIMIT 1`, charID,
+		).Scan(&snapID)
+		_ = tx.Rollback(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{
+			"skipped":      true,
+			"reason":       "stale_snapshot",
+			"character_id": charID,
+			"snapshot_id":  snapID,
+		})
+		return
+	}
+
+	if !exists {
+		err = tx.QueryRow(r.Context(), `
+			INSERT INTO characters (
+				guild_id, owner_user_id, name, realm, race, class, spec, level, item_level,
+				availability_note, last_snapshot_at, updated_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now())
+			RETURNING id`,
+			gid, uploader,
+			payload.Character.Name, payload.Character.Realm,
+			payload.Character.Race, payload.Character.Class, payload.Character.Spec,
+			payload.Character.Level, payload.Character.ItemLevel,
+			payload.Availability, captured,
+		).Scan(&charID)
+	} else {
+		// 最新数据覆盖；登录上传则 owner 改为本次上传者
+		_, err = tx.Exec(r.Context(), `
+			UPDATE characters SET
+				owner_user_id = CASE WHEN $2::uuid IS NOT NULL THEN $2 ELSE owner_user_id END,
+				race = $3,
+				class = $4,
+				spec = $5,
+				level = $6,
+				item_level = $7,
+				availability_note = COALESCE($8, availability_note),
+				last_snapshot_at = $9,
+				updated_at = now()
+			WHERE id = $1`,
+			charID, uploader,
+			payload.Character.Race, payload.Character.Class, payload.Character.Spec,
+			payload.Character.Level, payload.Character.ItemLevel,
+			payload.Availability, captured,
+		)
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "server_error", err.Error())
 		return
 	}
 
-	var uploadEnabled bool
-	err = tx.QueryRow(r.Context(), `
-		SELECT upload_enabled FROM character_settings
-		WHERE user_id = $1 AND character_id = $2`,
-		uid, charID,
-	).Scan(&uploadEnabled)
-	if err == nil && !uploadEnabled {
-		writeError(w, http.StatusForbidden, "upload_disabled", "character upload disabled by privacy settings")
-		return
+	if uploader != nil {
+		var uploadEnabled bool
+		err = tx.QueryRow(r.Context(), `
+			SELECT upload_enabled FROM character_settings
+			WHERE user_id = $1 AND character_id = $2`,
+			*uploader, charID,
+		).Scan(&uploadEnabled)
+		if err == nil && !uploadEnabled {
+			writeError(w, http.StatusForbidden, "upload_disabled", "character upload disabled by privacy settings")
+			return
+		}
 	}
 
-	// 每角色只保留最新一份快照（不做历史归档）
 	if _, err := tx.Exec(r.Context(), `DELETE FROM snapshots WHERE character_id = $1`, charID); err != nil {
 		writeError(w, http.StatusInternalServerError, "server_error", err.Error())
 		return
@@ -120,7 +357,7 @@ func (s *Server) handleUploadSnapshot(w http.ResponseWriter, r *http.Request) {
 		INSERT INTO snapshots (character_id, guild_id, uploaded_by, schema_version, addon_version, captured_at, payload)
 		VALUES ($1,$2,$3,$4,$5,$6,$7)
 		RETURNING id`,
-		charID, gid, uid, payload.SchemaVersion, payload.AddonVersion, payload.CapturedAt, raw,
+		charID, gid, uploader, payload.SchemaVersion, payload.AddonVersion, captured, raw,
 	).Scan(&snapID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "server_error", err.Error())
@@ -133,6 +370,7 @@ func (s *Server) handleUploadSnapshot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"snapshot_id":  snapID,
 		"character_id": charID,
+		"guild_id":     gid,
 	})
 }
 
@@ -152,8 +390,17 @@ func (s *Server) handleListCharacters(w http.ResponseWriter, r *http.Request) {
 	q := `
 		SELECT c.id, c.name, c.realm, c.race, c.class, c.spec, c.level, c.item_level, c.last_snapshot_at,
 		       EXISTS(SELECT 1 FROM character_favorites f WHERE f.user_id = $2 AND f.character_id = c.id) AS is_favorite,
-		       (c.owner_user_id IS NOT NULL AND c.owner_user_id = $2) AS is_mine
-		FROM characters c WHERE c.guild_id = $1`
+		       (c.owner_user_id IS NOT NULL AND c.owner_user_id = $2) AS is_mine,
+		       snap.payload
+		FROM characters c
+		LEFT JOIN LATERAL (
+			SELECT s.payload
+			FROM snapshots s
+			WHERE s.character_id = c.id
+			ORDER BY s.captured_at DESC NULLS LAST
+			LIMIT 1
+		) snap ON true
+		WHERE c.guild_id = $1`
 	args := []any{gid, uid}
 	n := 3
 	if class := r.URL.Query().Get("class"); class != "" {
@@ -209,8 +456,9 @@ func (s *Server) handleListCharacters(w http.ResponseWriter, r *http.Request) {
 			ilvl              *float64
 			lastSnap          *time.Time
 			fav, mine         bool
+			payload           []byte
 		)
-		if err := rows.Scan(&id, &name, &realm, &race, &class, &spec, &level, &ilvl, &lastSnap, &fav, &mine); err != nil {
+		if err := rows.Scan(&id, &name, &realm, &race, &class, &spec, &level, &ilvl, &lastSnap, &fav, &mine, &payload); err != nil {
 			writeError(w, http.StatusInternalServerError, "server_error", err.Error())
 			return
 		}
@@ -218,11 +466,27 @@ func (s *Server) handleListCharacters(w http.ResponseWriter, r *http.Request) {
 		if !s.canViewCharacter(r, gid, cid, uid, role) {
 			continue
 		}
+		talentSpec, talentPoints, talentLabel := summarizeTalentFromPayload(payload)
+		effectiveSpec := talentSpec
+		if effectiveSpec == "" && spec != nil {
+			effectiveSpec = *spec
+		}
 		item := map[string]any{
 			"id": id, "name": name, "realm": realm,
-			"race": race, "class": class, "spec": spec,
+			"race": race, "class": class, "spec": effectiveSpec,
 			"level": level, "item_level": ilvl, "last_snapshot_at": lastSnap,
 			"is_favorite": fav, "is_mine": mine,
+		}
+		if talentPoints != "" {
+			item["talent_points"] = talentPoints
+		}
+		if talentLabel != "" {
+			item["talent_label"] = talentLabel
+		} else if effectiveSpec != "" {
+			item["talent_label"] = effectiveSpec
+		}
+		if profs := professionsFromPayload(payload); len(profs) > 0 {
+			item["professions"] = profs
 		}
 		if mine {
 			var vis string

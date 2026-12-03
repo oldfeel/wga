@@ -11,6 +11,8 @@ export type PublicConfig = {
   has_token: boolean;
   active_character_id?: number | null;
   character_list_group?: string;
+  /** 用户自选无限服规则集；插件常为 UNKNOWN */
+  forever_region_key?: string;
 };
 
 export type GuildDetail = {
@@ -33,16 +35,51 @@ export type GuildAnnouncement = {
   created_at?: string;
 };
 
+export type GuildCharacterProfession = {
+  name?: string;
+  skill_current?: number;
+  skill_max?: number;
+};
+
 export type GuildCharacterRow = {
   id: string;
   name: string;
   realm?: string;
   class?: string;
+  /** 主专精（点数最多的天赋树名，或角色 spec） */
   spec?: string;
+  level?: number;
   item_level?: number;
+  /** 三系点数，如 32/11/8 */
+  talent_points?: string;
+  /** 如「神圣 32/11/8」 */
+  talent_label?: string;
+  professions?: GuildCharacterProfession[];
+  last_snapshot_at?: string;
   is_favorite?: boolean;
   is_mine?: boolean;
   visibility?: string;
+};
+
+/** GET /guilds/{id}/characters/{charId} */
+export type GuildCharacterDetail = {
+  id: string;
+  name: string;
+  realm: string;
+  race?: string | null;
+  class?: string | null;
+  spec?: string | null;
+  level?: number | null;
+  item_level?: number | null;
+  availability_note?: string | null;
+  last_snapshot_at?: string | null;
+  is_favorite?: boolean;
+  latest_snapshot?: {
+    id: string;
+    captured_at?: string;
+    addon_version?: string | null;
+    payload?: SnapshotPayload;
+  } | null;
 };
 
 export type ActivitySlots = {
@@ -54,6 +91,16 @@ export type ActivitySlots = {
 /** dungeon=地下城 quest=任务 battleground=战场 custom=自定义 */
 export type ActivityCategory = "dungeon" | "quest" | "battleground" | "custom";
 
+/** fill=在线组满开 scheduled=预约时间 */
+export type ActivityScheduleMode = "fill" | "scheduled";
+
+export type ActivityHostCharacter = {
+  id: string;
+  name?: string | null;
+  class?: string | null;
+  spec?: string | null;
+};
+
 export type GuildActivity = {
   id: string;
   title: string;
@@ -64,6 +111,9 @@ export type GuildActivity = {
   category?: ActivityCategory | string;
   /** Forever 地下城 id 列表（category=dungeon） */
   instances?: string[];
+  schedule_mode?: ActivityScheduleMode | string;
+  host_character_id?: string | null;
+  host_character?: ActivityHostCharacter | null;
 };
 
 export type ActivitySignup = {
@@ -89,6 +139,9 @@ export type ActivityDetail = {
   status: string;
   category?: ActivityCategory | string;
   instances?: string[];
+  schedule_mode?: ActivityScheduleMode | string;
+  host_character_id?: string | null;
+  host_character?: ActivityHostCharacter | null;
   slots?: ActivitySlots;
   signups: ActivitySignup[];
   roster?: unknown[];

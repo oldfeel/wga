@@ -167,6 +167,99 @@ impl LocalDb {
             .find(|c| c.id == character_id))
     }
 
+    /// Rewrite forever characters still tagged UNKNOWN to the user-chosen ruleset,
+    /// then collapse duplicate (flavor, realm, name) rows.
+    pub fn apply_forever_region_key(&self, region_key: &str) -> Result<usize, String> {
+        let key = region_key.trim().to_uppercase();
+        if key.is_empty() || key == "UNKNOWN" {
+            return Err("无效规则集".into());
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let n = conn
+            .execute(
+                r#"
+                UPDATE characters
+                SET region_key = ?1, updated_at = datetime('now')
+                WHERE flavor = 'forever'
+                  AND (region_key = '' OR upper(region_key) = 'UNKNOWN')
+                "#,
+                params![key],
+            )
+            .map_err(|e| e.to_string())?;
+        drop(conn);
+        let _ = self.dedupe_characters_by_identity()?;
+        Ok(n as usize)
+    }
+
+    /// Keep one row per (flavor, realm, name): prefer non-UNKNOWN region_key, then newest id.
+    pub fn dedupe_characters_by_identity(&self) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                r#"
+                SELECT flavor, realm, name, COUNT(*) AS n
+                FROM characters
+                GROUP BY flavor, realm, name
+                HAVING COUNT(*) > 1
+                "#,
+            )
+            .map_err(|e| e.to_string())?;
+        let groups: Vec<(String, String, String)> = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        drop(stmt);
+
+        let mut removed = 0usize;
+        for (flavor, realm, name) in groups {
+            let mut ids_stmt = conn
+                .prepare(
+                    r#"
+                    SELECT id, region_key FROM characters
+                    WHERE flavor=?1 AND realm=?2 AND name=?3
+                    ORDER BY
+                      CASE WHEN region_key='' OR upper(region_key)='UNKNOWN' THEN 1 ELSE 0 END,
+                      id DESC
+                    "#,
+                )
+                .map_err(|e| e.to_string())?;
+            let rows: Vec<(i64, String)> = ids_stmt
+                .query_map(params![flavor, realm, name], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            drop(ids_stmt);
+            if rows.len() < 2 {
+                continue;
+            }
+            let keep_id = rows[0].0;
+            for (id, _) in rows.into_iter().skip(1) {
+                // move snapshot if keeper has none
+                conn.execute(
+                    r#"
+                    INSERT INTO character_snapshots (character_id, payload_json, source_path, hash)
+                    SELECT ?1, payload_json, source_path, hash
+                    FROM character_snapshots WHERE character_id=?2
+                    AND NOT EXISTS (SELECT 1 FROM character_snapshots WHERE character_id=?1)
+                    "#,
+                    params![keep_id, id],
+                )
+                .ok();
+                conn.execute("DELETE FROM character_snapshots WHERE character_id=?1", params![id])
+                    .map_err(|e| e.to_string())?;
+                conn.execute("DELETE FROM characters WHERE id=?1", params![id])
+                    .map_err(|e| e.to_string())?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
     pub fn set_character_privacy(
         &self,
         character_id: i64,
@@ -218,10 +311,11 @@ impl LocalDb {
             .pointer("/guild/flavor")
             .and_then(|v| v.as_str())
             .unwrap_or("forever");
-        let region_key = payload
+        let mut region_key = payload
             .pointer("/guild/region_key")
             .and_then(|v| v.as_str())
-            .unwrap_or("UNKNOWN");
+            .unwrap_or("UNKNOWN")
+            .to_string();
         let realm = payload
             .pointer("/character/realm")
             .and_then(|v| v.as_str())
@@ -268,50 +362,99 @@ impl LocalDb {
         let updated_at = chrono_like_now();
 
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute(
-            r#"
-            INSERT INTO characters (
-              flavor, region_key, realm, name, guild_name, class, spec, level, item_level,
-              captured_at, addon_version, content_hash, updated_at, addon_char_key
-            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
-            ON CONFLICT(flavor, region_key, realm, name) DO UPDATE SET
-              guild_name=excluded.guild_name,
-              class=excluded.class,
-              spec=excluded.spec,
-              level=excluded.level,
-              item_level=excluded.item_level,
-              captured_at=excluded.captured_at,
-              addon_version=excluded.addon_version,
-              content_hash=excluded.content_hash,
-              updated_at=excluded.updated_at,
-              addon_char_key=COALESCE(excluded.addon_char_key, characters.addon_char_key)
-            "#,
-            params![
-                flavor,
-                region_key,
-                realm,
-                name,
-                guild_name,
-                class,
-                spec,
-                level,
-                item_level,
-                captured_at,
-                addon_version,
-                hash,
-                updated_at,
-                addon_char_key,
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-
-        let id: i64 = conn
+        // Identity is flavor+realm+name; don't spawn a second row when SV still says UNKNOWN.
+        let existing: Option<(i64, String)> = conn
             .query_row(
+                r#"
+                SELECT id, region_key FROM characters
+                WHERE flavor=?1 AND realm=?2 AND name=?3
+                ORDER BY
+                  CASE WHEN region_key='' OR upper(region_key)='UNKNOWN' THEN 1 ELSE 0 END,
+                  id DESC
+                LIMIT 1
+                "#,
+                params![flavor, realm, name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        if let Some((eid, old_rk)) = &existing {
+            let old_u = old_rk.to_uppercase();
+            let new_u = region_key.to_uppercase();
+            if (new_u.is_empty() || new_u == "UNKNOWN") && !old_u.is_empty() && old_u != "UNKNOWN" {
+                region_key = old_rk.clone();
+            }
+            conn.execute(
+                r#"
+                UPDATE characters SET
+                  region_key=?1,
+                  guild_name=?2,
+                  class=?3,
+                  spec=?4,
+                  level=?5,
+                  item_level=?6,
+                  captured_at=?7,
+                  addon_version=?8,
+                  content_hash=?9,
+                  updated_at=?10,
+                  addon_char_key=COALESCE(?11, addon_char_key)
+                WHERE id=?12
+                "#,
+                params![
+                    region_key,
+                    guild_name,
+                    class,
+                    spec,
+                    level,
+                    item_level,
+                    captured_at,
+                    addon_version,
+                    hash,
+                    updated_at,
+                    addon_char_key,
+                    eid,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            conn.execute(
+                r#"
+                INSERT INTO characters (
+                  flavor, region_key, realm, name, guild_name, class, spec, level, item_level,
+                  captured_at, addon_version, content_hash, updated_at, addon_char_key
+                ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+                "#,
+                params![
+                    flavor,
+                    region_key,
+                    realm,
+                    name,
+                    guild_name,
+                    class,
+                    spec,
+                    level,
+                    item_level,
+                    captured_at,
+                    addon_version,
+                    hash,
+                    updated_at,
+                    addon_char_key,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        let id: i64 = if let Some((eid, _)) = existing {
+            eid
+        } else {
+            conn.query_row(
                 "SELECT id FROM characters WHERE flavor=?1 AND region_key=?2 AND realm=?3 AND name=?4",
                 params![flavor, region_key, realm, name],
                 |r| r.get(0),
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+        };
 
         conn.execute(
             r#"

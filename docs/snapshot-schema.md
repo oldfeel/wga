@@ -44,7 +44,7 @@
 
 1. 游戏内插件采集 → 更新 `last` + `chars[key]` → Reload/登出落盘 `WGA.lua`
 2. 桌面解析 `chars_json`（全角色）与 `last_json` → upsert 本机 SQLite → 侧栏切换只读库
-3. 上传：当前选中角色的库内 payload → 当前平台 `guild_id`
+3. 上传：当前选中角色的库内 payload → `POST /snapshots`（按快照公会，可匿名）；无公会字段时回退到当前 `guild_id`
 
 插件自动保存（v0.1.4+，防卡顿）：
 
