@@ -17,6 +17,10 @@ local settingsPanel
 local charsPanel
 local guildPanel
 local detailPanel
+local activityDetailOpen = false
+local editReturnRow -- 从详情进编辑时，返回/保存后回到该活动详情
+local leaveActivityForm
+local openActivityDetail
 local statusText
 local filterButtons = {}
 local rowButtons = {}
@@ -444,13 +448,29 @@ local function listSignedMembers(row)
     if ok then playerName = n end
   end
   if type(row.host) == "table" and row.host.name then
-    local hostRole = "host"
-    if type(row.my_signup) == "table" and row.my_signup.role then
+    -- 主持也要有坦克/治疗/伤害职责，供图标显示（不是只显示「主持」）
+    local hostRole = normalizeRoleId(row.host.role)
+      or normalizeRoleId(row.host.signup_role)
+      or normalizeRoleId(row.host.preferred_role)
+    if not hostRole and type(row.my_signup) == "table" then
       local mr = normalizeRoleId(row.my_signup.role)
       if playerName and bareName(row.host.name):lower() == bareName(playerName):lower() and mr then
         hostRole = mr
       end
     end
+    if not hostRole and type(row.signups) == "table" then
+      local want = bareName(row.host.name):lower()
+      for _, s in ipairs(row.signups) do
+        if type(s) == "table" then
+          local nm = s.character_name or s.name or s.display_name
+          if nm and bareName(nm):lower() == want then
+            hostRole = normalizeRoleId(s.role)
+            if hostRole then break end
+          end
+        end
+      end
+    end
+    if not hostRole or hostRole == "host" then hostRole = "dps" end
     push(
       row.host.name,
       row.host.class,
@@ -470,11 +490,18 @@ local function listSignedMembers(row)
           local role = s.role
           local rid = normalizeRoleId(role)
           if not rid or rid == "host" then rid = "dps" end
+          local isHost = false
+          if type(row.host) == "table" and row.host.name then
+            local nm = s.character_name or s.name or s.display_name
+            if nm and bareName(nm):lower() == bareName(row.host.name):lower() then
+              isHost = true
+            end
+          end
           push(
             s.character_name or s.name or s.display_name,
             s.character_class or s.class,
             rid,
-            false,
+            isHost,
             s.character_level or s.level,
             s.character_item_level or s.item_level,
             s.character_class_file or s.class_file,
@@ -1400,7 +1427,11 @@ local function ensureCreatePanel(parent)
           end
         end
       end
-      WGA.ShowActivityList()
+      if leaveActivityForm then
+        leaveActivityForm(true)
+      else
+        WGA.ShowActivityList()
+      end
       if WGA.RefreshActivityUI then WGA.RefreshActivityUI() end
       if WGA.RequestFlush then
         WGA.RequestFlush(p.editId and "编辑活动" or "本会活动")
@@ -1416,7 +1447,11 @@ local function ensureCreatePanel(parent)
   local back = Widgets:Button(p, "返回", 80, 28)
   back:SetPoint("LEFT", submit, "RIGHT", 8, 0)
   back:SetScript("OnClick", function()
-    WGA.ShowActivityList()
+    if leaveActivityForm then
+      leaveActivityForm(false)
+    else
+      WGA.ShowActivityList()
+    end
   end)
 
   function p:ResetForm()
@@ -1560,6 +1595,25 @@ local function atlasExists(name)
   return false
 end
 
+--- 与系统 GetTexCoordsForRole 一致：256×256 / 67×67 格
+local function roleSheetCoords(roleId)
+  local blizz = ROLE_BLIZZ[roleId]
+  if not blizz then return nil end
+  if type(GetTexCoordsForRole) == "function" then
+    local ok, l, r, t, b = pcall(GetTexCoordsForRole, blizz)
+    if ok and type(l) == "number" and type(r) == "number" then
+      return l, r, t, b
+    end
+  end
+  local cell = 67 / 256
+  if roleId == "tank" then
+    return 0, cell, cell, cell * 2
+  elseif roleId == "healer" then
+    return cell, cell * 2, 0, cell
+  end
+  return cell, cell * 2, cell, cell * 2 -- dps
+end
+
 local function applyRoleIcon(tex, roleId)
   if not tex then return end
   roleId = normalizeRoleId(roleId) or roleId
@@ -1570,15 +1624,37 @@ local function applyRoleIcon(tex, roleId)
   tex:Show()
   tex:SetVertexColor(1, 1, 1, 1)
   tex:SetDesaturated(false)
-  -- Forever 优先硬编码坐标，避免错误 atlas / GetTexCoordsForRole 错位
-  tex:SetTexture("Interface\\LFGFrame\\UI-LFG-ICON-ROLES")
-  if roleId == "tank" then
-    tex:SetTexCoord(0, 0.296875, 0.34375, 0.640625)
-  elseif roleId == "healer" then
-    tex:SetTexCoord(0.3125, 0.609375, 0.015625, 0.3125)
-  else
-    tex:SetTexCoord(0.3125, 0.609375, 0.34375, 0.640625)
+  if tex.SetTexCoord then tex:SetTexCoord(0, 1, 0, 1) end
+  -- Forever：优先寻求组队 atlas（与系统一致）
+  if tex.SetAtlas then
+    local large = ROLE_ATLAS_LARGE[roleId]
+    if large and atlasExists(large) then
+      local ok = pcall(tex.SetAtlas, tex, large)
+      if ok then return end
+    end
+    local tiny = ROLE_ATLAS_TINY[roleId]
+    if tiny and atlasExists(tiny) then
+      local ok = pcall(tex.SetAtlas, tex, tiny)
+      if ok then return end
+    end
   end
+  local l, r, t, b = roleSheetCoords(roleId)
+  if l then
+    tex:SetTexture("Interface\\LFGFrame\\UI-LFG-ICON-ROLES")
+    tex:SetTexCoord(l, r, t, b)
+    return
+  end
+  -- 小圆标兜底（PortraitRoles + SmallCircle）
+  local blizz = ROLE_BLIZZ[roleId]
+  if blizz and type(GetTexCoordsForRoleSmallCircle) == "function" then
+    local ok, a, b2, c, d = pcall(GetTexCoordsForRoleSmallCircle, blizz)
+    if ok and type(a) == "number" then
+      tex:SetTexture("Interface\\LFGFrame\\UI-LFG-ICON-PORTRAITROLES")
+      tex:SetTexCoord(a, b2, c, d)
+      return
+    end
+  end
+  tex:Hide()
 end
 
 local function applyClassIcon(tex, className, classFile)
@@ -1614,13 +1690,108 @@ local function formatIlvl(v)
   return string.format("%.1f", n)
 end
 
+--- 右侧成员/审核行：职业图标 + 职责小图标
+local function resolveRosterRoleId(m)
+  if not m then return "dps" end
+  local rid = roleIdForIcon(m.role)
+  if rid then return rid end
+  rid = roleIdForIcon(m.signup_role) or roleIdForIcon(m.preferred_role) or roleIdForIcon(m.host_role)
+  if rid then return rid end
+  -- 主持 / 候补 / 未知：仍显示职责图标（默认伤害）
+  return "dps"
+end
+
+local function ensureRosterRowIcons(line)
+  if not line then return line end
+  if not line.classTex then
+    local classTex = line:CreateTexture(nil, "ARTWORK")
+    classTex:SetSize(28, 28)
+    classTex:SetPoint("LEFT", 8, 0)
+    line.classTex = classTex
+  end
+  if not line.roleTex then
+    local roleTex = line:CreateTexture(nil, "OVERLAY")
+    roleTex:SetSize(16, 16)
+    roleTex:SetPoint("TOPRIGHT", line, "TOPRIGHT", -6, -4)
+    if roleTex.SetDrawLayer then roleTex:SetDrawLayer("OVERLAY", 7) end
+    line.roleTex = roleTex
+  else
+    line.roleTex:ClearAllPoints()
+    line.roleTex:SetPoint("TOPRIGHT", line, "TOPRIGHT", -6, -4)
+  end
+  if not line.crown then
+    local crown = line:CreateTexture(nil, "OVERLAY")
+    crown:SetSize(12, 12)
+    crown:SetPoint("TOPLEFT", line.classTex, "TOPLEFT", -3, 3)
+    crown:SetTexture("Interface\\GroupFrame\\UI-Group-LeaderIcon")
+    if crown.SetDrawLayer then crown:SetDrawLayer("OVERLAY", 6) end
+    crown:Hide()
+    line.crown = crown
+  end
+  if line.title then
+    line.title:ClearAllPoints()
+    line.title:SetPoint("TOPLEFT", 42, -5)
+    line.title:SetPoint("TOPRIGHT", -26, -5)
+  end
+  if line.sub then
+    line.sub:ClearAllPoints()
+    line.sub:SetPoint("BOTTOMLEFT", 42, 5)
+    line.sub:SetPoint("BOTTOMRIGHT", -8, 5)
+  end
+  return line
+end
+
+local function paintRosterRowIcons(line, m)
+  if not line or not m then return end
+  ensureRosterRowIcons(line)
+  applyClassIcon(line.classTex, m.class, m.class_file)
+  applyRoleIcon(line.roleTex, resolveRosterRoleId(m))
+  if line.crown then
+    if m.isHost then line.crown:Show() else line.crown:Hide() end
+  end
+end
+
+local function layoutListMemberSlot(slot)
+  if not slot then return end
+  -- 加宽单行：等级 · 装等完整显示，不换行
+  slot:SetSize(64, 52)
+  if slot.classTex then
+    slot.classTex:SetSize(28, 28)
+    slot.classTex:ClearAllPoints()
+    slot.classTex:SetPoint("TOP", 0, -2)
+  end
+  if slot.roleTex then
+    slot.roleTex:SetSize(14, 14)
+    slot.roleTex:ClearAllPoints()
+    slot.roleTex:SetPoint("TOPRIGHT", slot, "TOPRIGHT", -1, -1)
+  end
+  if slot.crown then
+    slot.crown:SetSize(11, 11)
+    slot.crown:ClearAllPoints()
+    slot.crown:SetPoint("TOPLEFT", slot, "TOPLEFT", 0, -1)
+  end
+  if slot.metaFs then
+    slot.metaFs:ClearAllPoints()
+    slot.metaFs:SetPoint("TOP", slot.classTex or slot, "BOTTOM", 0, -2)
+    slot.metaFs:SetWidth(64)
+    slot.metaFs:SetJustifyH("CENTER")
+    if slot.metaFs.SetWordWrap then slot.metaFs:SetWordWrap(false) end
+  end
+  if slot.levelFs then slot.levelFs:Hide() end
+  if slot.ilvlFs then slot.ilvlFs:Hide() end
+end
+
 local function ensureListMemberIcons(rowBtn)
-  if rowBtn.memberIcons then return rowBtn.memberIcons end
+  if rowBtn.memberIcons then
+    for _, slot in ipairs(rowBtn.memberIcons) do
+      layoutListMemberSlot(slot)
+    end
+    return rowBtn.memberIcons
+  end
   rowBtn.memberIcons = {}
   for i = 1, MAX_LIST_MEMBER_ICONS do
     -- Button：可点击进角色详情，且不触发整行选中
     local slot = CreateFrame("Button", nil, rowBtn)
-    slot:SetSize(28, 40)
     slot:EnableMouse(true)
     slot:RegisterForClicks("LeftButtonUp")
     slot:SetFrameLevel((rowBtn:GetFrameLevel() or 1) + 8)
@@ -1642,6 +1813,8 @@ local function ensureListMemberIcons(rowBtn)
       GameTooltip:SetText(tostring(m.name), 1, 1, 1)
       local bits = {}
       if m.class and m.class ~= "" then bits[#bits + 1] = tostring(m.class) end
+      local rid = resolveRosterRoleId(m)
+      if rid then bits[#bits + 1] = roleLabel(rid) end
       if tonumber(m.level) then bits[#bits + 1] = "Lv" .. tostring(math.floor(tonumber(m.level))) end
       local il = formatIlvl(m.item_level)
       if il then bits[#bits + 1] = "装等" .. il end
@@ -1652,26 +1825,15 @@ local function ensureListMemberIcons(rowBtn)
     slot:SetScript("OnLeave", function()
       if GameTooltip then GameTooltip:Hide() end
     end)
-    local classTex = slot:CreateTexture(nil, "ARTWORK")
-    classTex:SetSize(26, 26)
-    classTex:SetPoint("TOP", 0, 0)
-    slot.classTex = classTex
-    local roleTex = slot:CreateTexture(nil, "OVERLAY")
-    roleTex:SetSize(12, 12)
-    roleTex:SetPoint("BOTTOMRIGHT", classTex, "BOTTOMRIGHT", 3, -2)
-    slot.roleTex = roleTex
+    slot.classTex = slot:CreateTexture(nil, "ARTWORK")
+    slot.roleTex = slot:CreateTexture(nil, "OVERLAY")
+    if slot.roleTex.SetDrawLayer then slot.roleTex:SetDrawLayer("OVERLAY", 7) end
     local crown = slot:CreateTexture(nil, "OVERLAY")
-    crown:SetSize(10, 10)
-    crown:SetPoint("TOPLEFT", classTex, "TOPLEFT", -2, 2)
     crown:SetTexture("Interface\\GroupFrame\\UI-Group-LeaderIcon")
     crown:Hide()
     slot.crown = crown
-    local metaFs = Widgets:Text(slot, "small", "", "muted")
-    metaFs:SetPoint("TOP", classTex, "BOTTOM", 0, -1)
-    metaFs:SetJustifyH("CENTER")
-    metaFs:SetWidth(36)
-    if metaFs.SetWordWrap then metaFs:SetWordWrap(false) end
-    slot.metaFs = metaFs
+    slot.metaFs = Widgets:Text(slot, "small", "", "muted")
+    layoutListMemberSlot(slot)
     rowBtn.memberIcons[i] = slot
   end
   rowBtn.memberMore = Widgets:Text(rowBtn, "small", "", "muted")
@@ -1740,11 +1902,25 @@ end
 local function paintListMemberIcons(rowBtn, row)
   local icons = ensureListMemberIcons(rowBtn)
   local members = listSignedMembers(row)
-  local slotW, gap = 34, 6
+  local slotW, gap = 66, 8
   local total = #members
   local showN = math.min(total, MAX_LIST_MEMBER_ICONS)
-  -- 右侧操作：报名 / 发消息 / 编辑（从右往左排）
+  -- 右侧：进入箭头贴图 + 报名 / 发消息 / 编辑（从右往左排）
   local x = 8
+  if not rowBtn.enterArrow then
+    local tex = rowBtn:CreateTexture(nil, "ARTWORK")
+    tex:SetSize(14, 14)
+    tex:SetTexture("Interface\\AddOns\\WGA\\Media\\chevron-right")
+    local muted = Theme and Theme:Color("muted")
+    if muted then
+      tex:SetVertexColor(muted[1], muted[2], muted[3], muted[4] or 0.95)
+    end
+    rowBtn.enterArrow = tex
+  end
+  rowBtn.enterArrow:ClearAllPoints()
+  rowBtn.enterArrow:SetPoint("RIGHT", rowBtn, "RIGHT", -x, 0)
+  rowBtn.enterArrow:Show()
+  x = x + 20
   if rowBtn.editBtn then
     if canEditActivity(row) then
       rowBtn.editBtn:ClearAllPoints()
@@ -1784,8 +1960,9 @@ local function paintListMemberIcons(rowBtn, row)
       slot._member = m
       slot:ClearAllPoints()
       slot:SetPoint("RIGHT", rowBtn, "RIGHT", -rightPad - (showN - i) * (slotW + gap), 1)
+      layoutListMemberSlot(slot)
       applyClassIcon(slot.classTex, m.class, m.class_file)
-      local rid = normalizeRoleId(m.role)
+      local rid = resolveRosterRoleId(m)
       if rid and ROLE_BLIZZ[rid] then
         applyRoleIcon(slot.roleTex, rid)
         slot.roleTex:Show()
@@ -1797,20 +1974,26 @@ local function paintListMemberIcons(rowBtn, row)
       elseif slot.crown then
         slot.crown:Hide()
       end
+      if not slot.metaFs then
+        slot.metaFs = Widgets:Text(slot, "small", "", "muted")
+      end
+      layoutListMemberSlot(slot)
+      local lv = tonumber(m.level)
+      local il = formatIlvl(m.item_level)
+      local bits = {}
+      if lv then bits[#bits + 1] = tostring(math.floor(lv)) end
+      if il then bits[#bits + 1] = il end
       if slot.metaFs then
-        local bits = {}
-        local lv = tonumber(m.level)
-        if lv then bits[#bits + 1] = tostring(math.floor(lv)) end
-        local il = formatIlvl(m.item_level)
-        if il then bits[#bits + 1] = il end
         if #bits > 0 then
-          slot.metaFs:SetText(table.concat(bits, "/"))
+          slot.metaFs:SetText(table.concat(bits, " | "))
           slot.metaFs:Show()
         else
           slot.metaFs:SetText("")
           slot.metaFs:Hide()
         end
       end
+      if slot.levelFs then slot.levelFs:Hide() end
+      if slot.ilvlFs then slot.ilvlFs:Hide() end
       slot:Show()
     else
       slot._member = nil
@@ -1949,187 +2132,1048 @@ local function collectActivityChars(row)
   return list
 end
 
+local DETAIL_LEFT_W = 280
+local DETAIL_RIGHT_W = 280
+local DETAIL_CHAT_MAX_LINES = 80
+
+local function paintSoftRowBg(frame, colorName)
+  if not frame then return end
+  local bg = frame._softBg
+  if not bg then
+    bg = frame:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    frame._softBg = bg
+  end
+  local c = Theme and Theme:Color(colorName or "panelSoft")
+  if c then bg:SetColorTexture(c[1], c[2], c[3], c[4] or 0.98) end
+end
+
+local function makeFilterRow(parent, labelText, height, bgName)
+  local row = CreateFrame("Frame", nil, parent)
+  row:SetHeight(height or 28)
+  paintSoftRowBg(row, bgName or "panelSoft")
+  local lab = Widgets:Text(row, "small", labelText or "", "muted")
+  lab:SetPoint("LEFT", 6, 0)
+  -- 两个汉字约需 28–32，过窄会竖排换行
+  lab:SetWidth(34)
+  lab:SetJustifyH("LEFT")
+  if lab.SetWordWrap then lab:SetWordWrap(false) end
+  if lab.SetNonSpaceWrap then lab:SetNonSpaceWrap(false) end
+  row.label = lab
+  row.contentPad = 42
+  return row
+end
+
+local function statusLabelOf(row)
+  local stLabel = tostring(row and row.status or "?")
+  if stLabel == "open" then return "报名中" end
+  if stLabel == "draft" then return "草稿" end
+  if stLabel == "locked" then return "已锁定" end
+  if stLabel == "done" then return "已结束" end
+  if stLabel == "cancelled" then return "已取消" end
+  if stLabel == "pending" then return "待上传" end
+  return stLabel
+end
+
+local function refreshDetailChat(p)
+  if not p or not p.chatList then return end
+  for _, line in ipairs(p.chatLines or {}) do line:Hide() end
+  p.chatLines = p.chatLines or {}
+  local ch = p._chatChannel
+  local hist = (ch and WGA.GetChannelHistory and WGA.GetChannelHistory(ch)) or {}
+  if #hist == 0 then
+    if p.chatEmpty then
+      p.chatEmpty:SetText(ch and ("频道「" .. ch .. "」暂无消息\n加入后可在此聊天") or "未选择频道")
+      p.chatEmpty:Show()
+    end
+    p.chatList:SetContentHeight(40)
+    return
+  end
+  if p.chatEmpty then p.chatEmpty:Hide() end
+  local listW = (p.chatList.child and p.chatList.child:GetWidth()) or 360
+  local start = math.max(1, #hist - DETAIL_CHAT_MAX_LINES + 1)
+  local yi = 0
+  for i = start, #hist do
+    yi = yi + 1
+    local e = hist[i]
+    local line = p.chatLines[yi]
+    if not line then
+      line = CreateFrame("Frame", nil, p.chatList.child)
+      line:SetHeight(34)
+      line.author = Widgets:Text(line, "small", "", "accent")
+      line.author:SetPoint("TOPLEFT", 4, -2)
+      line.author:SetJustifyH("LEFT")
+      line.body = Widgets:Text(line, "small", "", "text")
+      line.body:SetPoint("TOPLEFT", 4, -16)
+      line.body:SetPoint("TOPRIGHT", -4, -16)
+      line.body:SetJustifyH("LEFT")
+      if line.body.SetWordWrap then line.body:SetWordWrap(false) end
+      p.chatLines[yi] = line
+    end
+    line:ClearAllPoints()
+    line:SetPoint("TOPLEFT", 0, -((yi - 1) * 36))
+    line:SetWidth(listW)
+    line.author:SetText(tostring(e.author or "?"))
+    line.body:SetText(tostring(e.text or ""))
+    line:Show()
+  end
+  for i = yi + 1, #p.chatLines do
+    p.chatLines[i]:Hide()
+  end
+  p.chatList:SetContentHeight(math.max(40, yi * 36))
+  if p.chatList.scroll and p.chatList.scroll.SetVerticalScroll then
+    local max = p.chatList.scroll:GetVerticalScrollRange() or 0
+    p.chatList.scroll:SetVerticalScroll(max)
+  end
+end
+
+local function refreshDetailChannels(p)
+  if not p or not p.channelList then return end
+  for _, line in ipairs(p.channelLines or {}) do line:Hide() end
+  p.channelLines = p.channelLines or {}
+  local list = (WGA.ListChatChannels and WGA.ListChatChannels()) or {}
+  local actName = p._activityChannel
+  local listW = (p.channelList.child and p.channelList.child:GetWidth()) or 180
+
+  -- 本活动频道置顶（即使尚未加入）
+  local rows = {}
+  if actName and actName ~= "" then
+    local joined = WGA.IsInChatChannel and select(1, WGA.IsInChatChannel(actName))
+    rows[#rows + 1] = {
+      name = actName,
+      is_activity = true,
+      joined = joined and true or false,
+      is_wga = true,
+    }
+  end
+  local seen = {}
+  if actName then seen[string.lower(actName)] = true end
+  for _, ch in ipairs(list) do
+    local k = string.lower(tostring(ch.name or ""))
+    if k ~= "" and not seen[k] then
+      seen[k] = true
+      rows[#rows + 1] = {
+        name = ch.name,
+        id = ch.id,
+        is_activity = false,
+        joined = true,
+        is_wga = ch.is_wga and true or false,
+      }
+    elseif k ~= "" and seen[k] and actName and k == string.lower(actName) then
+      rows[1].joined = true
+      rows[1].id = ch.id
+    end
+  end
+
+  if #rows == 0 then
+    if p.channelEmpty then
+      p.channelEmpty:SetText("尚无频道\n打开活动后可加入活动频道")
+      p.channelEmpty:Show()
+    end
+    p.channelList:SetContentHeight(40)
+    return
+  end
+  if p.channelEmpty then p.channelEmpty:Hide() end
+
+  for i, ch in ipairs(rows) do
+    local line = p.channelLines[i]
+    if not line then
+      line = Widgets:Row(p.channelList.child, listW, 48)
+      line:SetScript("OnClick", function(self)
+        if not self._ch then return end
+        local parent = detailPanel
+        if not parent then return end
+        parent._chatChannel = self._ch.name
+        if WGA.SetActivityListenChannel then
+          WGA.SetActivityListenChannel(self._ch.name)
+        end
+        if parent.chatTitle then
+          parent.chatTitle:SetText("聊天 · " .. tostring(self._ch.name))
+        end
+        refreshDetailChat(parent)
+        refreshDetailChannels(parent)
+      end)
+      local joinBtn = Widgets:Button(line, "加入", 44, 20)
+      joinBtn:SetPoint("BOTTOMRIGHT", -6, 4)
+      joinBtn:SetScript("OnClick", function(self)
+        local row = self:GetParent()
+        local c = row and row._ch
+        if not c or not c.name then return end
+        local ok, reason = WGA.JoinChatChannel(c.name)
+        if ok then
+          print("|cff33ff99WGA|r 已加入频道：" .. c.name)
+          local parent = detailPanel
+          if parent then
+            parent._chatChannel = c.name
+            if WGA.SetActivityListenChannel then WGA.SetActivityListenChannel(c.name) end
+            if parent.chatTitle then parent.chatTitle:SetText("聊天 · " .. c.name) end
+            refreshDetailChannels(parent)
+            refreshDetailChat(parent)
+          end
+        else
+          print("|cffff6666WGA|r 加入失败（" .. tostring(reason) .. "）。频道位可能已满，请先退出其它频道。")
+          refreshDetailChannels(detailPanel)
+        end
+      end)
+      line.joinBtn = joinBtn
+      local leaveBtn = Widgets:Button(line, "退出", 44, 20)
+      leaveBtn:SetPoint("BOTTOMRIGHT", -6, 4)
+      leaveBtn:SetScript("OnClick", function(self)
+        local row = self:GetParent()
+        local c = row and row._ch
+        if not c or not c.name then return end
+        local parent = detailPanel
+        local ok = WGA.LeaveChatChannel(c.name)
+        if ok then
+          print("|cff33ff99WGA|r 已退出频道：" .. c.name)
+        else
+          print("|cffff6666WGA|r 退出失败：" .. tostring(c.name))
+        end
+        -- 立刻刷新；再延迟一次以跟上客户端频道列表
+        if parent then refreshDetailChannels(parent) end
+        if C_Timer and C_Timer.After then
+          C_Timer.After(0.35, function()
+            if detailPanel and detailPanel:IsShown() then
+              refreshDetailChannels(detailPanel)
+            end
+          end)
+        end
+      end)
+      line.leaveBtn = leaveBtn
+      p.channelLines[i] = line
+    end
+    line._ch = ch
+    line:ClearAllPoints()
+    line:SetPoint("TOPLEFT", 0, -((i - 1) * 52))
+    line:SetWidth(listW)
+    local title = tostring(ch.name)
+    if ch.is_activity then title = "本活动 · " .. title end
+    line.title:SetText(title)
+    local bits = {}
+    if ch.joined then bits[#bits + 1] = "已加入" else bits[#bits + 1] = "未加入" end
+    if ch.is_wga and not ch.is_activity then bits[#bits + 1] = "WGA" end
+    line.sub:SetText(table.concat(bits, " · "))
+    local selected = p._chatChannel and string.lower(p._chatChannel) == string.lower(ch.name)
+    if line.SetSelected then line:SetSelected(selected) end
+    if ch.joined then
+      line.joinBtn:Hide()
+      line.leaveBtn:Show()
+    else
+      line.leaveBtn:Hide()
+      line.joinBtn:Show()
+    end
+    line:Show()
+  end
+  for i = #rows + 1, #p.channelLines do
+    p.channelLines[i]:Hide()
+  end
+  p.channelList:SetContentHeight(math.max(48, #rows * 52))
+end
+
+local function collectApplicantChars(row)
+  local list = {}
+  if type(row) ~= "table" or type(row.signups) ~= "table" then return list end
+  local seen = {}
+  for _, s in ipairs(row.signups) do
+    if type(s) == "table" then
+      local st = tostring(s.status or "")
+      -- 候补/待审视为申请；未通过的报名
+      if st == "backup" or st == "pending" or st == "applied" or st == "waitlist" then
+        local nm = s.character_name or s.display_name or s.name
+        if type(nm) == "string" and nm ~= "" then
+          local key = bareName(nm):lower()
+          if not seen[key] then
+            seen[key] = true
+            local loc = lookupLocalCharMeta(nm)
+            local class = s.class or s.character_class or (loc and loc.class) or ""
+            local level = s.character_level or s.level or (loc and loc.level)
+            local ilvl = s.character_item_level or s.item_level or (loc and loc.item_level)
+            local rid = normalizeRoleId(s.role)
+            if not rid or rid == "host" or rid == "backup" then rid = "dps" end
+            list[#list + 1] = {
+              name = nm,
+              realm = s.realm or s.character_realm or (loc and loc.realm) or "",
+              class = class,
+              class_file = classFileToken(class) or s.character_class_file or s.class_file or "",
+              spec = s.spec or s.character_spec or (loc and loc.spec) or "",
+              role = rid,
+              level = level,
+              item_level = ilvl,
+              status = st,
+            }
+          end
+        end
+      end
+    end
+  end
+  return list
+end
+
+local function syncRightModeButtons(p)
+  if not p then return end
+  local mode = p._rightMode or "members"
+  if p.btnMembers then p.btnMembers:SetSelected(mode == "members") end
+  if p.btnReview then p.btnReview:SetSelected(mode == "review") end
+  if p.btnChannels then p.btnChannels:SetSelected(mode == "channels") end
+  -- 成员 / 审核共用排序筛选条；频道模式隐藏
+  if p.rosterToolbar then
+    if mode == "members" or mode == "review" then p.rosterToolbar:Show() else p.rosterToolbar:Hide() end
+  end
+  if p.channelTip then
+    if mode == "channels" then p.channelTip:Show() else p.channelTip:Hide() end
+  end
+  -- 列表顶边：有工具条时下移
+  local listTop = (mode == "channels") and -44 or (p._rosterListTop or -160)
+  if p.rosterList then
+    p.rosterList:ClearAllPoints()
+    p.rosterList:SetPoint("TOPLEFT", 8, listTop)
+    p.rosterList:SetPoint("BOTTOMRIGHT", -8, 8)
+  end
+  if p.channelList then
+    p.channelList:ClearAllPoints()
+    p.channelList:SetPoint("TOPLEFT", 8, -44)
+    p.channelList:SetPoint("BOTTOMRIGHT", -8, 8)
+  end
+end
+
+local function syncRosterFilterButtons(p)
+  if not p then return end
+  local sortKey = p._rosterSort or "level"
+  local classFilter = p._rosterClass or "ALL"
+  local roleFilter = p._rosterRole or "ALL"
+  if p.sortLevelBtn then p.sortLevelBtn:SetSelected(sortKey == "level") end
+  if p.sortIlvlBtn then p.sortIlvlBtn:SetSelected(sortKey == "ilvl") end
+  for _, b in ipairs(p.classFilterBtns or {}) do
+    if b.SetSelected then b:SetSelected(b._classId == classFilter) end
+  end
+  for _, b in ipairs(p.roleFilterBtns or {}) do
+    if b.SetSelected then b:SetSelected(b._roleId == roleFilter) end
+  end
+end
+
+local function filterAndSortRoster(p, source)
+  local sortKey = p._rosterSort or "level"
+  local classFilter = p._rosterClass or "ALL"
+  local roleFilter = p._rosterRole or "ALL"
+  local filtered = {}
+  for _, m in ipairs(source or {}) do
+    local ok = true
+    if classFilter ~= "" and classFilter ~= "ALL" then
+      local cf = classFileToken(m.class) or tostring(m.class_file or ""):upper()
+      local want = tostring(classFilter):upper()
+      if cf ~= want and tostring(m.class or "") ~= classFilter then
+        ok = false
+      end
+    end
+    if ok and roleFilter ~= "" and roleFilter ~= "ALL" then
+      local rid = resolveRosterRoleId(m)
+      if rid ~= roleFilter then ok = false end
+    end
+    if ok then filtered[#filtered + 1] = m end
+  end
+  table.sort(filtered, function(a, b)
+    local av, bv
+    if sortKey == "ilvl" then
+      av = tonumber(a.item_level) or -1
+      bv = tonumber(b.item_level) or -1
+    else
+      av = tonumber(a.level) or -1
+      bv = tonumber(b.level) or -1
+    end
+    if av ~= bv then return av > bv end
+    return tostring(a.name) < tostring(b.name)
+  end)
+  syncRosterFilterButtons(p)
+  return filtered
+end
+
+local function refreshRosterList(p, mode)
+  if not p or not p.rosterList then return end
+  for _, line in ipairs(p.rosterLines or {}) do line:Hide() end
+  p.rosterLines = p.rosterLines or {}
+  local source = (mode == "review") and collectApplicantChars(p._row) or listSignedMembers(p._row)
+  local filtered = filterAndSortRoster(p, source)
+  local listW = (p.rosterList.child and p.rosterList.child:GetWidth()) or 220
+  if #filtered == 0 then
+    if p.rosterEmpty then
+      local tip
+      if mode == "review" then
+        tip = #source == 0 and "暂无待审核申请\n（名额满后进入候补的会显示在此）" or "当前筛选无结果"
+      else
+        tip = #source == 0 and "暂无报名成功成员" or "当前筛选无结果"
+      end
+      p.rosterEmpty:SetText(tip)
+      p.rosterEmpty:Show()
+    end
+    p.rosterList:SetContentHeight(40)
+    return
+  end
+  if p.rosterEmpty then p.rosterEmpty:Hide() end
+  for i, m in ipairs(filtered) do
+    local line = p.rosterLines[i]
+    if not line then
+      line = Widgets:Row(p.rosterList.child, listW, 44)
+      ensureRosterRowIcons(line)
+      line:SetScript("OnClick", function(self)
+        local d = self._m
+        if not d or not d.name then return end
+        openActivityCharacter(d.name, d.realm, {
+          class = d.class, class_file = d.class_file,
+          level = d.level, item_level = d.item_level, role = d.role,
+        })
+      end)
+      p.rosterLines[i] = line
+    end
+    line._m = m
+    line:ClearAllPoints()
+    line:SetPoint("TOPLEFT", 0, -((i - 1) * 48))
+    line:SetWidth(listW)
+    paintRosterRowIcons(line, m)
+    line.title:SetText(tostring(m.name or "?"))
+    local bits = {}
+    if tonumber(m.level) then bits[#bits + 1] = "Lv" .. tostring(math.floor(tonumber(m.level))) end
+    local il = formatIlvl(m.item_level)
+    if il then bits[#bits + 1] = "装等" .. il end
+    if mode == "review" then bits[#bits + 1] = "候补" end
+    line.sub:SetText(#bits > 0 and table.concat(bits, " · ") or " ")
+    line:Show()
+  end
+  for i = #filtered + 1, #p.rosterLines do p.rosterLines[i]:Hide() end
+  p.rosterList:SetContentHeight(math.max(48, #filtered * 48))
+end
+
+local function refreshDetailMembers(p)
+  refreshRosterList(p, "members")
+end
+
+local function refreshDetailReview(p)
+  refreshRosterList(p, "review")
+end
+
+local function refreshCurrentRoster(p)
+  if not p then return end
+  if p._rightMode == "review" then
+    refreshDetailReview(p)
+  else
+    refreshDetailMembers(p)
+  end
+end
+
+local function setDetailRightMode(p, mode)
+  if not p then return end
+  p._rightMode = mode or "members"
+  syncRightModeButtons(p)
+  if p.rosterList then p.rosterList:Hide() end
+  if p.channelList then p.channelList:Hide() end
+  if p.rosterEmpty then p.rosterEmpty:Hide() end
+  if p.channelEmpty then p.channelEmpty:Hide() end
+  local listTop = -60
+  if p._rightMode == "members" or p._rightMode == "review" then
+    listTop = -148
+  end
+  if p.rosterList then
+    p.rosterList:ClearAllPoints()
+    p.rosterList:SetPoint("TOPLEFT", 8, listTop)
+    p.rosterList:SetPoint("BOTTOMRIGHT", -8, 8)
+  end
+  if p.channelList then
+    p.channelList:ClearAllPoints()
+    p.channelList:SetPoint("TOPLEFT", 8, -60)
+    p.channelList:SetPoint("BOTTOMRIGHT", -8, 8)
+  end
+  if p._rightMode == "channels" then
+    if p.channelList then p.channelList:Show() end
+    refreshDetailChannels(p)
+  elseif p._rightMode == "review" then
+    if p.rosterList then p.rosterList:Show() end
+    refreshDetailReview(p)
+  else
+    if p.rosterList then p.rosterList:Show() end
+    refreshDetailMembers(p)
+  end
+end
+
+local function paintDetailLeft(p, row)
+  if not p or not p.leftBody then return end
+  if not row then
+    p.leftBody:SetText("未选择活动")
+    return
+  end
+  local parts = {}
+  parts[#parts + 1] = tostring(row.title or "?")
+  parts[#parts + 1] = ""
+  parts[#parts + 1] = "状态：" .. statusLabelOf(row) .. " · " .. syncPlain(row)
+  parts[#parts + 1] = "类型：" .. categoryLabel(row.category)
+  local when = tostring(row.starts_at or (row.schedule_mode == "fill" and "组满即开" or "—"))
+  parts[#parts + 1] = "时间：" .. when
+  local places = instanceNames(row.instances)
+  if places and places ~= "" then
+    parts[#parts + 1] = "地点：" .. places
+  end
+  if row.slots then
+    parts[#parts + 1] = string.format(
+      "名额：T%d / H%d / D%d",
+      tonumber(row.slots.tank) or 0,
+      tonumber(row.slots.healer) or 0,
+      tonumber(row.slots.dps) or 0
+    )
+  end
+  if row.guild_name then
+    parts[#parts + 1] = "公会：" .. tostring(row.guild_name)
+  end
+  if row.host and row.host.name then
+    parts[#parts + 1] = "主持：" .. tostring(row.host.name)
+  end
+  if row.my_signup then
+    parts[#parts + 1] = "我的报名：" .. roleLabel(row.my_signup.role)
+  end
+  if row.description and tostring(row.description) ~= "" then
+    parts[#parts + 1] = ""
+    parts[#parts + 1] = "说明："
+    parts[#parts + 1] = tostring(row.description)
+  end
+  local members = listSignedMembers(row)
+  parts[#parts + 1] = ""
+  parts[#parts + 1] = string.format("已报名 %d 人（右侧可查看）", #members)
+  local ch = p._activityChannel
+  if ch then
+    parts[#parts + 1] = ""
+    parts[#parts + 1] = "活动频道：" .. ch
+  end
+  p.leftBody:SetText(table.concat(parts, "\n"))
+end
+
 local function ensureDetail(parent)
   if detailPanel then return detailPanel end
-  -- 底栏仅显示选中摘要；报名/发消息/编辑在列表行上
-  local p = CreateFrame("Frame", nil, parent)
-  p:SetPoint("BOTTOMLEFT", Theme.sizes.inset, Theme.sizes.inset)
+  local p = Widgets:Panel(parent)
+  p:SetPoint("TOPLEFT", Theme.sizes.inset, -(Theme.sizes.headerHeight + 8))
   p:SetPoint("BOTTOMRIGHT", -Theme.sizes.inset, Theme.sizes.inset)
-  p:SetHeight(28)
-  listActionBar = p
-
-  p.titleFs = Widgets:Text(p, "small", "点列表行上的「报·伤 / 发消息 / 编辑」操作；右键报名可切换职责", "muted")
-  p.titleFs:SetPoint("LEFT", 0, 0)
-  p.titleFs:SetPoint("RIGHT", 0, 0)
-  p.titleFs:SetJustifyH("LEFT")
-  if p.titleFs.SetWordWrap then p.titleFs:SetWordWrap(false) end
-
-  p.syncChip = nil
-  p.bodyFs = p.titleFs
-  p.charLabel = nil
-  p.charList = nil
+  p:Hide()
   p.charLines = {}
+  p.chatLines = {}
+  p.channelLines = {}
   p.signupRole = "dps"
   p.roleBtns = {}
+
+  local back = Widgets:Button(p, "← 返回活动", 110, 26)
+  back:SetPoint("TOPLEFT", 10, -8)
+  back:SetScript("OnClick", function()
+    activityDetailOpen = false
+    if WGA.ShowActivityList then WGA.ShowActivityList() end
+  end)
+  p.backBtn = back
+
+  p.editBtn = Widgets:Button(p, "编辑", 48, 26)
+  p.editBtn:SetPoint("TOPRIGHT", -10, -8)
+  p.editBtn:SetScript("OnClick", function()
+    local row = detailPanel and detailPanel._row
+    if not canEditActivity(row) then
+      print("|cffff6666WGA|r 只能编辑自己发起的活动")
+      return
+    end
+    WGA.ShowActivityEdit(row, true)
+  end)
+
+  p.headTitle = Widgets:Text(p, "title", "活动详情", "text")
+  p.headTitle:SetPoint("LEFT", back, "RIGHT", 12, 0)
+  p.headTitle:SetPoint("RIGHT", p.editBtn, "LEFT", -8, 0)
+  p.headTitle:SetJustifyH("LEFT")
+
+  local bodyTop = -40
+  local gap = 8
+
+  -- 左：活动详情
+  local left = Widgets:Panel(p)
+  left:SetPoint("TOPLEFT", 8, bodyTop)
+  left:SetPoint("BOTTOMLEFT", 8, 8)
+  left:SetWidth(DETAIL_LEFT_W)
+  p.leftHost = left
+
+  local leftHead = Widgets:Text(left, "heading", "详情", "text")
+  leftHead:SetPoint("TOPLEFT", 10, -8)
+
+  p.signBtn = Widgets:Button(left, "报·伤", 52, 24)
+  p.signBtn:SetContained(true)
+  p.signBtn:SetPoint("TOPRIGHT", -10, -6)
+  p.signBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  p.signBtn:SetScript("OnClick", function(self, button)
+    local row = detailPanel and detailPanel._row
+    if button == "RightButton" then
+      cycleListSignupRole()
+      refreshRowSignLabel(self)
+      print("|cff33ff99WGA|r 报名职责 → " .. roleLabel(listSignupRole))
+      return
+    end
+    doSignupForRow(row, nil)
+    if detailPanel and detailPanel._row then
+      paintDetailLeft(detailPanel, detailPanel._row)
+    end
+  end)
+
+  p.msgBtn = Widgets:Button(left, "密语主持", 72, 24)
+  p.msgBtn:SetPoint("RIGHT", p.signBtn, "LEFT", -6, 0)
+  p.msgBtn:SetScript("OnClick", function()
+    doMessageForRow(detailPanel and detailPanel._row)
+  end)
+
+  local leftScroll = Widgets:ScrollArea(left, DETAIL_LEFT_W - 16, 400)
+  leftScroll:SetPoint("TOPLEFT", 8, -36)
+  leftScroll:SetPoint("BOTTOMRIGHT", -8, 8)
+  p.leftScroll = leftScroll
+  p.leftBody = Widgets:Text(leftScroll.child, "small", "", "muted")
+  p.leftBody:SetPoint("TOPLEFT", 4, -4)
+  p.leftBody:SetWidth(DETAIL_LEFT_W - 36)
+  p.leftBody:SetJustifyH("LEFT")
+  p.leftBody:SetJustifyV("TOP")
+  if p.leftBody.SetWordWrap then p.leftBody:SetWordWrap(true) end
+
+  -- 右：默认已报名；按钮切换审核 / 频道
+  local right = Widgets:Panel(p)
+  right:SetPoint("TOPRIGHT", -8, bodyTop)
+  right:SetPoint("BOTTOMRIGHT", -8, 8)
+  right:SetWidth(DETAIL_RIGHT_W)
+  p.rightHost = right
+  p.rosterLines = {}
+  p._rightMode = "members"
+  p._rosterSort = "level"
+  p._rosterClass = "ALL"
+  p._rosterRole = "ALL"
+
+  -- ① Tab：成员 / 审核 / 频道（整宽三段）
+  local tabBar = CreateFrame("Frame", nil, right)
+  tabBar:SetPoint("TOPLEFT", 8, -8)
+  tabBar:SetPoint("TOPRIGHT", -8, -8)
+  tabBar:SetHeight(28)
+  paintSoftRowBg(tabBar, "background")
+  p.tabBar = tabBar
+
+  local tabInnerW = DETAIL_RIGHT_W - 16
+  local tabW = math.floor(tabInnerW / 3)
+  local tabRest = tabInnerW - tabW * 2
+
+  local btnMembers = Widgets:Button(tabBar, "成员", tabW, 28)
+  btnMembers:SetPoint("TOPLEFT", 0, 0)
+  btnMembers:SetScript("OnClick", function()
+    setDetailRightMode(detailPanel, "members")
+  end)
+  p.btnMembers = btnMembers
+
+  local btnReview = Widgets:Button(tabBar, "审核", tabW, 28)
+  btnReview:SetPoint("TOPLEFT", tabW, 0)
+  btnReview:SetScript("OnClick", function()
+    setDetailRightMode(detailPanel, "review")
+  end)
+  p.btnReview = btnReview
+
+  local btnChannels = Widgets:Button(tabBar, "频道", tabRest, 28)
+  btnChannels:SetPoint("TOPLEFT", tabW * 2, 0)
+  btnChannels:SetScript("OnClick", function()
+    setDetailRightMode(detailPanel, "channels")
+  end)
+  p.btnChannels = btnChannels
+
+  p.channelTip = Widgets:Text(right, "small", "满10需先退出其它频道", "muted")
+  p.channelTip:SetPoint("TOPLEFT", 10, -40)
+  p.channelTip:SetPoint("TOPRIGHT", -10, -40)
+  p.channelTip:SetJustifyH("LEFT")
+  p.channelTip:Hide()
+
+  -- ②③④ 成员/审核：排序 / 职责 / 职业（三行不同底色）
+  local rosterBar = CreateFrame("Frame", nil, right)
+  rosterBar:SetPoint("TOPLEFT", 8, -40)
+  rosterBar:SetPoint("TOPRIGHT", -8, -40)
+  rosterBar:SetHeight(120)
+  p.rosterToolbar = rosterBar
+
+  -- 排序行：强调切换（较大按钮）
+  local sortRow = makeFilterRow(rosterBar, "排序", 28, "row")
+  sortRow:SetPoint("TOPLEFT", 0, 0)
+  sortRow:SetPoint("TOPRIGHT", 0, 0)
+
+  local sortLevel = Widgets:Button(sortRow, "等级", 52, 22)
+  sortLevel:SetPoint("LEFT", sortRow, "LEFT", sortRow.contentPad, 0)
+  sortLevel:SetScript("OnClick", function()
+    local parent = detailPanel
+    if not parent then return end
+    parent._rosterSort = "level"
+    refreshCurrentRoster(parent)
+  end)
+  p.sortLevelBtn = sortLevel
+
+  local sortIlvl = Widgets:Button(sortRow, "装等", 52, 22)
+  sortIlvl:SetPoint("LEFT", sortLevel, "RIGHT", 6, 0)
+  sortIlvl:SetScript("OnClick", function()
+    local parent = detailPanel
+    if not parent then return end
+    parent._rosterSort = "ilvl"
+    refreshCurrentRoster(parent)
+  end)
+  p.sortIlvlBtn = sortIlvl
+
+  local function makeIconFilterBtn(parent, tip, size)
+    size = size or 22
+    local b = Widgets:Button(parent, "", size, size)
+    if b.label then
+      b.label:SetText("")
+      b.label:Hide()
+    end
+    local icon = b:CreateTexture(nil, "ARTWORK")
+    icon:SetSize(size - 6, size - 6)
+    icon:SetPoint("CENTER", 0, 0)
+    b.iconTex = icon
+    b._tip = tip
+    b:SetScript("OnEnter", function(self)
+      self.hovered = true
+      if self.SetSelected then self:SetSelected(self.selected) end
+      if GameTooltip and self._tip and self._tip ~= "" then
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(self._tip, 1, 1, 1)
+        GameTooltip:Show()
+      end
+    end)
+    b:SetScript("OnLeave", function(self)
+      self.hovered = false
+      if self.SetSelected then self:SetSelected(self.selected) end
+      if GameTooltip then GameTooltip:Hide() end
+    end)
+    return b
+  end
+
+  local function paintAllFilterLabel(b)
+    if not b then return end
+    if b.iconTex then b.iconTex:Hide() end
+    if b.label then
+      b.label:Show()
+      b.label:SetText("全")
+      b.label:ClearAllPoints()
+      b.label:SetPoint("CENTER", 0, 0)
+    end
+  end
+
+  -- 职责行：系统职责图标
+  local roleRow = makeFilterRow(rosterBar, "职责", 30, "panelSoft")
+  roleRow:SetPoint("TOPLEFT", 0, -30)
+  roleRow:SetPoint("TOPRIGHT", 0, -30)
+
+  local roleOpts = {
+    { id = "ALL", tip = "全部职责" },
+    { id = "tank", tip = "坦克" },
+    { id = "healer", tip = "治疗" },
+    { id = "dps", tip = "伤害" },
+  }
+  p.roleFilterBtns = {}
+  local prevRole = nil
+  for i, opt in ipairs(roleOpts) do
+    local b = makeIconFilterBtn(roleRow, opt.tip, 24)
+    if i == 1 then
+      b:SetPoint("LEFT", roleRow, "LEFT", roleRow.contentPad, 0)
+    else
+      b:SetPoint("LEFT", prevRole, "RIGHT", 4, 0)
+    end
+    b._roleId = opt.id
+    if opt.id == "ALL" then
+      paintAllFilterLabel(b)
+    else
+      applyRoleIcon(b.iconTex, opt.id)
+    end
+    b:SetScript("OnClick", function(self)
+      local parent = detailPanel
+      if not parent then return end
+      parent._rosterRole = self._roleId
+      refreshCurrentRoster(parent)
+    end)
+    p.roleFilterBtns[#p.roleFilterBtns + 1] = b
+    prevRole = b
+  end
+
+  -- 职业行：图标可换行（一行放不下）
+  local classRow = makeFilterRow(rosterBar, "职业", 52, "background")
+  classRow:SetPoint("TOPLEFT", 0, -62)
+  classRow:SetPoint("TOPRIGHT", 0, -62)
+
+  local classOpts = {
+    { id = "ALL", tip = "全部职业" },
+    { id = "WARRIOR", tip = "战士" },
+    { id = "PALADIN", tip = "圣骑士" },
+    { id = "HUNTER", tip = "猎人" },
+    { id = "ROGUE", tip = "潜行者" },
+    { id = "PRIEST", tip = "牧师" },
+    { id = "SHAMAN", tip = "萨满祭司" },
+    { id = "MAGE", tip = "法师" },
+    { id = "WARLOCK", tip = "术士" },
+    { id = "DRUID", tip = "德鲁伊" },
+    { id = "DEATHKNIGHT", tip = "死亡骑士" },
+  }
+  p.classFilterBtns = {}
+  local classIconSize, classGap = 20, 2
+  local classAvail = DETAIL_RIGHT_W - 16 - classRow.contentPad - 4
+  local classPerRow = math.max(1, math.floor((classAvail + classGap) / (classIconSize + classGap)))
+  for i, opt in ipairs(classOpts) do
+    local b = makeIconFilterBtn(classRow, opt.tip, classIconSize)
+    local col = (i - 1) % classPerRow
+    local rowIdx = math.floor((i - 1) / classPerRow)
+    b:SetPoint(
+      "TOPLEFT",
+      classRow,
+      "TOPLEFT",
+      classRow.contentPad + col * (classIconSize + classGap),
+      -4 - rowIdx * (classIconSize + classGap)
+    )
+    b._classId = opt.id
+    if opt.id == "ALL" then
+      paintAllFilterLabel(b)
+    else
+      applyClassIcon(b.iconTex, nil, opt.id)
+    end
+    b:SetScript("OnClick", function(self)
+      local parent = detailPanel
+      if not parent then return end
+      parent._rosterClass = self._classId
+      refreshCurrentRoster(parent)
+    end)
+    p.classFilterBtns[#p.classFilterBtns + 1] = b
+  end
+  local classRows = math.max(1, math.ceil(#classOpts / classPerRow))
+  classRow:SetHeight(8 + classRows * (classIconSize + classGap))
+  syncRosterFilterButtons(p)
+
+  local toolbarH = 62 + classRow:GetHeight()
+  rosterBar:SetHeight(toolbarH)
+  local rosterListTop = -(40 + toolbarH + 6)
+
+  p.rosterList = Widgets:ScrollArea(right, DETAIL_RIGHT_W - 16, 400)
+  p.rosterList:SetPoint("TOPLEFT", 8, rosterListTop)
+  p.rosterList:SetPoint("BOTTOMRIGHT", -8, 8)
+  p._rosterListTop = rosterListTop
+  p.rosterEmpty = Widgets:Text(right, "small", "", "muted")
+  p.rosterEmpty:SetPoint("TOPLEFT", p.rosterList, "TOPLEFT", 8, -8)
+  p.rosterEmpty:SetPoint("RIGHT", p.rosterList, "RIGHT", -8, 0)
+  p.rosterEmpty:SetJustifyH("LEFT")
+  if p.rosterEmpty.SetWordWrap then p.rosterEmpty:SetWordWrap(true) end
+
+  p.channelList = Widgets:ScrollArea(right, DETAIL_RIGHT_W - 16, 400)
+  p.channelList:SetPoint("TOPLEFT", 8, -44)
+  p.channelList:SetPoint("BOTTOMRIGHT", -8, 8)
+  p.channelList:Hide()
+  p.channelEmpty = Widgets:Text(right, "small", "", "muted")
+  p.channelEmpty:SetPoint("TOPLEFT", p.channelList, "TOPLEFT", 8, -8)
+  p.channelEmpty:SetPoint("RIGHT", p.channelList, "RIGHT", -8, 0)
+  p.channelEmpty:SetJustifyH("LEFT")
+  if p.channelEmpty.SetWordWrap then p.channelEmpty:SetWordWrap(true) end
+
+  -- 中：聊天
+  local mid = Widgets:Panel(p)
+  mid:SetPoint("TOPLEFT", left, "TOPRIGHT", gap, 0)
+  mid:SetPoint("BOTTOMRIGHT", right, "BOTTOMLEFT", -gap, 0)
+  p.midHost = mid
+
+  p.chatTitle = Widgets:Text(mid, "heading", "聊天", "text")
+  p.chatTitle:SetPoint("TOPLEFT", 10, -8)
+
+  local joinAct = Widgets:Button(mid, "加入本活动频道", 130, 24)
+  joinAct:SetContained(true)
+  joinAct:SetPoint("TOPRIGHT", -10, -6)
+  joinAct:SetScript("OnClick", function()
+    local parent = detailPanel
+    local name = parent and parent._activityChannel
+    if not name then
+      print("|cffff6666WGA|r 无活动频道名")
+      return
+    end
+    local ok, reason = WGA.JoinChatChannel(name)
+    if ok then
+      print("|cff33ff99WGA|r 已加入：" .. name)
+      parent._chatChannel = name
+      if WGA.SetActivityListenChannel then WGA.SetActivityListenChannel(name) end
+      parent.chatTitle:SetText("聊天 · " .. name)
+      refreshDetailChannels(parent)
+      refreshDetailChat(parent)
+    else
+      print("|cffff6666WGA|r 加入失败（" .. tostring(reason) .. "）。请在右侧退出其它频道后再试。")
+      refreshDetailChannels(parent)
+    end
+  end)
+  p.joinActBtn = joinAct
+
+  local inputH = 28
+  p.chatInput = Widgets:Input(mid, 200, 22)
+  if p.chatInput._paper then
+    p.chatInput._paper:ClearAllPoints()
+    p.chatInput._paper:SetPoint("BOTTOMLEFT", 10, 8)
+    p.chatInput._paper:SetPoint("BOTTOMRIGHT", -84, 8)
+    p.chatInput._paper:SetHeight(inputH)
+  else
+    p.chatInput:ClearAllPoints()
+    p.chatInput:SetPoint("BOTTOMLEFT", 10, 10)
+    p.chatInput:SetPoint("BOTTOMRIGHT", -84, 10)
+  end
+
+  local sendBtn = Widgets:Button(mid, "发送", 64, 26)
+  sendBtn:SetContained(true)
+  sendBtn:SetPoint("BOTTOMRIGHT", -10, 9)
+  sendBtn:SetScript("OnClick", function()
+    local parent = detailPanel
+    if not parent then return end
+    local ch = parent._chatChannel or parent._activityChannel
+    local box = parent.chatInput
+    local text = box and box:GetText() or ""
+    if not ch or ch == "" then
+      print("|cffff6666WGA|r 请先加入并选择频道")
+      return
+    end
+    local ok, err = WGA.SendChannelChat(ch, text)
+    if ok then
+      if box then box:SetText("") end
+      refreshDetailChat(parent)
+    else
+      print("|cffff6666WGA|r 发送失败：" .. tostring(err))
+    end
+  end)
+  p.sendBtn = sendBtn
+  if p.chatInput.SetScript then
+    p.chatInput:SetScript("OnEnterPressed", function(self)
+      sendBtn:Click()
+      self:ClearFocus()
+    end)
+  end
+
+  p.chatList = Widgets:ScrollArea(mid, 360, 400)
+  p.chatList:SetPoint("TOPLEFT", 8, -36)
+  p.chatList:SetPoint("BOTTOMRIGHT", -8, 44)
+  p.chatEmpty = Widgets:Text(mid, "small", "", "muted")
+  p.chatEmpty:SetPoint("TOPLEFT", p.chatList, "TOPLEFT", 8, -8)
+  p.chatEmpty:SetPoint("RIGHT", p.chatList, "RIGHT", -8, 0)
+  p.chatEmpty:SetJustifyH("LEFT")
+  if p.chatEmpty.SetWordWrap then p.chatEmpty:SetWordWrap(true) end
+
+  if WGA.RegisterChannelListener then
+    WGA.RegisterChannelListener(function(entry)
+      if not detailPanel or not detailPanel:IsShown() then return end
+      if entry and entry.kind == "notice" then
+        refreshDetailChannels(detailPanel)
+        return
+      end
+      local ch = detailPanel._chatChannel
+      if not ch or not entry or not entry.channel then return end
+      if string.lower(tostring(entry.channel)) == string.lower(ch)
+        or string.lower(tostring(entry.channel)):find(string.lower(ch), 1, true) then
+        refreshDetailChat(detailPanel)
+      end
+    end)
+  end
+
+  -- 兼容旧底栏字段
+  p.titleFs = p.headTitle
+  p.syncChip = nil
+  p.bodyFs = p.leftBody
+  p.charLabel = nil
+  p.charList = nil
 
   detailPanel = p
   return p
 end
 
 local function paintActivityChars(p, row)
-  -- 队伍详情已移到列表行图标；保留空实现以免旧调用报错
-  if not p or not p.charList then return end
-  for _, line in ipairs(p.charLines or {}) do line:Hide() end
-  if p.charEmpty then p.charEmpty:Hide() end
-  local chars = collectActivityChars(row)
-  -- 当前选中的职责按钮：对自己这条预览坦克/治疗/伤害图标（未报名时也可见）
-  local playerName = nil
-  if type(UnitName) == "function" then
-    local ok, n = pcall(UnitName, "player")
-    if ok then playerName = n end
-  end
-  if playerName and p.signupRole then
-    local preview = normalizeSignupRole(p.signupRole)
-    for _, c in ipairs(chars) do
-      if sameCharName(c.name, playerName) and (c.role == "host" or c.role == "" or c.role == nil) then
-        c.role = preview
-      end
-    end
-  end
-  if #chars == 0 then
-    if p.charLabel then p.charLabel:SetText("角色") end
-    if not p.charEmpty then
-      p.charEmpty = Widgets:Text(p.charList.child, "small", "", "muted")
-      p.charEmpty:SetJustifyH("LEFT")
-    end
-    p.charEmpty:ClearAllPoints()
-    p.charEmpty:SetPoint("TOPLEFT", 4, -4)
-    p.charEmpty:SetText("暂无角色（主持人/报名同步后显示）")
-    p.charEmpty:Show()
-    p.charList:SetContentHeight(28)
-    return
-  end
-  if p.charLabel then
-    p.charLabel:SetText(string.format("角色 %d（点击查看详情，可返回）", #chars))
-  end
-  local listW = (p.charList.child and p.charList.child:GetWidth()) or (Theme.sizes.sidebarWidth - 32)
-  for i, c in ipairs(chars) do
-    local line = p.charLines[i]
-    if not line then
-      line = Widgets:Row(p.charList.child, listW, 40)
-      line:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-      line:SetScript("OnClick", function(self, button)
-        if not self._char then return end
-        local parent = detailPanel
-        if parent then
-          parent._msgTarget = self._char.name
-          for _, other in ipairs(parent.charLines or {}) do
-            if other.SetSelected then other:SetSelected(other == self) end
-          end
-        end
-        -- 左键进入角色详情页（可返回活动）；右键仅选中作密语目标
-        if button ~= "RightButton" then
-          openActivityCharacter(self._char.name, self._char.realm, {
-            class = self._char.class,
-            level = self._char.level,
-            item_level = self._char.item_level,
-            spec = self._char.spec,
-            role = self._char.role,
-          })
-        end
-      end)
-      p.charLines[i] = line
-    end
-    line._char = c
-    line:ClearAllPoints()
-    line:SetPoint("TOPLEFT", 0, -((i - 1) * 44))
-    line:SetWidth(listW)
-    if not line.roleIcon then
-      local icon = line:CreateTexture(nil, "ARTWORK")
-      icon:SetSize(18, 18)
-      icon:SetPoint("LEFT", 8, 0)
-      line.roleIcon = icon
-      line.title:ClearAllPoints()
-      line.title:SetPoint("TOPLEFT", 30, -6)
-      line.title:SetPoint("TOPRIGHT", -8, -6)
-      line.sub:ClearAllPoints()
-      line.sub:SetPoint("BOTTOMLEFT", 30, 6)
-      line.sub:SetPoint("BOTTOMRIGHT", -8, 6)
-    end
-    local rid = roleIdForIcon(c.role)
-    if rid then
-      applyRoleIcon(line.roleIcon, rid)
-    else
-      line.roleIcon:Hide()
-    end
-    local role = roleLabel(c.role)
-    line.title:SetText(tostring(c.name))
-    local subBits = {}
-    if c.class and c.class ~= "" then subBits[#subBits + 1] = tostring(c.class) end
-    if c.spec and c.spec ~= "" and c.spec ~= c.class then subBits[#subBits + 1] = tostring(c.spec) end
-    if tonumber(c.level) then subBits[#subBits + 1] = "Lv" .. tostring(math.floor(tonumber(c.level))) end
-    local il = formatIlvl(c.item_level)
-    if il then subBits[#subBits + 1] = "装等" .. il end
-    -- 职责文案（坦克/治疗/伤害）；「主持」只作为标记出现一次
-    if role ~= "" and role ~= "主持" then
-      subBits[#subBits + 1] = role
-    end
-    if c.isHost then
-      subBits[#subBits + 1] = "主持"
-    elseif c.extra and c.extra ~= "" and c.extra ~= role then
-      subBits[#subBits + 1] = c.extra
-    elseif role == "主持" then
-      subBits[#subBits + 1] = "主持"
-    end
-    line.sub:SetText(#subBits > 0 and table.concat(subBits, " · ") or "点选 · 双击详情")
-    if line.SetSelected then
-      line:SetSelected(p._msgTarget and p._msgTarget == c.name)
-    end
-    line:Show()
-  end
-  p.charList:SetContentHeight(math.max(40, #chars * 44))
+  -- 队伍详情已迁到活动详情左栏；保留空实现
+  return
 end
 
-local function selectRow(row, rowBtn)
-  selectedId = row and row.id or nil
+openActivityDetail = function(row, rowBtn)
+  if not row then return end
+  selectedId = row.id
   if selectedRow and selectedRow ~= rowBtn then
     selectedRow:SetSelected(false)
   end
   selectedRow = rowBtn
   if rowBtn then rowBtn:SetSelected(true) end
 
-  local p = ensureDetail(frame)
-  if not row then
-    p.titleFs:SetText("点列表行上的「报·伤 / 发消息 / 编辑」操作；右键报名可切换职责")
-    p._msgTarget = nil
+  local f = frame or createFrame()
+  if not f then return end
+  local p = ensureDetail(f)
+  activityDetailOpen = true
+  createOpen = false
+  editReturnRow = nil
+  if createPanel then createPanel:Hide() end
+  if listHost then listHost:Hide() end
+  if listActionBar then listActionBar:Hide() end
+  if filterPanel then filterPanel:Hide() end
+  for _, btn in ipairs(toolbarFrames) do btn:Hide() end
+  if statusText then statusText:Hide() end
+  if charsPanel then charsPanel:Hide() end
+  if guildPanel then guildPanel:Hide() end
+  if settingsPanel then settingsPanel:Hide() end
+
+  p._row = row
+  p._msgTarget = (row.host and row.host.name) and tostring(row.host.name) or nil
+  local chName = WGA.ActivityChannelName and WGA.ActivityChannelName(row.id) or nil
+  p._activityChannel = chName
+  p._chatChannel = chName
+  if WGA.SetActivityListenChannel then WGA.SetActivityListenChannel(chName) end
+
+  if p.headTitle then
+    p.headTitle:SetText(tostring(row.title or "活动详情"))
+  end
+  if p.chatTitle then
+    p.chatTitle:SetText(chName and ("聊天 · " .. chName) or "聊天")
+  end
+
+  refreshRowSignLabel(p.signBtn)
+  if canSignupActivity(row) then p.signBtn:Show() else p.signBtn:Hide() end
+  if canMessageActivity(row) then p.msgBtn:Show() else p.msgBtn:Hide() end
+  if p.editBtn then
+    if canEditActivity(row) then
+      p.editBtn:Show()
+      if p.headTitle then
+        p.headTitle:ClearAllPoints()
+        p.headTitle:SetPoint("LEFT", p.backBtn, "RIGHT", 12, 0)
+        p.headTitle:SetPoint("RIGHT", p.editBtn, "LEFT", -8, 0)
+      end
+    else
+      p.editBtn:Hide()
+      if p.headTitle then
+        p.headTitle:ClearAllPoints()
+        p.headTitle:SetPoint("LEFT", p.backBtn, "RIGHT", 12, 0)
+        p.headTitle:SetPoint("RIGHT", -12, 0)
+      end
+    end
+  end
+
+  paintDetailLeft(p, row)
+  if p.leftBody and p.leftScroll then
+    local h = 200
+    if p.leftBody.GetStringHeight then
+      h = p.leftBody:GetStringHeight() or 200
+    end
+    p.leftScroll:SetContentHeight(math.max(80, h + 16))
+  end
+
+  -- 打开详情时尝试加入活动频道（失败不阻断）
+  if chName and WGA.JoinChatChannel then
+    local ok, reason = WGA.JoinChatChannel(chName)
+    if ok then
+      p._chatChannel = chName
+    elseif reason ~= "already" then
+      print("|cff33ff99WGA|r 活动频道未自动加入（" .. tostring(reason) .. "），可在右侧手动加入")
+    end
+  end
+
+  setDetailRightMode(p, "members")
+  refreshDetailChat(p)
+  p:Show()
+  activeTab = "activity"
+  for id, btn in pairs(mainTabButtons) do
+    if btn and btn.SetSelected then btn:SetSelected(id == "activity") end
+  end
+end
+
+local function selectRow(row, rowBtn)
+  if row then
+    openActivityDetail(row, rowBtn)
     return
   end
-  p._msgTarget = (row.host and row.host.name) and tostring(row.host.name) or nil
-  local stLabel = tostring(row.status or "?")
-  if stLabel == "open" then stLabel = "报名中"
-  elseif stLabel == "draft" then stLabel = "草稿"
-  elseif stLabel == "locked" then stLabel = "已锁定"
-  elseif stLabel == "done" then stLabel = "已结束"
-  elseif stLabel == "cancelled" then stLabel = "已取消"
-  elseif stLabel == "pending" then stLabel = "待上传"
-  end
-  local bits = {
-    tostring(row.title or "?"),
-    stLabel,
-    syncPlain(row),
-  }
-  if row.slots then
-    bits[#bits + 1] = string.format(
-      "T%d/H%d/D%d",
-      tonumber(row.slots.tank) or 0,
-      tonumber(row.slots.healer) or 0,
-      tonumber(row.slots.dps) or 0
-    )
-  end
-  if row.my_signup then
-    bits[#bits + 1] = "我：" .. roleLabel(row.my_signup.role)
-  end
-  p.titleFs:SetText(table.concat(bits, " · "))
+  selectedId = nil
+  if selectedRow then selectedRow:SetSelected(false) end
+  selectedRow = nil
 end
 
 local function rowMatchesSearch(row, q)
@@ -2164,7 +3208,7 @@ function WGA.RefreshActivityUI()
   if statusText then
     statusText:SetText(WGA.ActivityMetaLine and WGA.ActivityMetaLine() or "")
   end
-  if createOpen or activeTab ~= "activity" then return end
+  if createOpen or activityDetailOpen or activeTab ~= "activity" then return end
   clearRows()
   local rows = WGA.ActivityListRows and WGA.ActivityListRows(filterMode) or {}
   local q = searchQuery
@@ -2186,7 +3230,7 @@ function WGA.RefreshActivityUI()
     listW = listW - FILTER_PANEL_W - 8
   end
   local y = -2
-  local rowH = math.max(Theme.sizes.rowHeight, 56)
+  local rowH = math.max(Theme.sizes.rowHeight, 64)
   for i, row in ipairs(rows) do
     local b = rowButtons[i]
     if not b then
@@ -2290,6 +3334,7 @@ end
 
 local function hideAllContent()
   createOpen = false
+  activityDetailOpen = false
   if createPanel then createPanel:Hide() end
   if settingsPanel then settingsPanel:Hide() end
   if charsPanel then charsPanel:Hide() end
@@ -2305,6 +3350,7 @@ end
 local function applyActivityListView()
   hideAllContent()
   activeTab = "activity"
+  activityDetailOpen = false
   syncMainTabs()
   setToolbarVisible(true)
   if statusText then statusText:Show() end
@@ -2312,11 +3358,8 @@ local function applyActivityListView()
     layoutListArea()
     listHost:Show()
   end
-  if listActionBar then
-    listActionBar:Show()
-  elseif detailPanel then
-    detailPanel:Show()
-  end
+  if detailPanel then detailPanel:Hide() end
+  if listActionBar then listActionBar:Hide() end
   if filterPanelOpen and filterPanel then
     filterPanel:Show()
   end
@@ -2373,6 +3416,36 @@ function WGA.ShowActivityList()
   WGA.SetMainTab("activity")
 end
 
+local function findActivityInCache(id)
+  if id == nil then return nil end
+  if type(WGADB) ~= "table" or type(WGADB.activity_cache) ~= "table" then return nil end
+  local want = tostring(id)
+  for _, a in ipairs(WGADB.activity_cache) do
+    if type(a) == "table" and tostring(a.id) == want then return a end
+  end
+  return nil
+end
+
+leaveActivityForm = function(afterSave)
+  local ret = editReturnRow
+  local editId = createPanel and createPanel.editId
+  editReturnRow = nil
+  createOpen = false
+  if createPanel then createPanel:Hide() end
+  -- 仅从详情进入编辑时回到详情
+  if ret then
+    local target = ret
+    if afterSave and editId then
+      target = findActivityInCache(editId) or ret
+    end
+    if target and openActivityDetail then
+      openActivityDetail(target, nil)
+      return
+    end
+  end
+  WGA.ShowActivityList()
+end
+
 function WGA.ShowActivityCreate()
   local f = createFrame()
   if not f then return end
@@ -2380,6 +3453,7 @@ function WGA.ShowActivityCreate()
   syncMainTabs()
   hideAllContent()
   createOpen = true
+  editReturnRow = nil
   local ok, cpOrErr = pcall(ensureCreatePanel, f)
   if not ok then
     print("|cffff6666WGA|r 打开创建页失败: " .. tostring(cpOrErr))
@@ -2397,7 +3471,7 @@ function WGA.ShowActivityCreate()
   if not f:IsShown() then f:Show() end
 end
 
-function WGA.ShowActivityEdit(row)
+function WGA.ShowActivityEdit(row, returnToDetail)
   if not canEditActivity(row) then
     print("|cffff6666WGA|r 只能编辑自己发起的活动")
     return
@@ -2406,12 +3480,15 @@ function WGA.ShowActivityEdit(row)
   if not f then return end
   activeTab = "activity"
   syncMainTabs()
+  -- 先记下返回目标，再 hide（hide 会清详情态）
+  editReturnRow = returnToDetail and row or nil
   hideAllContent()
   createOpen = true
   local ok, cpOrErr = pcall(ensureCreatePanel, f)
   if not ok then
     print("|cffff6666WGA|r 打开编辑页失败: " .. tostring(cpOrErr))
     createOpen = false
+    editReturnRow = nil
     return
   end
   local cp = cpOrErr
@@ -2419,6 +3496,7 @@ function WGA.ShowActivityEdit(row)
   if not lok then
     print("|cffff6666WGA|r 载入活动失败: " .. tostring(lerr))
     createOpen = false
+    editReturnRow = nil
     return
   end
   cp:Show()

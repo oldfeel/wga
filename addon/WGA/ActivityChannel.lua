@@ -1,0 +1,291 @@
+--[[ 活动自定义聊天频道：命名 / 加入退出 / 收消息缓冲 ]]
+
+WGA = WGA or {}
+
+local PREFIX = "wga"
+local MAX_HISTORY = 180
+local history = {} -- channelNameLower -> { { t, author, text, channel }, ... }
+local listeners = {}
+local eventFrame
+local activeListen -- 当前详情页关注的频道名（小写）
+local leftUntil = {} -- channelKey -> GetTime 过期；退出后客户端列表可能延迟刷新
+
+local function trim(s)
+  return (tostring(s or ""):match("^%s*(.-)%s*$")) or ""
+end
+
+local function keyOf(name)
+  return string.lower(trim(name))
+end
+
+local function nowTime()
+  return (GetTime and GetTime()) or 0
+end
+
+local function isMarkedLeft(name)
+  local k = keyOf(name)
+  local untilT = leftUntil[k]
+  if not untilT then return false end
+  if nowTime() > untilT then
+    leftUntil[k] = nil
+    return false
+  end
+  return true
+end
+
+function WGA.MarkChannelLeft(name)
+  local k = keyOf(name)
+  if k ~= "" then leftUntil[k] = nowTime() + 45 end
+end
+
+function WGA.ClearChannelLeftMark(name)
+  local k = keyOf(name)
+  if k ~= "" then leftUntil[k] = nil end
+end
+
+--- 由活动 ID 生成可加入的短频道名（去掉非字母数字，避免「-」等限制）
+function WGA.ActivityChannelName(activityId)
+  local raw = tostring(activityId or ""):gsub("[^%w]", "")
+  if raw == "" then return nil end
+  return PREFIX .. string.lower(raw:sub(1, 10))
+end
+
+function WGA.SetActivityListenChannel(name)
+  activeListen = name and keyOf(name) or nil
+end
+
+function WGA.GetActivityListenChannel()
+  return activeListen
+end
+
+function WGA.GetChannelHistory(name)
+  local k = keyOf(name)
+  if k == "" then return {} end
+  return history[k] or {}
+end
+
+function WGA.ClearChannelHistory(name)
+  local k = keyOf(name)
+  if k ~= "" then history[k] = {} end
+end
+
+function WGA.RegisterChannelListener(fn)
+  if type(fn) == "function" then
+    listeners[#listeners + 1] = fn
+  end
+end
+
+local function emit(entry)
+  for _, fn in ipairs(listeners) do
+    pcall(fn, entry)
+  end
+end
+
+local function pushHistory(channel, author, text)
+  local k = keyOf(channel)
+  if k == "" or text == nil or text == "" then return end
+  local bucket = history[k]
+  if not bucket then
+    bucket = {}
+    history[k] = bucket
+  end
+  local entry = {
+    t = (GetTime and GetTime()) or 0,
+    author = tostring(author or "?"),
+    text = tostring(text),
+    channel = channel,
+  }
+  bucket[#bucket + 1] = entry
+  while #bucket > MAX_HISTORY do
+    table.remove(bucket, 1)
+  end
+  emit(entry)
+end
+
+--- 列出当前已加入频道 { { id, name, is_wga }, ... }
+function WGA.ListChatChannels()
+  local out = {}
+  if type(GetChannelList) ~= "function" then return out end
+  local ok, pack = pcall(function()
+    return { GetChannelList() }
+  end)
+  if not ok or type(pack) ~= "table" then return out end
+  -- 常见：channelNumber, channelName, disabled, ...
+  local i = 1
+  while i + 1 <= #pack do
+    local a, b = pack[i], pack[i + 1]
+    if type(a) == "number" and type(b) == "string" and b ~= "" then
+      out[#out + 1] = {
+        id = a,
+        name = b,
+        is_wga = string.lower(b):sub(1, #PREFIX) == PREFIX,
+      }
+      i = i + 3 -- 跳过 disabled
+    else
+      i = i + 1
+    end
+  end
+  local seen, uniq = {}, {}
+  for _, ch in ipairs(out) do
+    local k = keyOf(ch.name)
+    if k ~= "" and not seen[k] and not isMarkedLeft(ch.name) then
+      seen[k] = true
+      uniq[#uniq + 1] = ch
+    end
+  end
+  table.sort(uniq, function(a, b)
+    if a.is_wga ~= b.is_wga then return a.is_wga end
+    return tostring(a.name) < tostring(b.name)
+  end)
+  return uniq
+end
+
+local function lookupChannelId(name)
+  local want = keyOf(name)
+  if want == "" or type(GetChannelList) ~= "function" then return nil end
+  local ok, pack = pcall(function() return { GetChannelList() } end)
+  if not ok or type(pack) ~= "table" then return nil end
+  local i = 1
+  while i + 1 <= #pack do
+    local a, b = pack[i], pack[i + 1]
+    if type(a) == "number" and type(b) == "string" then
+      if keyOf(b) == want then return a end
+      i = i + 3
+    else
+      i = i + 1
+    end
+  end
+  return nil
+end
+
+function WGA.IsInChatChannel(name)
+  local want = keyOf(name)
+  if want == "" then return false, nil end
+  if isMarkedLeft(name) then return false, nil end
+  for _, ch in ipairs(WGA.ListChatChannels()) do
+    if keyOf(ch.name) == want then
+      return true, ch.id
+    end
+  end
+  -- GetChannelName(name) 兜底（忽略已标记退出）
+  if type(GetChannelName) == "function" then
+    local ok, a, b = pcall(GetChannelName, name)
+    if ok then
+      if type(a) == "number" and a > 0 then return true, a end
+      if type(b) == "number" and b > 0 then return true, b end
+      if type(a) == "string" and a ~= "" then return true, b end
+    end
+  end
+  return false, nil
+end
+
+function WGA.JoinChatChannel(name, password)
+  name = trim(name)
+  if name == "" then return false, "empty_name" end
+  WGA.ClearChannelLeftMark(name)
+  if WGA.IsInChatChannel(name) then return true, "already" end
+  local err
+  if type(JoinPermanentChannel) == "function" then
+    local ok, a = pcall(JoinPermanentChannel, name, password or nil)
+    if not ok then err = a end
+  elseif type(JoinChannelByName) == "function" then
+    local ok, a = pcall(JoinChannelByName, name, password or nil)
+    if not ok then err = a end
+  elseif type(JoinTemporaryChannel) == "function" then
+    local ok, a = pcall(JoinTemporaryChannel, name, password or nil)
+    if not ok then err = a end
+  else
+    return false, "no_join_api"
+  end
+  -- Forever / 部分端 Join 无明确返回值：延后查列表
+  if WGA.IsInChatChannel(name) then
+    return true, "joined"
+  end
+  -- 刚 Join 时列表可能尚未刷新，先当成功；满员时下次刷新会发现未加入
+  if not err then return true, "joined_pending" end
+  return false, err
+end
+
+function WGA.LeaveChatChannel(name)
+  name = trim(name)
+  if name == "" then return false, "empty_name" end
+  local id = lookupChannelId(name)
+  local called = false
+  if type(LeaveChannelByName) == "function" then
+    called = pcall(LeaveChannelByName, name) or called
+  end
+  if type(LeaveChannelByNumber) == "function" and type(id) == "number" then
+    called = pcall(LeaveChannelByNumber, id) or called
+  end
+  -- 客户端列表刷新有延迟：本地先标记已退，立刻反映到 UI
+  WGA.MarkChannelLeft(name)
+  return true, called and "left" or "left_pending"
+end
+
+function WGA.SendChannelChat(name, text)
+  name = trim(name)
+  text = trim(text)
+  if name == "" then return false, "empty_channel" end
+  if text == "" then return false, "empty_text" end
+  if type(SendChatMessage) ~= "function" then
+    return false, "no_SendChatMessage"
+  end
+  local inCh, id = WGA.IsInChatChannel(name)
+  if not inCh then
+    local jOk = WGA.JoinChatChannel(name)
+    if not jOk then return false, "not_in_channel" end
+    inCh, id = WGA.IsInChatChannel(name)
+  end
+  local target = id
+  if type(target) ~= "number" or target <= 0 then
+    target = name
+  end
+  local ok, err = pcall(SendChatMessage, text, "CHANNEL", nil, target)
+  if not ok then
+    -- 有的端第二个参数要频道名
+    ok, err = pcall(SendChatMessage, text, "CHANNEL", nil, name)
+  end
+  if not ok then return false, err end
+  -- 本地回显（有的端自己的 CHANNEL 消息会延迟或不回投）
+  local me = (UnitName and UnitName("player")) or "我"
+  pushHistory(name, me, text)
+  return true
+end
+
+local function onChannelMessage(_, event, text, author, _, _, _, _, _, channelNum, channelName, ...)
+  -- CHAT_MSG_CHANNEL：第 9 参常为频道名；部分端为 channelNum
+  local ch = channelName
+  if type(ch) ~= "string" or ch == "" then
+    ch = tostring(channelNum or "")
+  end
+  -- 去掉 "1. wgaxxxx" 前缀数字
+  ch = tostring(ch):gsub("^%d+%.%s*", "")
+  if ch == "" then return end
+  pushHistory(ch, author, text)
+end
+
+local function ensureEvents()
+  if eventFrame then return end
+  eventFrame = CreateFrame("Frame")
+  eventFrame:RegisterEvent("CHAT_MSG_CHANNEL")
+  eventFrame:RegisterEvent("CHAT_MSG_CHANNEL_NOTICE")
+  eventFrame:RegisterEvent("CHANNEL_UI_UPDATE")
+  eventFrame:SetScript("OnEvent", function(self, event, ...)
+    if event == "CHAT_MSG_CHANNEL" then
+      onChannelMessage(self, event, ...)
+    else
+      emit({ t = (GetTime and GetTime()) or 0, kind = "notice", event = event })
+    end
+  end)
+  -- 尽量不刷默认聊天框（若 API 存在）
+  if type(ChatFrame_AddMessageEventFilter) == "function" then
+    pcall(ChatFrame_AddMessageEventFilter, "CHAT_MSG_CHANNEL", function(_, _, _, _, _, _, _, _, _, channelName)
+      local ch = tostring(channelName or ""):gsub("^%d+%.%s*", "")
+      if string.lower(ch):sub(1, #PREFIX) == PREFIX then
+        return true
+      end
+    end)
+  end
+end
+
+ensureEvents()
