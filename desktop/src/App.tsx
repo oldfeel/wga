@@ -91,7 +91,8 @@ function isCharacterHomePath(path: string) {
   return path === "/" || /^\/character\/\d+$/.test(path);
 }
 
-const SV_UPLOAD_DEBOUNCE_MS = 30_000;
+// 活动创建后 Reload 会立刻写盘；过长防抖会导致桌面「半天不出活动」
+const SV_UPLOAD_DEBOUNCE_MS = 2_500;
 
 function DesktopEvents() {
   const location = useLocation();
@@ -114,7 +115,7 @@ function DesktopEvents() {
     });
     listen<{ path: string }>("wga-sv-changed", (p) => {
       pendingPath.current = p.path;
-      pushLog("info", `检测到变更: ${p.path} · 30 秒无新变更后处理`);
+      pushLog("info", `检测到变更: ${p.path} · ${SV_UPLOAD_DEBOUNCE_MS / 1000} 秒后处理活动队列`);
       if (debounceTimer.current != null) {
         window.clearTimeout(debounceTimer.current);
       }

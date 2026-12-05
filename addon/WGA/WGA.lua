@@ -6,7 +6,7 @@
 
 local ADDON_NAME = ...
 WGA = WGA or {}
-WGA.VERSION = "0.1.42"
+WGA.VERSION = "0.1.93"
 
 local DEFAULT_AUTO_MINUTES = 2
 local MIN_AUTO_MINUTES = 1
@@ -27,20 +27,31 @@ local function defaults()
   WGADB.snapshots = nil
   WGADB.last = WGADB.last or nil
   WGADB.chars = WGADB.chars or {}
-  -- 旧版只有 last：迁入 chars，便于同账号多角色
-  if WGADB.last and type(WGADB.last) == "table" and WGADB.last.character then
+  -- 与桌面同源：chars 空时从 chars_json 还原
+  do
     local empty = true
     for _ in pairs(WGADB.chars) do
       empty = false
       break
     end
-    if empty and WGA.CharStorageKey then
-      local key = WGA.CharStorageKey(WGADB.last)
-      WGADB.chars[key] = WGADB.last
-      WGADB.last_char_key = key
-      if WGA.EncodeJson then
-        WGADB.chars_json = WGA.EncodeJson(WGADB.chars)
+    if empty and type(WGADB.chars_json) == "string" and WGADB.chars_json ~= "" and WGA.DecodeJson then
+      local ok, decoded = pcall(WGA.DecodeJson, WGADB.chars_json)
+      if ok and type(decoded) == "table" then
+        WGADB.chars = decoded
+        empty = false
       end
+    end
+    -- 旧版只有 last：迁入 chars
+    if WGADB.last and type(WGADB.last) == "table" and WGADB.last.character and WGA.CharStorageKey then
+      local key = WGADB.last_char_key or WGA.CharStorageKey(WGADB.last)
+      if key and WGADB.chars[key] == nil then
+        WGADB.chars[key] = WGADB.last
+        WGADB.last_char_key = key
+        empty = false
+      end
+    end
+    if not empty and WGA.EncodeJson and (type(WGADB.chars_json) ~= "string" or WGADB.chars_json == "") then
+      WGADB.chars_json = WGA.EncodeJson(WGADB.chars)
     end
   end
   WGADB.disclaimer_seen = WGADB.disclaimer_seen or false
@@ -62,25 +73,214 @@ local function defaults()
   if WGADB.minimap == nil then
     WGADB.minimap = { angle = 220, hide = false }
   end
+  if type(WGADB.minimap) ~= "table" then
+    WGADB.minimap = { angle = 220, hide = false }
+  end
   if type(WGADB.minimap.angle) ~= "number" then
     WGADB.minimap.angle = 220
   end
-  -- 手动快照后自动 ReloadUI，把 SavedVariables 刷到磁盘（插件无法任意写文件）
+  if WGADB.minimap.hide == nil then
+    WGADB.minimap.hide = false
+  end
+  -- 旧版「自动 Reload」改为悬浮按钮；已有存档也迁一次
+  if WGADB.flush_prompt_migrated ~= true then
+    WGADB.auto_reload_on_snap = false
+    WGADB.auto_reload_on_activity = false
+    WGADB.flush_prompt_migrated = true
+  end
   if WGADB.auto_reload_on_snap == nil then
-    WGADB.auto_reload_on_snap = true
+    WGADB.auto_reload_on_snap = false
+  end
+  if WGADB.auto_reload_on_activity == nil then
+    WGADB.auto_reload_on_activity = false
   end
   WGADB.activity_outbox = WGADB.activity_outbox or {}
   WGADB.activity_cache = WGADB.activity_cache or {}
   WGADB.activity_meta = WGADB.activity_meta or {}
 end
 
---- 客户端禁止插件随意写盘；SavedVariables 只在登出 / ReloadUI 时落盘
-function WGA.FlushToDisk(reason)
-  defaults()
-  print(string.format(
-    "|cff33ff99WGA|r 正在刷新界面以写入磁盘%s…",
-    reason and ("（" .. tostring(reason) .. "）") or ""
-  ))
+local flushPrompt
+local pendingFlushReason
+
+--- 纯 ColorTexture 按钮（不依赖 Backdrop / UIPanelButtonTemplate，Forever 上与主界面一致）
+local function makeFlushBtn(parent, text, w, h, contained)
+  local Theme = WGA.Theme
+  local btn = CreateFrame("Button", nil, parent)
+  btn:SetSize(w or 120, h or 28)
+  local bg = btn:CreateTexture(nil, "BACKGROUND")
+  bg:SetAllPoints()
+  btn.bg = bg
+  local edge = btn:CreateTexture(nil, "BORDER")
+  edge:SetPoint("TOPLEFT", -1, 1)
+  edge:SetPoint("BOTTOMRIGHT", 1, -1)
+  edge:SetColorTexture(0, 0, 0, 0)
+  -- 用四边线更稳
+  local function edgeLine(point, w2, h2)
+    local t = btn:CreateTexture(nil, "BORDER")
+    t:SetColorTexture(1, 1, 1, 1)
+    if point == "t" then
+      t:SetPoint("TOPLEFT", 0, 0)
+      t:SetPoint("TOPRIGHT", 0, 0)
+      t:SetHeight(1)
+    elseif point == "b" then
+      t:SetPoint("BOTTOMLEFT", 0, 0)
+      t:SetPoint("BOTTOMRIGHT", 0, 0)
+      t:SetHeight(1)
+    elseif point == "l" then
+      t:SetPoint("TOPLEFT", 0, 0)
+      t:SetPoint("BOTTOMLEFT", 0, 0)
+      t:SetWidth(1)
+    else
+      t:SetPoint("TOPRIGHT", 0, 0)
+      t:SetPoint("BOTTOMRIGHT", 0, 0)
+      t:SetWidth(1)
+    end
+    return t
+  end
+  btn.edgeT, btn.edgeB, btn.edgeL, btn.edgeR = edgeLine("t"), edgeLine("b"), edgeLine("l"), edgeLine("r")
+  local fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  fs:SetPoint("CENTER")
+  fs:SetText(text or "")
+  btn.label = fs
+  btn.contained = contained and true or false
+
+  local function paint(hovered)
+    local accent = (Theme and Theme:Color("accent")) or { 0.24, 0.61, 0.43, 1 }
+    local accentDark = (Theme and Theme:Color("accentDark")) or { 0.18, 0.48, 0.34, 1 }
+    local button = (Theme and Theme:Color("button")) or { 0.14, 0.18, 0.23, 1 }
+    local buttonHover = (Theme and Theme:Color("buttonHover")) or { 0.18, 0.23, 0.28, 1 }
+    local border = (Theme and Theme:Color("border")) or { 0.16, 0.21, 0.27, 1 }
+    local text = (Theme and Theme:Color("text")) or { 0.91, 0.93, 0.96, 1 }
+    local textDark = (Theme and Theme:Color("textDark")) or { 0.04, 0.07, 0.05, 1 }
+    local fill, edgeC, tc
+    if btn.contained then
+      fill = hovered and accentDark or accent
+      edgeC = fill
+      tc = textDark
+    else
+      fill = hovered and buttonHover or button
+      edgeC = border
+      tc = text
+    end
+    bg:SetColorTexture(fill[1], fill[2], fill[3], 1)
+    for _, t in ipairs({ btn.edgeT, btn.edgeB, btn.edgeL, btn.edgeR }) do
+      t:SetColorTexture(edgeC[1], edgeC[2], edgeC[3], 1)
+    end
+    fs:SetTextColor(tc[1], tc[2], tc[3], 1)
+  end
+  btn:SetScript("OnEnter", function() paint(true) end)
+  btn:SetScript("OnLeave", function() paint(false) end)
+  paint(false)
+  return btn
+end
+
+local function ensureFlushPrompt()
+  -- 旧版/失败构建一律重建，避免一直留着暴雪原版按钮
+  if flushPrompt and flushPrompt._wgaFlushUi == 2 then
+    return flushPrompt
+  end
+  if flushPrompt then
+    flushPrompt:Hide()
+    flushPrompt:SetParent(nil)
+    flushPrompt = nil
+  end
+
+  local Theme = WGA.Theme
+  local bg = (Theme and Theme:Color("panel")) or { 0.10, 0.13, 0.18, 0.98 }
+  local border = (Theme and Theme:Color("border")) or { 0.16, 0.21, 0.27, 1 }
+  local accent = (Theme and Theme:Color("accent")) or { 0.24, 0.61, 0.43, 1 }
+  local text = (Theme and Theme:Color("text")) or { 0.91, 0.93, 0.96, 1 }
+  local muted = (Theme and Theme:Color("muted")) or { 0.58, 0.65, 0.72, 1 }
+
+  local f = CreateFrame("Frame", "WGAFlushPrompt", UIParent)
+  f:SetSize(400, 96)
+  f:SetPoint("TOP", UIParent, "TOP", 0, -72)
+  f:SetFrameStrata("FULLSCREEN_DIALOG")
+  f:SetFrameLevel(500)
+  f:SetToplevel(true)
+  f:SetMovable(true)
+  f:EnableMouse(true)
+  f:RegisterForDrag("LeftButton")
+  f:SetScript("OnDragStart", function(self)
+    if not (InCombatLockdown and InCombatLockdown()) then self:StartMoving() end
+  end)
+  f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+
+  local fill = f:CreateTexture(nil, "BACKGROUND")
+  fill:SetAllPoints()
+  fill:SetColorTexture(bg[1], bg[2], bg[3], bg[4] or 0.98)
+  f.bgFill = fill
+
+  local function borderTex(anchor)
+    local t = f:CreateTexture(nil, "BORDER")
+    t:SetColorTexture(border[1], border[2], border[3], 1)
+    if anchor == "t" then
+      t:SetPoint("TOPLEFT", 0, 0)
+      t:SetPoint("TOPRIGHT", 0, 0)
+      t:SetHeight(1)
+    elseif anchor == "b" then
+      t:SetPoint("BOTTOMLEFT", 0, 0)
+      t:SetPoint("BOTTOMRIGHT", 0, 0)
+      t:SetHeight(1)
+    elseif anchor == "l" then
+      t:SetPoint("TOPLEFT", 0, 0)
+      t:SetPoint("BOTTOMLEFT", 0, 0)
+      t:SetWidth(1)
+    else
+      t:SetPoint("TOPRIGHT", 0, 0)
+      t:SetPoint("BOTTOMRIGHT", 0, 0)
+      t:SetWidth(1)
+    end
+  end
+  borderTex("t")
+  borderTex("b")
+  borderTex("l")
+  borderTex("r")
+
+  local leftBar = f:CreateTexture(nil, "OVERLAY")
+  leftBar:SetPoint("TOPLEFT", 0, 0)
+  leftBar:SetPoint("BOTTOMLEFT", 0, 0)
+  leftBar:SetWidth(3)
+  leftBar:SetColorTexture(accent[1], accent[2], accent[3], 1)
+
+  local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+  title:SetPoint("TOPLEFT", 16, -12)
+  title:SetPoint("TOPRIGHT", -14, -12)
+  title:SetJustifyH("LEFT")
+  title:SetTextColor(text[1], text[2], text[3], 1)
+  title:SetText("WGA 有数据待写入磁盘")
+  f.title = title
+
+  local sub = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
+  sub:SetPoint("RIGHT", -14, 0)
+  sub:SetJustifyH("LEFT")
+  sub:SetTextColor(muted[1], muted[2], muted[3], 1)
+  sub:SetText("点下方按钮重载界面后，桌面端才能读到最新数据")
+  f.sub = sub
+
+  local reloadBtn = makeFlushBtn(f, "立即重载写入", 148, 28, true)
+  reloadBtn:SetPoint("BOTTOMLEFT", 16, 12)
+  reloadBtn:SetScript("OnClick", function()
+    WGA.DoReloadNow()
+  end)
+  f.reloadBtn = reloadBtn
+
+  local laterBtn = makeFlushBtn(f, "稍后", 72, 28, false)
+  laterBtn:SetPoint("LEFT", reloadBtn, "RIGHT", 8, 0)
+  laterBtn:SetScript("OnClick", function()
+    f:Hide()
+  end)
+
+  f._wgaFlushUi = 2
+  f:Hide()
+  flushPrompt = f
+  return f
+end
+
+--- 真正执行 Reload（须由按钮点击等硬件事件触发）
+function WGA.DoReloadNow()
+  print("|cff33ff99WGA|r 正在重载界面以写入磁盘…")
   if C_UI and C_UI.Reload then
     C_UI.Reload()
   elseif ReloadUI then
@@ -90,9 +290,33 @@ function WGA.FlushToDisk(reason)
   end
 end
 
+--- 需要落盘时弹出悬浮条，不自动 Reload（体验更好）
+function WGA.RequestFlush(reason)
+  defaults()
+  pendingFlushReason = reason and tostring(reason) or nil
+  local f = ensureFlushPrompt()
+  local label = pendingFlushReason and ("待写入：" .. pendingFlushReason) or "有数据待写入磁盘"
+  f.title:SetText("WGA · " .. label)
+  f:Show()
+  print(string.format(
+    "|cff33ff99WGA|r %s已入队内存。点屏幕上方「立即重载写入」后桌面才能读取（或稍后手动 /reload）。",
+    pendingFlushReason and ("（" .. pendingFlushReason .. "）") or ""
+  ))
+end
+
+--- 兼容旧调用：改为请求悬浮重载，不再立刻 ReloadUI
+function WGA.FlushToDisk(reason)
+  WGA.RequestFlush(reason)
+end
+
+--- 是否仍立即自动 Reload（默认关；/wga flush on 可开）
 function WGA.ShouldReloadAfterSnap()
   defaults()
-  return WGADB.auto_reload_on_snap ~= false
+  return WGADB.auto_reload_on_snap == true
+end
+
+function WGA.HasPendingFlush()
+  return flushPrompt and flushPrompt:IsShown()
 end
 
 local function markDirty(reason)
@@ -169,6 +393,7 @@ local DIRTY_EVENTS = {
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_LOGIN")
+frame:RegisterEvent("PLAYER_ENTERING_WORLD")
 frame:RegisterEvent("PLAYER_LOGOUT")
 frame:RegisterEvent("PLAYER_REGEN_ENABLED")
 for _, ev in ipairs(DIRTY_EVENTS) do
@@ -193,6 +418,11 @@ frame:SetScript("OnEvent", function(_, event, arg1)
         "|cff33ff99WGA|r 自动快照：有变化后约 %d 分钟写入。小地图按钮可配置（或 /wga）。本会活动：/wga activity",
         WGADB.auto_interval_min or DEFAULT_AUTO_MINUTES
       ))
+    end
+  elseif event == "PLAYER_ENTERING_WORLD" then
+    -- Forever / 小地图插件可能晚于 LOGIN 才建好 Minimap，再补一次
+    if WGA.InitUI then
+      pcall(WGA.InitUI)
     end
   elseif event == "PLAYER_LOGOUT" then
     stopAuto()
@@ -245,7 +475,19 @@ SlashCmdList["WGA"] = function(msg)
     print("|cff33ff99WGA|r /wga roster save — 手动保存组织+名册到本地（千人公会可能稍卡）")
     print("|cff33ff99WGA|r /wga alts — 同版本其它角色（本地 chars）")
     print("|cff33ff99WGA|r /wga activity — 打开本会活动")
+    print("|cff33ff99WGA|r /wga minimap — 重置并显示小地图按钮")
     print("|cff33ff99WGA|r /wga export — 打印最近 JSON")
+    return
+  end
+  if msg == "minimap" or msg == "mm" or msg == "icon" then
+    if WGA.ResetMinimapButton then
+      WGA.ResetMinimapButton({ unhide = true, resetAngle = true })
+    elseif WGA.InitUI then
+      pcall(WGA.InitUI)
+      print("|cff33ff99WGA|r 已尝试重新创建小地图按钮")
+    else
+      print("|cffff6666WGA|r 小地图按钮模块未加载")
+    end
     return
   end
   if msg == "activity" or msg == "activities" or msg == "act" or msg == "raid" then
@@ -263,10 +505,9 @@ SlashCmdList["WGA"] = function(msg)
         print("|cffff6666WGA|r 名册保存未加载")
         return
       end
-      local willReload = WGA.ShouldReloadAfterSnap and WGA.ShouldReloadAfterSnap()
       local ok, payloadOrErr = pcall(WGA.CaptureGuildRoster, {
         announce = true,
-        will_reload = willReload,
+        will_reload = false,
       })
       if not ok then
         print("|cffff6666WGA|r 保存名册失败: " .. tostring(payloadOrErr))
@@ -276,9 +517,7 @@ SlashCmdList["WGA"] = function(msg)
         print("|cff33ff99WGA|r 未入会，无法保存名册")
         return
       end
-      if willReload then
-        WGA.FlushToDisk("公会名册")
-      end
+      WGA.RequestFlush("公会名册")
       return
     end
     if WGA.PrintGuildRoster then
@@ -323,41 +562,32 @@ SlashCmdList["WGA"] = function(msg)
     return
   end
   if msg == "snapshot" or msg == "snap" or msg:match("^snapshot%s") or msg:match("^snap%s") then
-    local arg = msg:match("^snap%w*%s+(.+)$")
-    local noReload = arg == "noreload" or arg == "nr"
     local ok, err = pcall(WGA.CaptureSnapshot, {
       announce = true,
       force = true,
       skip_unchanged = false,
-      will_reload = (not noReload) and WGA.ShouldReloadAfterSnap(),
+      will_reload = false,
     })
     if not ok then
       print("|cffff6666WGA|r 采集失败: " .. tostring(err))
       return
     end
     dirty = false
-    if (not noReload) and WGA.ShouldReloadAfterSnap() then
-      WGA.FlushToDisk("手动快照")
-    end
+    WGA.RequestFlush("手动快照")
     return
   end
-  if msg == "flush" or msg:match("^flush%s") then
+  if msg == "flush" or msg == "reload" or msg:match("^flush%s") then
     defaults()
-    local arg = msg:match("^flush%s+(.+)$")
-    if arg == "on" or arg == "1" or arg == "true" then
-      WGADB.auto_reload_on_snap = true
-      print("|cff33ff99WGA|r 手动快照后将自动 Reload 写入磁盘")
+    local arg = msg:match("^flush%s+(.+)$") or msg:match("^reload%s+(.+)$")
+    if arg == "now" or arg == "go" or msg == "reload" then
+      WGA.DoReloadNow()
       return
     end
-    if arg == "off" or arg == "0" or arg == "false" then
-      WGADB.auto_reload_on_snap = false
-      print("|cff33ff99WGA|r 已关闭自动 Reload；快照后需自行 /reload")
-      return
+    if WGA.HasPendingFlush and WGA.HasPendingFlush() then
+      print("|cff33ff99WGA|r 有待写入数据。点屏幕上方按钮，或 /wga reload")
+    else
+      print("|cff33ff99WGA|r 当前无待写入提示。需要时可用 /wga reload 强制重载")
     end
-    print(string.format(
-      "|cff33ff99WGA|r 快照后自动 Reload：%s（/wga flush on|off）",
-      WGADB.auto_reload_on_snap ~= false and "开" or "关"
-    ))
     return
   end
   if msg == "auto" or msg:match("^auto%s") then
@@ -480,19 +710,15 @@ function WGA.SetAutoInterval(minutes)
 end
 
 function WGA.DoSnapshot(announce)
-  local willReload = WGA.ShouldReloadAfterSnap()
   local ok, err = pcall(WGA.CaptureSnapshot, {
     announce = announce ~= false,
     force = true,
     skip_unchanged = false,
-    will_reload = willReload,
+    will_reload = false,
   })
   if ok then
     dirty = false
-    if willReload then
-      -- 按钮点击属于硬件事件，允许 ReloadUI
-      WGA.FlushToDisk("手动快照")
-    end
+    WGA.RequestFlush("手动快照")
   end
   return ok, err
 end

@@ -29,4 +29,16 @@ export {
   foreverDungeonNames,
   type ForeverDungeon,
 } from "./foreverDungeons";
+export {
+  FOREVER_ZONES,
+  foreverZoneById,
+  foreverZoneNames,
+  type ForeverZone,
+} from "./foreverZones";
+export {
+  FOREVER_BATTLEGROUNDS,
+  foreverBattlegroundById,
+  foreverBattlegroundNames,
+  type ForeverBattleground,
+} from "./foreverBattlegrounds";
 

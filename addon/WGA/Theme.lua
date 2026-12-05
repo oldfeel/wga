@@ -34,11 +34,11 @@ Theme.colors = {
 }
 
 Theme.sizes = {
-  frameWidth = 780,
-  frameHeight = 560,
+  frameWidth = 1080,
+  frameHeight = 760,
   headerHeight = 56,
   footerHeight = 40,
-  sidebarWidth = 268,
+  sidebarWidth = 260,
   rowHeight = 52,
   gap = 8,          -- MUI 8px grid
   inset = 16,
@@ -50,7 +50,7 @@ Theme.fonts = {
   title = "GameFontNormalLarge",
   heading = "GameFontNormal",
   body = "GameFontHighlight",
-  small = "GameFontDisableSmall",
+  small = "GameFontNormalSmall",
 }
 
 function Theme:Color(name)

@@ -318,12 +318,18 @@ impl Api {
         instances: Option<&[String]>,
         host_character_id: Option<&str>,
         schedule_mode: Option<&str>,
+        activity_id: Option<&str>,
     ) -> Result<Value, String> {
         let path = format!("/guilds/{guild_id}/activities");
         let mut body = serde_json::json!({
             "title": title,
             "description": description,
         });
+        if let Some(aid) = activity_id {
+            if !aid.is_empty() {
+                body["id"] = serde_json::Value::String(aid.to_string());
+            }
+        }
         if !starts_at.is_empty() {
             body["starts_at"] = serde_json::Value::String(starts_at.to_string());
         }
@@ -365,6 +371,49 @@ impl Api {
     ) -> Result<Value, String> {
         let path = format!("/activities/{activity_id}");
         self.request(cfg, reqwest::Method::GET, &path, None, true)
+            .await
+    }
+
+    pub async fn patch_activity(
+        &self,
+        cfg: &AppConfig,
+        activity_id: &str,
+        payload: &serde_json::Value,
+    ) -> Result<Value, String> {
+        let path = format!("/activities/{activity_id}");
+        let mut body = serde_json::json!({});
+        for key in ["title", "description", "status", "category", "schedule_mode"] {
+            if let Some(v) = payload.get(key) {
+                if !v.is_null() {
+                    body[key] = v.clone();
+                }
+            }
+        }
+        if let Some(v) = payload.get("starts_at") {
+            if let Some(s) = v.as_str() {
+                if !s.is_empty() {
+                    body["starts_at"] = serde_json::Value::String(s.to_string());
+                }
+            } else if !v.is_null() {
+                body["starts_at"] = v.clone();
+            }
+        }
+        if let Some(v) = payload.get("ends_at") {
+            if !v.is_null() {
+                body["ends_at"] = v.clone();
+            }
+        }
+        if let Some(v) = payload.get("slots") {
+            if !v.is_null() {
+                body["slots"] = v.clone();
+            }
+        }
+        if let Some(v) = payload.get("instances") {
+            if !v.is_null() {
+                body["instances"] = v.clone();
+            }
+        }
+        self.request(cfg, reqwest::Method::PATCH, &path, Some(&body), true)
             .await
     }
 

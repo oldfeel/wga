@@ -127,6 +127,9 @@ export type ActivitySignup = {
   checked_in_at?: string | null;
   username?: string;
   display_name?: string | null;
+  character_name?: string | null;
+  character_class?: string | null;
+  character_spec?: string | null;
 };
 
 export type ActivityDetail = {

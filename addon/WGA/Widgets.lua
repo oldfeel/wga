@@ -138,15 +138,24 @@ function Widgets:Row(parent, width, height)
   setTex(row.leftBar, Theme:Color("accent"))
   row.leftBar:Hide()
 
+  -- 标题/副行分层锚点 + 固定高度，避免 Forever 大字体上下重叠
   row.title = self:Text(row, "body", "", "text")
-  row.title:SetPoint("TOPLEFT", 12, -8)
-  row.title:SetPoint("TOPRIGHT", -12, -8)
+  row.title:SetPoint("TOPLEFT", 12, -5)
+  row.title:SetPoint("TOPRIGHT", -12, -5)
+  row.title:SetHeight(16)
   row.title:SetJustifyH("LEFT")
+  row.title:SetJustifyV("MIDDLE")
+  if row.title.SetWordWrap then row.title:SetWordWrap(false) end
+  if row.title.SetNonSpaceWrap then row.title:SetNonSpaceWrap(false) end
 
   row.sub = self:Text(row, "small", "", "muted")
-  row.sub:SetPoint("BOTTOMLEFT", 12, 8)
-  row.sub:SetPoint("BOTTOMRIGHT", -12, 8)
+  row.sub:SetPoint("BOTTOMLEFT", 12, 5)
+  row.sub:SetPoint("BOTTOMRIGHT", -12, 5)
+  row.sub:SetHeight(14)
   row.sub:SetJustifyH("LEFT")
+  row.sub:SetJustifyV("MIDDLE")
+  if row.sub.SetWordWrap then row.sub:SetWordWrap(false) end
+  if row.sub.SetNonSpaceWrap then row.sub:SetNonSpaceWrap(false) end
 
   local function paint()
     local border = Theme:Color("border")
@@ -267,6 +276,80 @@ function Widgets:Check(parent, label)
   return row
 end
 
+--- 可滚动内容区（鼠标滚轮）
+function Widgets:ScrollArea(parent, width, height)
+  local holder = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+  if not ensureBackdrop(holder) then
+    holder = CreateFrame("Frame", nil, parent)
+  end
+  holder:SetSize(width or 400, height or 200)
+  applyPaper(holder, "background")
+
+  local scroll = CreateFrame("ScrollFrame", nil, holder)
+  scroll:SetPoint("TOPLEFT", 4, -4)
+  scroll:SetPoint("BOTTOMRIGHT", -4, 4)
+
+  local child = CreateFrame("Frame", nil, scroll)
+  child:SetSize((width or 400) - 8, 1)
+  scroll:SetScrollChild(child)
+
+  scroll:EnableMouseWheel(true)
+  scroll:SetScript("OnMouseWheel", function(self, delta)
+    local cur = self:GetVerticalScroll() or 0
+    local max = self:GetVerticalScrollRange() or 0
+    local nextY = math.max(0, math.min(max, cur - delta * 32))
+    self:SetVerticalScroll(nextY)
+  end)
+
+  holder.scroll = scroll
+  holder.child = child
+  function holder:SetContentHeight(h)
+    child:SetHeight(math.max(1, h or 1))
+    scroll:UpdateScrollChildRect()
+  end
+  return holder
+end
+
+--- 数值步进：标签 + − / 值 / +
+function Widgets:Stepper(parent, label, width)
+  local row = CreateFrame("Frame", nil, parent)
+  row:SetSize(width or 118, 44)
+  local lb = self:Text(row, "small", label or "", "muted")
+  lb:SetPoint("TOPLEFT", 0, 0)
+
+  local minus = self:Button(row, "-", 26, 26)
+  minus:SetPoint("BOTTOMLEFT", 0, 0)
+  local valFs = self:Text(row, "body", "0", "text")
+  valFs:SetPoint("LEFT", minus, "RIGHT", 6, 0)
+  valFs:SetWidth(28)
+  valFs:SetJustifyH("CENTER")
+  local plus = self:Button(row, "+", 26, 26)
+  plus:SetPoint("LEFT", valFs, "RIGHT", 6, 0)
+
+  row.value = 0
+  row.label = lb
+  row.valFs = valFs
+  function row:SetValue(n)
+    n = math.max(0, math.floor(tonumber(n) or 0))
+    self.value = n
+    valFs:SetText(tostring(n))
+  end
+  function row:GetValue()
+    return self.value
+  end
+  function row:SetOnChange(fn)
+    minus:SetScript("OnClick", function()
+      row:SetValue(row.value - 1)
+      if fn then fn(row.value) end
+    end)
+    plus:SetScript("OnClick", function()
+      row:SetValue(row.value + 1)
+      if fn then fn(row.value) end
+    end)
+  end
+  return row
+end
+
 --- MUI Chip 小标签
 function Widgets:Chip(parent, text, colorName)
   local chip = CreateFrame("Frame", nil, parent, "BackdropTemplate")
@@ -295,6 +378,218 @@ function Widgets:Chip(parent, text, colorName)
     self:SetWidth(math.max(48, nw))
   end
   return chip
+end
+
+--- 关闭钮：贴图优先，否则两根 ColorTexture 画叉（不依赖 Unicode 字形）
+--- 参考：集合石 iconButton(UI-StopButton) / RaidRules 双线叉 / Auctionator UIPanelCloseButton
+function Widgets:CloseButton(parent, size)
+  size = size or 24
+  local btn = CreateFrame("Button", nil, parent)
+  btn:SetSize(size, size)
+  applyPaper(btn, "button")
+
+  local icon = btn:CreateTexture(nil, "ARTWORK")
+  local inset = 6
+  icon:SetPoint("CENTER")
+  icon:SetSize(size - inset, size - inset)
+  -- 集合石主窗同款：有贴图就用，没有再画叉
+  icon:SetTexture("Interface\\Buttons\\UI-StopButton")
+  local path = icon.GetTexture and icon:GetTexture() or nil
+  if not path or path == "" then
+    icon:Hide()
+    local muted = Theme:Color("muted")
+    local arm = math.max(10, size - 12)
+    local h = btn:CreateTexture(nil, "OVERLAY")
+    h:SetColorTexture(muted[1], muted[2], muted[3], 1)
+    h:SetSize(arm, 1.5)
+    h:SetPoint("CENTER")
+    if h.SetRotation then h:SetRotation(math.pi / 4) end
+    local v = btn:CreateTexture(nil, "OVERLAY")
+    v:SetColorTexture(muted[1], muted[2], muted[3], 1)
+    v:SetSize(arm, 1.5)
+    v:SetPoint("CENTER")
+    if v.SetRotation then v:SetRotation(-math.pi / 4) end
+    btn._crossH, btn._crossV = h, v
+  else
+    btn.icon = icon
+  end
+
+  local function paint(hovered)
+    local border = Theme:Color("border")
+    if hovered then
+      local hv = Theme:Color("buttonHover")
+      if btn.SetBackdropColor then
+        btn:SetBackdropColor(hv[1], hv[2], hv[3], 1)
+        btn:SetBackdropBorderColor(border[1], border[2], border[3], 1)
+      end
+      if btn.icon and btn.icon.SetVertexColor then
+        btn.icon:SetVertexColor(1, 1, 1, 1)
+      end
+    else
+      local bg = Theme:Color("button")
+      if btn.SetBackdropColor then
+        btn:SetBackdropColor(bg[1], bg[2], bg[3], 1)
+        btn:SetBackdropBorderColor(border[1], border[2], border[3], 1)
+      end
+      if btn.icon and btn.icon.SetVertexColor then
+        btn.icon:SetVertexColor(0.85, 0.9, 0.95, 0.9)
+      end
+    end
+  end
+  btn:SetScript("OnEnter", function()
+    paint(true)
+    if GameTooltip then
+      GameTooltip:SetOwner(btn, "ANCHOR_BOTTOM")
+      GameTooltip:SetText("关闭")
+      GameTooltip:Show()
+    end
+  end)
+  btn:SetScript("OnLeave", function()
+    paint(false)
+    if GameTooltip and GameTooltip:IsOwned(btn) then GameTooltip:Hide() end
+  end)
+  paint(false)
+  return btn
+end
+
+--- 下拉三角图标（Media/chevron-down.tga）
+local CARET_TEX = "Interface\\AddOns\\WGA\\Media\\chevron-down"
+
+function Widgets:AttachCaret(btn, size)
+  if not btn then return nil end
+  if btn.caretIcon then return btn.caretIcon end
+  size = size or 12
+  local tex = btn:CreateTexture(nil, "ARTWORK")
+  tex:SetSize(size, size)
+  tex:SetPoint("RIGHT", -6, -1)
+  tex:SetTexture(CARET_TEX)
+  local muted = Theme:Color("muted")
+  if muted then
+    tex:SetVertexColor(muted[1], muted[2], muted[3], muted[4] or 0.95)
+  end
+  btn.caretIcon = tex
+  if btn.label then
+    btn.label:ClearAllPoints()
+    btn.label:SetPoint("LEFT", 8, 0)
+    btn.label:SetPoint("RIGHT", tex, "LEFT", -4, 0)
+    btn.label:SetJustifyH("LEFT")
+  end
+  return tex
+end
+
+--- 紧凑下拉：按钮 + 弹出菜单（选项 { id, label }）
+function Widgets:Dropdown(parent, width, height)
+  local h = height or 22
+  local w = width or 108
+  local wrap = CreateFrame("Frame", nil, parent)
+  wrap:SetSize(w, h)
+  wrap.value = nil
+  wrap.options = {}
+  wrap._onChange = nil
+  wrap._rows = {}
+
+  local btn = self:Button(wrap, "", w, h)
+  btn:SetPoint("TOPLEFT")
+  self:AttachCaret(btn, 11)
+
+  local menu = self:Panel(UIParent)
+  menu:SetFrameStrata("TOOLTIP")
+  menu:SetClampedToScreen(true)
+  menu:SetWidth(w)
+  menu:Hide()
+  menu:EnableMouse(true)
+  wrap.menu = menu
+  wrap.btn = btn
+
+  local catcher = CreateFrame("Button", nil, UIParent)
+  catcher:SetAllPoints(UIParent)
+  catcher:SetFrameStrata("FULLSCREEN_DIALOG")
+  catcher:EnableMouse(true)
+  catcher:Hide()
+  wrap._catcher = catcher
+
+  local function closeMenu()
+    menu:Hide()
+    catcher:Hide()
+  end
+
+  local function openMenu()
+    if menu:IsShown() then
+      closeMenu()
+      return
+    end
+    menu:ClearAllPoints()
+    menu:SetPoint("TOPLEFT", btn, "BOTTOMLEFT", 0, -2)
+    menu:SetFrameLevel((UIParent:GetFrameLevel() or 1) + 50)
+    catcher:SetFrameLevel(menu:GetFrameLevel() - 1)
+    catcher:Show()
+    menu:Show()
+  end
+
+  catcher:SetScript("OnMouseDown", function()
+    closeMenu()
+  end)
+
+  local function rebuild()
+    for _, row in ipairs(wrap._rows) do
+      row:Hide()
+    end
+    wrap._rows = {}
+    local y = -4
+    local rowH = 22
+    for _, opt in ipairs(wrap.options) do
+      local row = self:Button(menu, opt.label or tostring(opt.id), w - 8, rowH)
+      row:SetPoint("TOPLEFT", 4, y)
+      row._optId = opt.id
+      row:SetScript("OnClick", function(self)
+        wrap:SetValue(self._optId)
+        closeMenu()
+        if wrap._onChange then wrap._onChange(wrap.value) end
+      end)
+      wrap._rows[#wrap._rows + 1] = row
+      y = y - rowH - 2
+    end
+    menu:SetHeight(math.max(28, -y + 4))
+  end
+
+  function wrap:SetOptions(opts)
+    self.options = type(opts) == "table" and opts or {}
+    rebuild()
+  end
+
+  function wrap:SetValue(id)
+    self.value = id
+    local label = tostring(id or "")
+    for _, opt in ipairs(self.options) do
+      if opt.id == id then
+        label = opt.label or label
+        break
+      end
+    end
+    btn:SetLabel(label)
+  end
+
+  function wrap:GetValue()
+    return self.value
+  end
+
+  function wrap:SetOnChange(fn)
+    self._onChange = fn
+  end
+
+  function wrap:Close()
+    closeMenu()
+  end
+
+  btn:SetScript("OnClick", function()
+    openMenu()
+  end)
+
+  wrap:HookScript("OnHide", function()
+    closeMenu()
+  end)
+
+  return wrap
 end
 
 --- 主窗口 Shell ≈ MUI Dialog / App shell
@@ -326,11 +621,25 @@ function Widgets:Shell(name, parent)
   bar:SetHeight(1)
   setTex(bar, Theme:Color("border"))
 
-  f.title = self:Text(f.header, "title", "WGA", "text")
-  f.title:SetPoint("LEFT", Theme.sizes.inset, 0)
+  -- 品牌 Logo + 标题（LEFT/RIGHT 锚点默认相对父级垂直居中）
+  local logoSize = 28
+  local logo = f.header:CreateTexture(nil, "ARTWORK")
+  logo:SetSize(logoSize, logoSize)
+  logo:SetPoint("LEFT", f.header, "LEFT", Theme.sizes.inset, 0)
+  logo:SetTexture("Interface\\AddOns\\WGA\\Media\\logo")
+  logo:SetTexCoord(0.06, 0.94, 0.06, 0.94)
+  f.logo = logo
 
-  f.close = self:Button(f.header, "✕", 36, 28)
-  f.close:SetPoint("RIGHT", -10, 0)
+  f.title = self:Text(f.header, "title", "WGA", "text")
+  f.title:SetHeight(logoSize)
+  f.title:SetJustifyV("MIDDLE")
+  f.title:ClearAllPoints()
+  f.title:SetPoint("LEFT", logo, "RIGHT", 8, 0)
+  f.title:SetPoint("TOP", logo, "TOP", 0, 0)
+  f.title:SetPoint("BOTTOM", logo, "BOTTOM", 0, 0)
+
+  f.close = self:CloseButton(f.header, 24)
+  f.close:SetPoint("RIGHT", -12, 0)
   f.close:SetScript("OnClick", function() f:Hide() end)
 
   return f

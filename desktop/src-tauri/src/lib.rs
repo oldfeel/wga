@@ -722,6 +722,7 @@ async fn create_activity(
             instances.as_deref(),
             host_character_id.as_deref(),
             schedule_mode.as_deref(),
+            None,
         )
         .await?;
     emit_log(&app, "ok", format!("已创建活动 {title}"));
@@ -1067,7 +1068,13 @@ async fn run_activity_bridge(app: &AppHandle, state: &AppState, sv_path: &std::p
     };
     let gname = cfg.guild_name.clone();
     match activity_bridge::sync_activity_bridge(&state.api, &cfg, sv_path, &gname).await {
-        Ok(msg) => emit_log(app, "info", msg),
+        Ok(msg) => {
+            emit_log(app, "info", msg.clone());
+            let _ = app.emit(
+                "wga-activities-changed",
+                serde_json::json!({ "message": msg }),
+            );
+        }
         Err(e) => emit_log(app, "warn", format!("活动桥接：{e}")),
     }
 }
@@ -1109,6 +1116,10 @@ async fn sync_activity_bridge(
         activity_bridge::sync_activity_bridge(&state.api, &cfg, path.as_path(), &cfg.guild_name)
             .await?;
     emit_log(&app, "info", msg.clone());
+    let _ = app.emit(
+        "wga-activities-changed",
+        serde_json::json!({ "message": msg }),
+    );
     Ok(serde_json::json!({ "ok": true, "message": msg }))
 }
 

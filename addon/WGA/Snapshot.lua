@@ -96,6 +96,45 @@ local function stripTipsCopy(v)
   return out
 end
 
+-- 必须在 ListAltSummaries 之前定义（Lua local 作用域）
+local function detectFlavor()
+  local ver = nil
+  if type(GetBuildInfo) == "function" then
+    local ok, a = pcall(GetBuildInfo)
+    if ok then ver = a end
+  end
+  -- 无限服版本常见 1.x；正式服为 11.x 等
+  if type(ver) == "string" and ver:match("^1%.") then
+    return "forever"
+  end
+  -- Forever / Camelot 特征
+  if _G.C_CamelotCombat or _G.CamelotCombat or (_G.C_Traits and _G.C_ClassTalents and ver and tostring(ver):find("^1%.")) then
+    return "forever"
+  end
+  if type(WOW_PROJECT_ID) == "number" then
+    if WOW_PROJECT_MAINLINE and WOW_PROJECT_ID == WOW_PROJECT_MAINLINE then
+      return "retail"
+    end
+    if WOW_PROJECT_CLASSIC and WOW_PROJECT_ID == WOW_PROJECT_CLASSIC then
+      return "classic"
+    end
+    if WOW_PROJECT_BURNING_CRUSADE_CLASSIC and WOW_PROJECT_ID == WOW_PROJECT_BURNING_CRUSADE_CLASSIC then
+      return "classic"
+    end
+    if WOW_PROJECT_WRATH_CLASSIC and WOW_PROJECT_ID == WOW_PROJECT_WRATH_CLASSIC then
+      return "classic"
+    end
+    if WOW_PROJECT_CATACLYSM_CLASSIC and WOW_PROJECT_ID == WOW_PROJECT_CATACLYSM_CLASSIC then
+      return "classic"
+    end
+  end
+  return "forever"
+end
+
+function WGA.DetectFlavor()
+  return detectFlavor()
+end
+
 local function charStorageKey(snap)
   if type(UnitGUID) == "function" then
     local ok, guid = pcall(UnitGUID, "player")
@@ -117,10 +156,37 @@ function WGA.CharStorageKey(snap)
   return charStorageKey(snap)
 end
 
-function WGA.ListAltSummaries(sameFlavorOnly)
+--- 与桌面端同源：优先 WGADB.chars，空则从 chars_json 还原；并迁入 last
+local function ensureCharsStore()
   WGADB = WGADB or {}
   WGADB.chars = WGADB.chars or {}
+  local count = 0
+  for _ in pairs(WGADB.chars) do
+    count = count + 1
+    break
+  end
+  if count == 0 and type(WGADB.chars_json) == "string" and WGADB.chars_json ~= "" then
+    if WGA.DecodeJson then
+      local ok, decoded = pcall(WGA.DecodeJson, WGADB.chars_json)
+      if ok and type(decoded) == "table" then
+        WGADB.chars = decoded
+      end
+    end
+  end
+  if WGADB.last and type(WGADB.last) == "table" and WGADB.last.character then
+    local key = WGADB.last_char_key or charStorageKey(WGADB.last)
+    if key and WGADB.chars[key] == nil then
+      WGADB.chars[key] = WGADB.last
+      WGADB.last_char_key = key
+    end
+  end
+end
+
+function WGA.ListAltSummaries(sameFlavorOnly)
+  ensureCharsStore()
   local curFlavor = detectFlavor()
+  -- 默认只看当前版本（与桌面「同 flavor」一致）
+  if sameFlavorOnly == nil then sameFlavorOnly = true end
   local list = {}
   for key, snap in pairs(WGADB.chars) do
     if type(snap) == "table" then
@@ -1083,27 +1149,7 @@ end
 
 -- 公会 + 服务器层级（无限服二级 = 官方规则集码；读不出则 UNKNOWN，由桌面/Web 自选）
 -- 规则集码：NORMAL / PVP / RP / RP_PVP / HARDCORE / UNKNOWN
-local function detectFlavor()
-  -- 本插件面向无限服；有官方工程 ID 时再细分
-  if type(WOW_PROJECT_ID) == "number" then
-    if WOW_PROJECT_MAINLINE and WOW_PROJECT_ID == WOW_PROJECT_MAINLINE then
-      return "retail"
-    end
-    if WOW_PROJECT_CLASSIC and WOW_PROJECT_ID == WOW_PROJECT_CLASSIC then
-      return "classic"
-    end
-    if WOW_PROJECT_BURNING_CRUSADE_CLASSIC and WOW_PROJECT_ID == WOW_PROJECT_BURNING_CRUSADE_CLASSIC then
-      return "classic"
-    end
-    if WOW_PROJECT_WRATH_CLASSIC and WOW_PROJECT_ID == WOW_PROJECT_WRATH_CLASSIC then
-      return "classic"
-    end
-    if WOW_PROJECT_CATACLYSM_CLASSIC and WOW_PROJECT_ID == WOW_PROJECT_CATACLYSM_CLASSIC then
-      return "classic"
-    end
-  end
-  return "forever"
-end
+-- detectFlavor 已在文件前部定义
 
 local function classifyRulesetBlob(blob)
   local text = tostring(blob or "")
@@ -1132,10 +1178,17 @@ local function classifyRulesetBlob(blob)
 end
 
 local function detectRegionKey(flavor)
-  -- 无限服：尝试从 realm / GetRealmInfo 推断官方规则集；多数中文服名读不出 → UNKNOWN
+  -- 无限服：尝试从 realm / GetRealmInfo 推断；读不出则用玩家自选（与桌面 forever_region_key 对齐）
   local realm = (GetRealmName and GetRealmName()) or ""
   local hit = classifyRulesetBlob(realm)
   if hit then return hit end
+  if type(GetNormalizedRealmName) == "function" then
+    local ok, r = pcall(GetNormalizedRealmName)
+    if ok then
+      hit = classifyRulesetBlob(r)
+      if hit then return hit end
+    end
+  end
   if type(GetRealmInfo) == "function" then
     local ok, a, b, c = pcall(GetRealmInfo)
     if ok then
@@ -1143,10 +1196,50 @@ local function detectRegionKey(flavor)
       if hit then return hit end
     end
   end
-  if flavor == "forever" then
-    return "UNKNOWN"
+  -- 用户在插件/桌面自选的规则集
+  WGADB = WGADB or {}
+  local preferred = WGADB.forever_region_key
+  if type(preferred) == "string" and preferred ~= "" and preferred ~= "UNKNOWN" then
+    hit = classifyRulesetBlob(preferred) or preferred
+    if hit and hit ~= "UNKNOWN" then return hit end
   end
-  return "UNKNOWN"
+  -- 读不出官方规则集时默认 PvP（与角色页下拉一致）
+  return "PVP"
+end
+
+function WGA.GetForeverRegionKey()
+  WGADB = WGADB or {}
+  local k = WGADB.forever_region_key
+  if type(k) == "string" and k ~= "" and k ~= "UNKNOWN" then return k end
+  return "PVP"
+end
+
+function WGA.SetForeverRegionKey(key)
+  WGADB = WGADB or {}
+  local hit = classifyRulesetBlob(key) or key
+  if type(hit) ~= "string" or hit == "" then hit = "UNKNOWN" end
+  local allowed = {
+    NORMAL = true, PVP = true, RP = true, RP_PVP = true, HARDCORE = true, UNKNOWN = true,
+  }
+  if not allowed[hit] then hit = "UNKNOWN" end
+  WGADB.forever_region_key = hit
+  -- 回写当前存档里的 guild.region_key，便于角色页立刻显示
+  local function patchGuild(snap)
+    if type(snap) == "table" and type(snap.guild) == "table" then
+      snap.guild.region_key = hit
+    end
+  end
+  patchGuild(WGADB.last)
+  if type(WGADB.chars) == "table" then
+    for _, snap in pairs(WGADB.chars) do
+      patchGuild(snap)
+    end
+  end
+  if WGA.EncodeJson then
+    if WGADB.last then WGADB.last_json = WGA.EncodeJson(WGADB.last) end
+    if WGADB.chars then WGADB.chars_json = WGA.EncodeJson(WGADB.chars) end
+  end
+  return hit
 end
 
 local function requestGuildRosterRefresh()

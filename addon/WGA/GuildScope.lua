@@ -13,25 +13,69 @@ local function normalizeRealm(realm)
   return n
 end
 
+local function nonEmptyRealm(r)
+  if type(r) ~= "string" then return nil end
+  local t = r:match("^%s*(.-)%s*$") or ""
+  if t == "" then return nil end
+  -- 仅空白/连字符的无效名
+  if normalizeRealm(t) == nil then return nil end
+  return t
+end
+
+--- Forever 上 GetRealmName / GetNormalizedRealmName 常为空；多路兜底
 local function playerRealmFallback()
   if type(GetNormalizedRealmName) == "function" then
     local ok, r = pcall(GetNormalizedRealmName)
-    if ok and type(r) == "string" and r ~= "" then return r end
+    if ok then
+      r = nonEmptyRealm(r)
+      if r then return r end
+    end
   end
   if type(GetRealmName) == "function" then
     local ok, r = pcall(GetRealmName)
-    if ok and type(r) == "string" and r ~= "" then return r end
-  end
-  -- UnitName 第二返回偶发带服务器
-  if type(UnitName) == "function" then
-    local ok, _, realm = pcall(UnitName, "player")
-    if ok and type(realm) == "string" and realm ~= "" then return realm end
+    if ok then
+      r = nonEmptyRealm(r)
+      if r then return r end
+    end
   end
   if type(UnitFullName) == "function" then
     local ok, _, realm = pcall(UnitFullName, "player")
-    if ok and type(realm) == "string" and realm ~= "" then return realm end
+    if ok then
+      realm = nonEmptyRealm(realm)
+      if realm then return realm end
+    end
   end
-  return nil
+  if type(UnitName) == "function" then
+    local ok, _, realm = pcall(UnitName, "player")
+    if ok then
+      realm = nonEmptyRealm(realm)
+      if realm then return realm end
+    end
+  end
+  -- 最近快照 / 名册
+  if WGADB and type(WGADB.last) == "table" then
+    local c = WGADB.last.character
+    if type(c) == "table" then
+      local r = nonEmptyRealm(c.realm)
+      if r then return r end
+    end
+    local g = WGADB.last.guild
+    if type(g) == "table" then
+      local r = nonEmptyRealm(g.realm_name)
+      if r then return r end
+    end
+  end
+  if WGADB and type(WGADB.guild_roster) == "table" then
+    local r = nonEmptyRealm(WGADB.guild_roster.realm_name)
+    if r then return r end
+  end
+  -- 无限服单服体验：客户端常不提供 realm 字符串，用稳定占位以便 scope / 主持人解析
+  return "Forever"
+end
+
+--- 供活动创建等复用
+function WGA.ResolvePlayerRealm()
+  return playerRealmFallback()
 end
 
 local function tipScanGuildName()
@@ -113,13 +157,8 @@ local function readGuildNameAndRealm()
     return nil, nil, "guild_not_ready"
   end
 
-  local realm = guildRealm
-  if type(realm) ~= "string" or realm == "" then
-    realm = playerRealmFallback()
-  end
-  if type(realm) ~= "string" or realm == "" then
-    return gname, nil, "realm_not_ready"
-  end
+  -- 无效/空白服务器名（含快照里的 "-"）一律走多路兜底，最终可为 Forever
+  local realm = nonEmptyRealm(guildRealm) or playerRealmFallback()
   return gname, realm, nil
 end
 
@@ -155,6 +194,140 @@ function WGA.GuildScopeReason()
   return lastReason
 end
 
+--- 从 scope 取公会名（g:名-服务器）
+function WGA.GuildNameFromScope(scope)
+  if type(scope) ~= "string" or scope == "" then return nil end
+  local rest = scope:match("^g:(.+)$") or scope
+  local name = rest:match("^(.-)%-") or rest
+  name = type(name) == "string" and name:match("^%s*(.-)%s*$") or ""
+  if name == "" then return nil end
+  return name
+end
+
+function WGA.CurrentGuildName()
+  return WGA.GuildNameFromScope(currentScope)
+end
+
+--- 活动列表「正在查看」的公会（可与当前登录角色公会不同）
+function WGA.GetActivityViewGuild()
+  WGADB = WGADB or {}
+  local v = WGADB.activity_view_guild
+  if type(v) == "string" then
+    v = v:match("^%s*(.-)%s*$") or ""
+    if v ~= "" then return v end
+  end
+  return WGA.CurrentGuildName()
+end
+
+function WGA.SetActivityViewGuild(name)
+  WGADB = WGADB or {}
+  if type(name) == "string" then
+    name = name:match("^%s*(.-)%s*$") or ""
+  else
+    name = ""
+  end
+  if name == "" then
+    WGADB.activity_view_guild = nil
+  else
+    WGADB.activity_view_guild = name
+  end
+  fire(currentScope)
+  if WGA.RefreshActivityUI then
+    pcall(WGA.RefreshActivityUI)
+  end
+  return WGA.GetActivityViewGuild()
+end
+
+--- 收集已知公会：当前角色 + 多会缓存 + 各角色快照
+function WGA.ListKnownGuilds()
+  local byLower = {}
+  local function add(name, scope, tag)
+    if type(name) ~= "string" then return end
+    name = name:match("^%s*(.-)%s*$") or ""
+    if name == "" then return end
+    local key = string.lower(name)
+    local e = byLower[key]
+    if not e then
+      byLower[key] = {
+        name = name,
+        scope = type(scope) == "string" and scope or nil,
+        is_current = false,
+        tags = {},
+      }
+      e = byLower[key]
+    end
+    if type(scope) == "string" and scope ~= "" and (not e.scope or e.scope == "") then
+      e.scope = scope
+    end
+    if tag then e.tags[tag] = true end
+  end
+
+  local curName = WGA.CurrentGuildName()
+  if curName then
+    add(curName, currentScope, "current")
+  end
+
+  if WGADB and type(WGADB.activity_meta) == "table" then
+    local meta = WGADB.activity_meta
+    if type(meta.guild_name) == "string" then
+      add(meta.guild_name, meta.guild_scope, "meta")
+    end
+    if type(meta.guilds) == "table" then
+      for _, g in ipairs(meta.guilds) do
+        if type(g) == "string" then
+          add(g, nil, "meta")
+        elseif type(g) == "table" and type(g.name) == "string" then
+          add(g.name, g.scope or g.guild_scope, "meta")
+        end
+      end
+    end
+  end
+
+  if WGADB and type(WGADB.activity_cache) == "table" then
+    for _, a in ipairs(WGADB.activity_cache) do
+      if type(a) == "table" then
+        if type(a.guild_name) == "string" then
+          add(a.guild_name, a.guild_scope, "cache")
+        elseif type(a.guild_scope) == "string" then
+          add(WGA.GuildNameFromScope(a.guild_scope), a.guild_scope, "cache")
+        end
+      end
+    end
+  end
+
+  if WGADB and type(WGADB.chars) == "table" then
+    for _, snap in pairs(WGADB.chars) do
+      if type(snap) == "table" and type(snap.guild) == "table" then
+        local g = snap.guild
+        if type(g.name) == "string" and g.name ~= "" then
+          local sc = nil
+          if type(g.realm_name) == "string" and g.realm_name ~= "" then
+            local nr = normalizeRealm(g.realm_name) or g.realm_name
+            sc = "g:" .. g.name .. "-" .. nr
+          end
+          add(g.name, sc, "char")
+        end
+      end
+    end
+  end
+
+  if curName and byLower[string.lower(curName)] then
+    byLower[string.lower(curName)].is_current = true
+  end
+
+  local list = {}
+  for _, e in pairs(byLower) do
+    list[#list + 1] = e
+  end
+  table.sort(list, function(a, b)
+    if a.is_current ~= b.is_current then
+      return a.is_current
+    end
+    return tostring(a.name) < tostring(b.name)
+  end)
+  return list
+end
+
 --- 强制重读；返回 scope 或 nil, reason
 function WGA.CheckGuildScope()
   -- 不因 IsInGuild()==false 直接放弃：Forever 上偶发滞后，仍尝试 GetGuildInfo / tip
@@ -162,14 +335,10 @@ function WGA.CheckGuildScope()
   local gname, realm, reason = readGuildNameAndRealm()
   lastReason = reason
   local scope = nil
-  if gname and realm then
-    local nr = normalizeRealm(realm)
-    if nr then
-      scope = "g:" .. gname .. "-" .. nr
-      lastReason = nil
-    else
-      lastReason = "realm_not_ready"
-    end
+  if gname then
+    local nr = normalizeRealm(realm) or "Forever"
+    scope = "g:" .. gname .. "-" .. nr
+    lastReason = nil
   elseif reason == nil then
     lastReason = "guild_not_ready"
   end
