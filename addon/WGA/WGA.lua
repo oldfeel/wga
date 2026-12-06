@@ -6,7 +6,7 @@
 
 local ADDON_NAME = ...
 WGA = WGA or {}
-WGA.VERSION = "0.1.93"
+WGA.VERSION = "0.1.95"
 
 local DEFAULT_AUTO_MINUTES = 2
 local MIN_AUTO_MINUTES = 1
@@ -97,6 +97,9 @@ local function defaults()
   WGADB.activity_outbox = WGADB.activity_outbox or {}
   WGADB.activity_cache = WGADB.activity_cache or {}
   WGADB.activity_meta = WGADB.activity_meta or {}
+  if type(WGADB.chat) ~= "table" then
+    WGADB.chat = {}
+  end
 end
 
 local flushPrompt
@@ -176,7 +179,7 @@ end
 
 local function ensureFlushPrompt()
   -- 旧版/失败构建一律重建，避免一直留着暴雪原版按钮
-  if flushPrompt and flushPrompt._wgaFlushUi == 2 then
+  if flushPrompt and flushPrompt._wgaFlushUi == 3 then
     return flushPrompt
   end
   if flushPrompt then
@@ -194,7 +197,7 @@ local function ensureFlushPrompt()
 
   local f = CreateFrame("Frame", "WGAFlushPrompt", UIParent)
   f:SetSize(400, 96)
-  f:SetPoint("TOP", UIParent, "TOP", 0, -72)
+  f:SetPoint("CENTER", UIParent, "CENTER", 0, 24)
   f:SetFrameStrata("FULLSCREEN_DIALOG")
   f:SetFrameLevel(500)
   f:SetToplevel(true)
@@ -272,7 +275,7 @@ local function ensureFlushPrompt()
     f:Hide()
   end)
 
-  f._wgaFlushUi = 2
+  f._wgaFlushUi = 3
   f:Hide()
   flushPrompt = f
   return f
@@ -299,7 +302,7 @@ function WGA.RequestFlush(reason)
   f.title:SetText("WGA · " .. label)
   f:Show()
   print(string.format(
-    "|cff33ff99WGA|r %s已入队内存。点屏幕上方「立即重载写入」后桌面才能读取（或稍后手动 /reload）。",
+    "|cff33ff99WGA|r %s已入队内存。点屏幕中间「立即重载写入」后桌面才能读取（或稍后手动 /reload）。",
     pendingFlushReason and ("（" .. pendingFlushReason .. "）") or ""
   ))
 end
@@ -403,19 +406,22 @@ end
 frame:SetScript("OnEvent", function(_, event, arg1)
   if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
     defaults()
+    if WGA.InitChatStore then pcall(WGA.InitChatStore) end
   elseif event == "PLAYER_LOGIN" then
     defaults()
     if WGA.InitGuildScope then pcall(WGA.InitGuildScope) end
     if WGA.InitActivity then pcall(WGA.InitActivity) end
+    if WGA.InitChatStore then pcall(WGA.InitChatStore) end
     if WGA.InitActivityUI then pcall(WGA.InitActivityUI) end
     markDirty("login")
     startAuto()
     if WGA.InitUI then
       pcall(WGA.InitUI)
     end
+    if WGA.RefreshChatTabBadge then pcall(WGA.RefreshChatTabBadge) end
     if WGADB.auto_save then
       print(string.format(
-        "|cff33ff99WGA|r 自动快照：有变化后约 %d 分钟写入。小地图按钮可配置（或 /wga）。本会活动：/wga activity",
+        "|cff33ff99WGA|r 自动快照：有变化后约 %d 分钟写入。小地图按钮可配置（或 /wga）。本会活动：/wga activity · 聊天：/wga chat",
         WGADB.auto_interval_min or DEFAULT_AUTO_MINUTES
       ))
     end
@@ -475,8 +481,17 @@ SlashCmdList["WGA"] = function(msg)
     print("|cff33ff99WGA|r /wga roster save — 手动保存组织+名册到本地（千人公会可能稍卡）")
     print("|cff33ff99WGA|r /wga alts — 同版本其它角色（本地 chars）")
     print("|cff33ff99WGA|r /wga activity — 打开本会活动")
+    print("|cff33ff99WGA|r /wga chat — 打开聊天会话中心")
     print("|cff33ff99WGA|r /wga minimap — 重置并显示小地图按钮")
     print("|cff33ff99WGA|r /wga export — 打印最近 JSON")
+    return
+  end
+  if msg == "chat" or msg == "whisper" or msg == "msg" then
+    if WGA.SetMainTab then
+      WGA.SetMainTab("chat")
+    else
+      print("|cffff6666WGA|r 聊天界面未加载")
+    end
     return
   end
   if msg == "minimap" or msg == "mm" or msg == "icon" then
@@ -584,7 +599,7 @@ SlashCmdList["WGA"] = function(msg)
       return
     end
     if WGA.HasPendingFlush and WGA.HasPendingFlush() then
-      print("|cff33ff99WGA|r 有待写入数据。点屏幕上方按钮，或 /wga reload")
+      print("|cff33ff99WGA|r 有待写入数据。点屏幕中间按钮，或 /wga reload")
     else
       print("|cff33ff99WGA|r 当前无待写入提示。需要时可用 /wga reload 强制重载")
     end

@@ -61,6 +61,13 @@ end
 function WGA.GetChannelHistory(name)
   local k = keyOf(name)
   if k == "" then return {} end
+  -- 优先持久化存储；内存缓冲仅作本会话加速
+  if WGA.ChatGetChannelMessages then
+    local persisted = WGA.ChatGetChannelMessages(name)
+    if type(persisted) == "table" and #persisted > 0 then
+      return persisted
+    end
+  end
   return history[k] or {}
 end
 
@@ -98,6 +105,16 @@ local function pushHistory(channel, author, text)
   bucket[#bucket + 1] = entry
   while #bucket > MAX_HISTORY do
     table.remove(bucket, 1)
+  end
+  -- 仅 WGA 活动频道写入持久化；尊重聊天页「监听」开关
+  if k:sub(1, #PREFIX) == PREFIX and WGA.ChatAppendChannel then
+    local listening = true
+    if WGA.ChatIsListening then
+      listening = WGA.ChatIsListening(channel) and true or false
+    end
+    if listening then
+      pcall(WGA.ChatAppendChannel, channel, author, text)
+    end
   end
   emit(entry)
 end
@@ -198,11 +215,21 @@ function WGA.JoinChatChannel(name, password)
     return false, "no_join_api"
   end
   -- Forever / 部分端 Join 无明确返回值：延后查列表
-  if WGA.IsInChatChannel(name) then
-    return true, "joined"
+  local joinedNow = WGA.IsInChatChannel(name)
+  if joinedNow or not err then
+    if string.lower(name):sub(1, #PREFIX) == PREFIX then
+      if WGA.ChatEnsureChannelConv then
+        pcall(WGA.ChatEnsureChannelConv, name)
+      end
+      if WGA.ChatOnChannelJoined then
+        pcall(WGA.ChatOnChannelJoined, name)
+      elseif WGA.ChatSetListening then
+        pcall(WGA.ChatSetListening, name, true)
+      end
+    end
+    if joinedNow then return true, "joined" end
+    return true, "joined_pending"
   end
-  -- 刚 Join 时列表可能尚未刷新，先当成功；满员时下次刷新会发现未加入
-  if not err then return true, "joined_pending" end
   return false, err
 end
 
@@ -219,6 +246,9 @@ function WGA.LeaveChatChannel(name)
   end
   -- 客户端列表刷新有延迟：本地先标记已退，立刻反映到 UI
   WGA.MarkChannelLeft(name)
+  if string.lower(name):sub(1, #PREFIX) == PREFIX and WGA.ChatOnChannelLeft then
+    pcall(WGA.ChatOnChannelLeft, name)
+  end
   return true, called and "left" or "left_pending"
 end
 
@@ -252,8 +282,18 @@ function WGA.SendChannelChat(name, text)
   return true
 end
 
-local function onChannelMessage(_, event, text, author, _, _, _, _, _, channelNum, channelName, ...)
-  -- CHAT_MSG_CHANNEL：第 9 参常为频道名；部分端为 channelNum
+local function rememberAuthorClass(author, guid)
+  if not WGA.ChatRememberClass then return end
+  if type(guid) ~= "string" or guid == "" then return end
+  if type(GetPlayerInfoByGUID) ~= "function" then return end
+  local ok, _, englishClass = pcall(GetPlayerInfoByGUID, guid)
+  if ok and type(englishClass) == "string" and englishClass ~= "" then
+    WGA.ChatRememberClass(author, englishClass)
+  end
+end
+
+local function onChannelMessage(_, event, text, author, _, _, _, _, _, channelNum, channelName, _, _, guid)
+  -- CHAT_MSG_CHANNEL：第 9 参常为频道名；第 12 参常为 GUID
   local ch = channelName
   if type(ch) ~= "string" or ch == "" then
     ch = tostring(channelNum or "")
@@ -261,6 +301,7 @@ local function onChannelMessage(_, event, text, author, _, _, _, _, _, channelNu
   -- 去掉 "1. wgaxxxx" 前缀数字
   ch = tostring(ch):gsub("^%d+%.%s*", "")
   if ch == "" then return end
+  rememberAuthorClass(author, guid)
   pushHistory(ch, author, text)
 end
 

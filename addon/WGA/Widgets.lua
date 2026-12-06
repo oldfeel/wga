@@ -293,6 +293,23 @@ function Widgets:ScrollArea(parent, width, height)
   child:SetSize((width or 400) - 8, 1)
   scroll:SetScrollChild(child)
 
+  -- 外框被锚点拉宽后，内容区宽度必须同步，否则文字按初始窄宽换行
+  local function syncChildWidth()
+    local w = holder:GetWidth() or 0
+    local cw = math.max(1, w - 8)
+    if math.abs((child:GetWidth() or 0) - cw) > 0.5 then
+      child:SetWidth(cw)
+      if scroll.UpdateScrollChildRect then
+        scroll:UpdateScrollChildRect()
+      end
+    end
+    return cw
+  end
+  holder:SetScript("OnSizeChanged", function()
+    syncChildWidth()
+  end)
+  holder.SyncChildWidth = syncChildWidth
+
   scroll:EnableMouseWheel(true)
   scroll:SetScript("OnMouseWheel", function(self, delta)
     local cur = self:GetVerticalScroll() or 0
@@ -304,6 +321,7 @@ function Widgets:ScrollArea(parent, width, height)
   holder.scroll = scroll
   holder.child = child
   function holder:SetContentHeight(h)
+    syncChildWidth()
     child:SetHeight(math.max(1, h or 1))
     scroll:UpdateScrollChildRect()
   end
@@ -590,6 +608,238 @@ function Widgets:Dropdown(parent, width, height)
   end)
 
   return wrap
+end
+
+--- MUI 风格 Tabs：连续条 + 底指示线，非独立描边按钮
+function Widgets:TabBar(parent, items)
+  local bar = CreateFrame("Frame", nil, parent)
+  bar:SetHeight(40)
+  bar.tabs = {}
+  bar.order = {}
+  bar.selected = nil
+  bar._onChange = nil
+
+  local function paintTab(tab, selected, hovered)
+    if not tab or not tab.label then return end
+    if selected then
+      Theme:ApplyText(tab.label, "accent")
+      if tab.indicator then
+        setTex(tab.indicator, Theme:Color("accent"))
+        tab.indicator:Show()
+      end
+    else
+      Theme:ApplyText(tab.label, hovered and "text" or "muted")
+      if tab.indicator then tab.indicator:Hide() end
+    end
+  end
+
+  local function measureWidth(tab)
+    local textW = 32
+    if tab.label and tab.label.GetStringWidth then
+      textW = tab.label:GetStringWidth() or 32
+    end
+    return math.max(48, math.floor(textW + 28))
+  end
+
+  function bar:Layout()
+    local x = 0
+    for _, id in ipairs(self.order) do
+      local tab = self.tabs[id]
+      if tab then
+        local w = measureWidth(tab)
+        tab:SetWidth(w)
+        tab:ClearAllPoints()
+        tab:SetPoint("TOPLEFT", self, "TOPLEFT", x, 0)
+        tab:SetPoint("BOTTOM", self, "BOTTOM", 0, 0)
+        x = x + w
+      end
+    end
+    self:SetWidth(math.max(1, x))
+  end
+
+  function bar:SetSelected(id)
+    self.selected = id
+    for tid, tab in pairs(self.tabs) do
+      paintTab(tab, tid == id, false)
+    end
+  end
+
+  function bar:SetTabLabel(id, text)
+    local tab = self.tabs[id]
+    if not tab or not tab.label then return end
+    tab.label:SetText(text or "")
+    self:Layout()
+  end
+
+  function bar:GetTab(id)
+    return self.tabs[id]
+  end
+
+  function bar:OnChange(fn)
+    self._onChange = fn
+  end
+
+  for _, opt in ipairs(items or {}) do
+    if type(opt) == "table" and opt.id then
+      local tab = CreateFrame("Button", nil, bar)
+      tab:SetHeight(40)
+      tab.id = opt.id
+      tab:EnableMouse(true)
+      tab:RegisterForClicks("LeftButtonUp")
+
+      tab.label = self:Text(tab, "body", opt.label or opt.id, "muted")
+      tab.label:SetPoint("CENTER", 0, 1)
+      tab.label:SetJustifyH("CENTER")
+      if tab.label.SetWordWrap then tab.label:SetWordWrap(false) end
+
+      local indicator = tab:CreateTexture(nil, "OVERLAY")
+      indicator:SetHeight(2)
+      indicator:SetPoint("BOTTOMLEFT", 6, 2)
+      indicator:SetPoint("BOTTOMRIGHT", -6, 2)
+      setTex(indicator, Theme:Color("accent"))
+      indicator:Hide()
+      tab.indicator = indicator
+
+      -- 兼容旧 Button API（角标等）
+      function tab:SetLabel(t)
+        if self.label then self.label:SetText(t or "") end
+        bar:Layout()
+      end
+      function tab:SetSelected(on)
+        paintTab(self, on and true or false, false)
+      end
+
+      tab:SetScript("OnEnter", function(self)
+        if bar.selected ~= self.id then
+          paintTab(self, false, true)
+        end
+      end)
+      tab:SetScript("OnLeave", function(self)
+        paintTab(self, bar.selected == self.id, false)
+      end)
+      tab:SetScript("OnClick", function(self)
+        local id = self.id
+        if bar.selected ~= id then
+          bar:SetSelected(id)
+        end
+        if type(bar._onChange) == "function" then
+          pcall(bar._onChange, id)
+        end
+      end)
+
+      bar.tabs[opt.id] = tab
+      bar.order[#bar.order + 1] = opt.id
+    end
+  end
+
+  bar:Layout()
+  if #bar.order > 0 then
+    bar:SetSelected(bar.order[1])
+  end
+  return bar
+end
+
+--- 确认框：遮罩 + Paper 面板（与主界面同款）
+--- opts: { title, message, confirmText, cancelText, danger, onConfirm, onCancel, parent }
+function Widgets:Confirm(opts)
+  opts = opts or {}
+  local parent = opts.parent or UIParent
+  if not self._confirmHost then
+    local host = CreateFrame("Frame", "WGAConfirmDialog", UIParent)
+    host:SetAllPoints(UIParent)
+    host:SetFrameStrata("FULLSCREEN_DIALOG")
+    host:SetFrameLevel(200)
+    host:EnableMouse(true)
+    host:Hide()
+
+    local dim = host:CreateTexture(nil, "BACKGROUND")
+    dim:SetAllPoints()
+    dim:SetColorTexture(0, 0, 0, 0.55)
+    host.dim = dim
+
+    local card = self:Panel(host)
+    card:SetSize(360, 168)
+    card:SetPoint("CENTER", 0, 24)
+    card:EnableMouse(true)
+    host.card = card
+
+    local title = self:Text(card, "heading", "", "text")
+    title:SetPoint("TOPLEFT", 16, -16)
+    title:SetPoint("TOPRIGHT", -16, -16)
+    title:SetJustifyH("LEFT")
+    host.titleFs = title
+
+    local msg = self:Text(card, "small", "", "muted")
+    msg:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -10)
+    msg:SetPoint("TOPRIGHT", title, "BOTTOMRIGHT", 0, -10)
+    msg:SetJustifyH("LEFT")
+    msg:SetJustifyV("TOP")
+    if msg.SetWordWrap then msg:SetWordWrap(true) end
+    host.msgFs = msg
+
+    local cancelBtn = self:Button(card, "返回", 96, 30)
+    cancelBtn:SetPoint("BOTTOMRIGHT", -16, 14)
+    host.cancelBtn = cancelBtn
+
+    local okBtn = self:Button(card, "确定", 110, 30)
+    okBtn:SetPoint("RIGHT", cancelBtn, "LEFT", -8, 0)
+    okBtn:SetContained(true)
+    host.okBtn = okBtn
+
+    host:SetScript("OnHide", function(self)
+      self._onConfirm = nil
+      self._onCancel = nil
+    end)
+
+    cancelBtn:SetScript("OnClick", function()
+      local cb = host._onCancel
+      host:Hide()
+      if type(cb) == "function" then pcall(cb) end
+    end)
+    okBtn:SetScript("OnClick", function()
+      local cb = host._onConfirm
+      host:Hide()
+      if type(cb) == "function" then pcall(cb) end
+    end)
+    host:SetScript("OnKeyDown", function(self, key)
+      if key == "ESCAPE" then
+        local cb = self._onCancel
+        self:Hide()
+        if type(cb) == "function" then pcall(cb) end
+      end
+    end)
+    if host.EnableKeyboard then host:EnableKeyboard(true) end
+
+    self._confirmHost = host
+  end
+
+  local host = self._confirmHost
+  host:SetParent(parent)
+  host:ClearAllPoints()
+  host:SetAllPoints(parent)
+  host:SetFrameStrata("FULLSCREEN_DIALOG")
+  host:Show()
+  host:Raise()
+
+  host.titleFs:SetText(tostring(opts.title or "确认"))
+  host.msgFs:SetText(tostring(opts.message or ""))
+  if host.cancelBtn.SetLabel then
+    host.cancelBtn:SetLabel(tostring(opts.cancelText or "返回"))
+  end
+  if host.okBtn.SetLabel then
+    host.okBtn:SetLabel(tostring(opts.confirmText or "确定"))
+  end
+  if host.okBtn.SetContained then
+    host.okBtn:SetContained(true)
+  end
+  local msgH = 40
+  if host.msgFs.GetStringHeight then
+    msgH = math.max(40, host.msgFs:GetStringHeight() or 40)
+  end
+  host.card:SetHeight(math.max(148, 16 + 22 + 10 + msgH + 16 + 30 + 14))
+  host._onConfirm = opts.onConfirm
+  host._onCancel = opts.onCancel
+  return host
 end
 
 --- 主窗口 Shell ≈ MUI Dialog / App shell

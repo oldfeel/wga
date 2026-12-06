@@ -668,6 +668,55 @@ function WGA.ActivityUpdate(activityId, fields)
   return WGA.ActivityEnqueue("update", payload, { activity_id = activityId })
 end
 
+--- 移除活动：未上传的 create 直接丢弃；已同步的本地立刻隐藏并 enqueue status=cancelled
+function WGA.ActivityRemove(activityId)
+  if not isActivityUuid(activityId) then
+    return nil, "无效活动 ID"
+  end
+  defaults()
+  local droppedPendingCreate = false
+  local outbox = WGADB.activity_outbox
+  for i = #outbox, 1, -1 do
+    local e = outbox[i]
+    if type(e) == "table" then
+      local pid = e.payload and e.payload.activity_id
+      local same = e.client_id == activityId or pid == activityId
+        or e.server_activity_id == activityId
+      if same and e.op == "create" and (e.status == "pending" or e.status == "error") then
+        table.remove(outbox, i)
+        droppedPendingCreate = true
+      elseif same and e.op ~= "create" and (e.status == "pending" or e.status == "error") then
+        -- 顺带清掉同活动未上传的报名/更新，避免对着已移除目标重试
+        table.remove(outbox, i)
+      end
+    end
+  end
+
+  local cache = WGADB.activity_cache
+  if type(cache) == "table" then
+    for i = #cache, 1, -1 do
+      local a = cache[i]
+      if type(a) == "table" and a.id == activityId then
+        table.remove(cache, i)
+      end
+    end
+  end
+
+  if droppedPendingCreate then
+    WGA.ActivityPersistJson()
+    return { local_only = true, activity_id = activityId }
+  end
+
+  local entry, err = WGA.ActivityEnqueue("update", {
+    activity_id = activityId,
+    status = "cancelled",
+  }, { activity_id = activityId })
+  if not entry then
+    return nil, err
+  end
+  return entry
+end
+
 function WGA.ActivitySignup(activityId, role, status, note)
   if type(activityId) ~= "string" or activityId == "" then
     return nil, "无效活动"

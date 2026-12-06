@@ -4,7 +4,7 @@
 ## Notes: Local snapshots and guild activity outbox for self-hosted tools. No network.
 ## Notes-zhCN: 本地角色快照与本会活动队列，供自托管公会助手使用（无网络请求）。
 ## Author: 宜阳县树皮软件开发工作室
-## Version: 0.1.94
+## Version: 1.1.17
 ## SavedVariables: WGADB
 ## OptionalDeps: WGA_Bridge
 ## DefaultState: enabled
@@ -14,9 +14,11 @@ Snapshot.lua
 GuildScope.lua
 Activity.lua
 ActivityChannel.lua
+ChatStore.lua
 Theme.lua
 Widgets.lua
 ArmoryUI.lua
 TalentUI.lua
+ChatHubUI.lua
 ActivityUI.lua
 UI.lua
