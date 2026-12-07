@@ -1,905 +1,400 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
-import Box from "@mui/material/Box";
+import { useNavigate } from "react-router-dom";
 import Button from "@mui/material/Button";
-import Collapse from "@mui/material/Collapse";
-import Paper from "@mui/material/Paper";
-import Stack from "@mui/material/Stack";
-import ToggleButton from "@mui/material/ToggleButton";
-import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Typography from "@mui/material/Typography";
-import {
-  foreverBattlegroundNames,
-  foreverDungeonNames,
-  foreverRulesetLabel,
-  foreverZoneNames,
-} from "@wga/ui";
+import { foreverRulesetLabel } from "@wga/ui";
+import ClassIcon from "../components/ClassIcon";
 import { useConfig } from "../config";
+import {
+  buildCharacterGuildKey,
+  findMyGuild,
+  isGuildRegionUnknown,
+  syncGuildForCharacter,
+} from "../guildSync";
 import { pushLog } from "../log";
-import { api, listen } from "../tauri";
+import { api } from "../tauri";
 import type {
-  ActivityDetail,
-  ActivitySignup,
-  ActivitySlots,
-  GuildActivity,
+  GuildCharacterRow,
   GuildDetail,
-  JoinApp,
+  LocalCharacter,
+  MyGuild,
 } from "../types";
 
-type ListFilter = "open" | "mine" | "all";
-type SignupRole = "tank" | "healer" | "dps";
+type GuildSideItem = {
+  id: string;
+  name: string;
+  fromConfig?: boolean;
+  cloud?: boolean;
+  flavor?: string;
+  region_key?: string;
+  realm_name?: string;
+};
 
-function activityPlaceNames(
-  category: string | undefined,
-  ids: string[] | undefined
-) {
-  if (!ids?.length) return [] as string[];
-  if (category === "quest") return foreverZoneNames(ids);
-  if (category === "battleground") return foreverBattlegroundNames(ids);
-  return foreverDungeonNames(ids);
+function normName(s: string) {
+  return s.trim().toLowerCase();
 }
 
-function roleAtLeast(role: string | undefined, min: "officer" | "owner") {
-  if (!role) return false;
-  if (min === "owner") return role === "owner";
-  return role === "owner" || role === "officer";
+function guildMetaLine(g: {
+  flavor?: string;
+  region_key?: string;
+  realm_name?: string;
+}) {
+  return [g.flavor, foreverRulesetLabel(g.region_key), g.realm_name]
+    .filter(Boolean)
+    .join("/");
 }
-
-function activityStatusLabel(status?: string) {
-  switch (status) {
-    case "draft":
-      return "草稿";
-    case "open":
-      return "报名中";
-    case "locked":
-      return "已锁定";
-    case "done":
-      return "已结束";
-    case "cancelled":
-      return "已取消";
-    default:
-      return status || "?";
-  }
-}
-
-function activityCategoryLabel(category?: string) {
-  switch (category) {
-    case "dungeon":
-      return "地下城";
-    case "quest":
-      return "任务";
-    case "battleground":
-      return "战场";
-    case "custom":
-      return "自定义";
-    default:
-      return category || "自定义";
-  }
-}
-
-function placeFieldLabel(category?: string) {
-  if (category === "quest") return "地图";
-  if (category === "battleground") return "战场";
-  return "副本";
-}
-
-function placeValue(
-  category: string | undefined,
-  instances: string[] | undefined
-) {
-  const names = activityPlaceNames(category, instances);
-  if (names.length) return names.join("、");
-  if (category === "quest") return "不限地图";
-  if (category === "battleground") return "不限战场";
-  return "—";
-}
-
-/** 列表副行时间：短词「组满开」 */
-function listTimeLabel(mode?: string, startsAt?: string) {
-  if (mode === "fill" || !startsAt) return "组满开";
-  return new Date(startsAt).toLocaleString();
-}
-
-/** 详情时间：组满即开 */
-function detailTimeLabel(mode?: string, startsAt?: string) {
-  if (mode === "fill" || !startsAt) return "组满即开";
-  return new Date(startsAt).toLocaleString();
-}
-
-function roleLabel(role?: string | null) {
-  switch (role) {
-    case "tank":
-      return "坦克";
-    case "healer":
-      return "治疗";
-    case "dps":
-      return "伤害";
-    case "host":
-      return "主持";
-    default:
-      return "";
-  }
-}
-
-function signupStatusLabel(status?: string) {
-  switch (status) {
-    case "signed":
-      return "已报名";
-    case "backup":
-      return "替补";
-    case "declined":
-      return "不参加";
-    case "checked_in":
-      return "已确认";
-    default:
-      return status || "";
-  }
-}
-
-function roleBadgeColor(role?: string | null) {
-  switch (role) {
-    case "tank":
-      return "#4a90d9";
-    case "healer":
-      return "#3d9b6e";
-    case "dps":
-      return "#c45c5c";
-    default:
-      return "transparent";
-  }
-}
-
-function charDisplayName(s: ActivitySignup) {
-  return (
-    s.character_name || s.display_name || s.username || s.user_id.slice(0, 8)
-  );
-}
-
-function charSubLine(
-  s: ActivitySignup,
-  hostCharacterId?: string | null
-): string {
-  const parts: string[] = [];
-  if (s.character_class) parts.push(s.character_class);
-  if (s.character_spec) parts.push(s.character_spec);
-  if (s.status === "backup") parts.push("替补");
-  else if (s.status === "declined") parts.push("不参加");
-  else {
-    const rl = roleLabel(s.role);
-    if (rl) parts.push(rl);
-  }
-  const isHost =
-    !!hostCharacterId &&
-    !!s.character_id &&
-    s.character_id === hostCharacterId;
-  if (isHost) parts.push("主持");
-  if (s.checked_in_at || s.status === "checked_in") parts.push("已确认");
-  if (s.note) parts.push(s.note);
-  return parts.join(" · ");
-}
-
-const DEFAULT_SLOTS: ActivitySlots = { tank: 1, healer: 1, dps: 3 };
-const LAST_ACTIVITY_KEY = "wga.last_activity_id";
 
 export default function GuildPage() {
   const { config, refresh } = useConfig();
   const navigate = useNavigate();
-  const location = useLocation();
-  const qsGuild =
-    new URLSearchParams(location.search).get("guild")?.trim() || "";
-  const navGuildId =
-    location.state &&
-    typeof location.state === "object" &&
-    "guildId" in location.state &&
-    typeof (location.state as { guildId?: unknown }).guildId === "string"
-      ? (location.state as { guildId: string }).guildId
-      : "";
-  const guildId = qsGuild || navGuildId || config?.guild_id || "";
+  const [localChars, setLocalChars] = useState<LocalCharacter[]>([]);
+  const [myGuilds, setMyGuilds] = useState<MyGuild[]>([]);
+  const [selectedId, setSelectedId] = useState("");
   const [guild, setGuild] = useState<GuildDetail | null>(null);
-  const [activities, setActivities] = useState<GuildActivity[]>([]);
-  const [myHostIds, setMyHostIds] = useState<Set<string>>(new Set());
-  const [apps, setApps] = useState<JoinApp[]>([]);
-  const [detail, setDetail] = useState<ActivityDetail | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [chars, setChars] = useState<GuildCharacterRow[]>([]);
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
-  const [adminOpen, setAdminOpen] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
-  const [listFilter, setListFilter] = useState<ListFilter>("open");
-  const [signupRole, setSignupRole] = useState<SignupRole>("dps");
-  const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
+  const [aligned, setAligned] = useState(false);
 
-  const membership = guild?.membership || config?.guild_membership || "";
-  const isMember = membership === "member";
-  const isPending = membership === "pending_join";
-  const canOfficer = isMember && roleAtLeast(guild?.role, "officer");
-
-  const loadList = useCallback(async () => {
-    if (!guildId) {
-      setGuild(null);
-      setMsg("尚未关联公会。请在主页选规则集并同步角色后再试。");
-      return;
+  const sideGuilds = useMemo(() => {
+    const map = new Map<string, GuildSideItem>();
+    for (const g of myGuilds) {
+      if (!g.id || !g.name) continue;
+      map.set(g.id, {
+        id: g.id,
+        name: g.name,
+        cloud: true,
+        flavor: g.flavor,
+        region_key: g.region_key,
+        realm_name: g.realm_name,
+      });
     }
-    setBusy(true);
+    if (config?.guild_id && config.guild_name) {
+      const prev = map.get(config.guild_id);
+      map.set(config.guild_id, {
+        id: config.guild_id,
+        name: config.guild_name,
+        fromConfig: true,
+        cloud: true,
+        flavor: prev?.flavor,
+        region_key: prev?.region_key,
+        realm_name: prev?.realm_name,
+      });
+    }
+    for (const c of localChars) {
+      const name = (c.guild_name || "").trim();
+      if (!name) continue;
+      const key = buildCharacterGuildKey(c, null);
+      const cloudHit = key ? findMyGuild(myGuilds, key) : undefined;
+      if (cloudHit) continue;
+      if ([...map.values()].some((g) => normName(g.name) === normName(name))) {
+        continue;
+      }
+      const id = "name:" + normName(name);
+      map.set(id, {
+        id,
+        name,
+        flavor: c.flavor || undefined,
+        region_key: c.region_key || undefined,
+        realm_name: c.realm || undefined,
+      });
+    }
+    return [...map.values()];
+  }, [config?.guild_id, config?.guild_name, localChars, myGuilds]);
+
+  const activeId = selectedId || config?.guild_id || sideGuilds[0]?.id || "";
+
+  const loadLists = useCallback(async () => {
     try {
-      const g = await api.getGuild(guildId);
-      setGuild(g);
-      if (g.name) {
-        await api.selectGuild(g.id, g.name, g.membership || "member");
-        await refresh();
-      }
-      if (g.membership === "member") {
-        try {
-          const bridge = await api.syncActivityBridge();
-          if (bridge?.message) {
-            pushLog("info", bridge.message);
-          }
-        } catch (e) {
-          pushLog("warn", "活动桥接: " + String(e));
-        }
-        const [acts, chars] = await Promise.all([
-          api.listActivities(guildId),
-          api.listCharacters(guildId).catch(() => ({ characters: [] })),
-        ]);
-        setActivities(acts.activities || []);
-        const mine = new Set(
-          (chars.characters || [])
-            .filter((c) => c.is_mine)
-            .map((c) => c.id)
-            .filter(Boolean)
-        );
-        setMyHostIds(mine);
-        if (roleAtLeast(g.role, "officer")) {
-          try {
-            const join = await api.listJoinApplications(guildId);
-            setApps(join.applications || []);
-          } catch {
-            setApps([]);
-          }
-        } else {
-          setApps([]);
-        }
-      } else {
-        setActivities([]);
-        setMyHostIds(new Set());
-        setApps([]);
-      }
-      setMsg("");
+      const [local, me] = await Promise.all([
+        api
+          .listLocalCharacters()
+          .catch(() => ({ characters: [] as LocalCharacter[] })),
+        config?.has_token
+          ? api.me().catch(() => ({ guilds: [] as MyGuild[] }))
+          : Promise.resolve({ guilds: [] as MyGuild[] }),
+      ]);
+      setLocalChars(local.characters || []);
+      setMyGuilds(me.guilds || []);
+      return {
+        localChars: local.characters || [],
+        myGuilds: me.guilds || [],
+      };
     } catch (e) {
-      setMsg(String(e));
-      pushLog("error", "加载公会页失败: " + String(e));
-    } finally {
-      setBusy(false);
+      pushLog("warn", "公会列表: " + String(e));
+      return { localChars: [] as LocalCharacter[], myGuilds: [] as MyGuild[] };
     }
-  }, [guildId, refresh]);
+  }, [config?.has_token]);
 
-  const loadDetail = useCallback(async (activityId: string) => {
-    setBusy(true);
-    try {
-      const d = await api.getActivity(activityId);
-      setDetail(d);
-      setSelectedId(activityId);
-      setSelectedCharId(null);
-      setMoreOpen(false);
-      localStorage.setItem(LAST_ACTIVITY_KEY, activityId);
-      setMsg("");
-    } catch (e) {
-      setMsg(String(e));
-      localStorage.removeItem(LAST_ACTIVITY_KEY);
-      pushLog("error", "加载活动详情失败: " + String(e));
-    } finally {
-      setBusy(false);
+  /** 按当前/本地角色纠正同名错误公会（forever vs classic） */
+  const alignToCharacterGuild = useCallback(async () => {
+    if (!config?.has_token) return null;
+    const { localChars: locals, myGuilds: cloud } = await loadLists();
+    const active =
+      locals.find((c) => c.id === config.active_character_id) ||
+      locals.find((c) => normName(c.guild_name || "") === normName(config.guild_name || "")) ||
+      locals[0] ||
+      null;
+    const key = buildCharacterGuildKey(active, null);
+    if (!key || isGuildRegionUnknown(key, config)) return null;
+    const hit = findMyGuild(cloud, key);
+    if (hit?.id && hit.id !== config.guild_id) {
+      pushLog(
+        "info",
+        `公会已纠正为「${hit.name}」(${hit.flavor}/${hit.region_key || "?"})`
+      );
+      await api.selectGuild(hit.id, hit.name, "member");
+      await refresh();
+      setSelectedId(hit.id);
+      return hit.id;
     }
-  }, []);
-
-  useEffect(() => {
-    localStorage.removeItem(LAST_ACTIVITY_KEY);
-    setDetail(null);
-    setSelectedId(null);
-    void loadList();
-  }, [loadList, guildId]);
-
-  useEffect(() => {
-    let off: (() => void) | undefined;
-    let dead = false;
-    void listen<{ message?: string }>("wga-activities-changed", () => {
-      if (dead) return;
-      pushLog("info", "活动已同步，刷新公会列表…");
-      void loadList();
-      if (selectedId) void loadDetail(selectedId);
-    }).then((unlisten) => {
-      if (dead) unlisten();
-      else off = unlisten;
-    });
-    return () => {
-      dead = true;
-      off?.();
-    };
-  }, [loadList, loadDetail, selectedId]);
-
-  const title = useMemo(() => {
-    if (!guild?.name) return config?.guild_name || "公会";
-    if (isPending) return `${guild.name}（待审核）`;
-    return guild.name;
-  }, [guild, config?.guild_name, isPending]);
-
-  const filteredActivities = useMemo(() => {
-    return activities.filter((a) => {
-      if (listFilter === "open") {
-        return (
-          a.status === "open" ||
-          a.status === "draft" ||
-          a.status === "locked"
-        );
-      }
-      if (listFilter === "mine") {
-        return !!(a.host_character_id && myHostIds.has(a.host_character_id));
-      }
-      return true;
-    });
-  }, [activities, listFilter, myHostIds]);
-
-  const slots = detail?.slots || DEFAULT_SLOTS;
-
-  const activityChars = useMemo(() => {
-    if (!detail) return [] as ActivitySignup[];
-    const signups = [...(detail.signups || [])];
-    const hostId = detail.host_character_id;
-    const host = detail.host_character;
-    if (hostId && host?.name) {
-      const hasHost = signups.some((s) => s.character_id === hostId);
-      if (!hasHost) {
-        signups.unshift({
-          id: `host:${hostId}`,
-          user_id: "host",
-          character_id: hostId,
-          character_name: host.name,
-          character_class: host.class,
-          character_spec: host.spec,
-          status: "signed",
-          role: null,
+    if (!hit) {
+      try {
+        const r = await syncGuildForCharacter({
+          key,
+          config,
+          refreshConfig: refresh,
+          allowEnsure: false,
         });
+        if (r?.id) {
+          setSelectedId(r.id);
+          return r.id;
+        }
+      } catch {
+        /* ignore */
       }
-    }
-    // 主持优先
-    signups.sort((a, b) => {
-      const ah = a.character_id === hostId ? 0 : 1;
-      const bh = b.character_id === hostId ? 0 : 1;
-      return ah - bh;
-    });
-    return signups;
-  }, [detail]);
-
-  const mySignup = useMemo(() => {
-    if (!detail?.signups?.length) return null;
-    // 本账号报名：优先匹配本会 is_mine 角色；否则取第一条带用户名的（API 无当前 uid 时靠 character）
-    for (const s of detail.signups) {
-      if (s.character_id && myHostIds.has(s.character_id)) return s;
     }
     return null;
-  }, [detail, myHostIds]);
+  }, [config, loadLists, refresh]);
 
-  async function decideJoin(appId: string, decision: "approve" | "reject") {
-    await api.decideJoinApplication(guildId, appId, decision);
-    await loadList();
-  }
+  const resolveNameGuild = useCallback(
+    async (nameKey: string): Promise<string | null> => {
+      const want = normName(nameKey.replace(/^name:/, ""));
+      if (!want) return null;
+      const row =
+        localChars.find((c) => normName(c.guild_name || "") === want) || null;
+      const key = buildCharacterGuildKey(row, null);
+      if (key && !isGuildRegionUnknown(key, config)) {
+        const hit = findMyGuild(myGuilds, key);
+        if (hit?.id) return hit.id;
+      }
+      // 无角色键时：仅当同名云端公会唯一才采用
+      const sameName = myGuilds.filter((g) => normName(g.name) === want);
+      if (sameName.length === 1) return sameName[0].id;
+      if (sameName.length > 1) {
+        throw new Error(
+          "存在多个同名公会，请在「角色」页选对应角色后再进入，或点侧栏带规则集的那一项"
+        );
+      }
+      if (!key) return null;
+      if (!config?.has_token) {
+        throw new Error("请先登录后再关联公会");
+      }
+      if (isGuildRegionUnknown(key, config)) {
+        throw new Error("规则集未知，请先在「角色」页选择规则集后再进入公会");
+      }
+      const r = await syncGuildForCharacter({
+        key,
+        config,
+        refreshConfig: refresh,
+        allowEnsure: true,
+      });
+      return r?.id || null;
+    },
+    [config, localChars, myGuilds, refresh]
+  );
 
-  async function openActivity(id: string) {
-    await loadDetail(id);
-  }
+  const loadGuild = useCallback(
+    async (id: string) => {
+      if (!id) {
+        setGuild(null);
+        setChars([]);
+        setMsg("尚未关联公会");
+        return;
+      }
+      setBusy(true);
+      setMsg("");
+      try {
+        let guildId = id;
+        if (guildId.startsWith("name:")) {
+          const resolved = await resolveNameGuild(guildId);
+          if (!resolved) {
+            setGuild(null);
+            setChars([]);
+            setMsg("该公会尚未关联云端，请在「角色」页同步后再试。");
+            return;
+          }
+          guildId = resolved;
+          setSelectedId(guildId);
+          await loadLists();
+        }
+        const g = await api.getGuild(guildId);
+        setGuild(g);
+        if (g?.name) {
+          await api.selectGuild(g.id, g.name, g.membership || "member");
+          await refresh();
+        }
+        try {
+          const list = await api.listCharacters(guildId);
+          setChars(list.characters || []);
+        } catch (e) {
+          setChars([]);
+          pushLog("warn", "公会角色列表: " + String(e));
+        }
+        setMsg("");
+      } catch (e) {
+        setGuild(null);
+        setChars([]);
+        setMsg(String(e));
+        pushLog("warn", "加载公会失败: " + String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [loadLists, refresh, resolveNameGuild]
+  );
 
-  async function signup(
-    status: "signed" | "backup" | "declined",
-    role?: SignupRole
-  ) {
-    if (!detail) return;
-    await api.signupActivity(detail.id, status, "", role);
-    await loadDetail(detail.id);
-  }
+  useEffect(() => {
+    let dead = false;
+    void (async () => {
+      await loadLists();
+      if (dead) return;
+      const corrected = await alignToCharacterGuild();
+      if (dead) return;
+      setAligned(true);
+      if (corrected) return; // selectedId 变化会触发 loadGuild
+    })();
+    return () => {
+      dead = true;
+    };
+  }, [alignToCharacterGuild, loadLists]);
 
-  async function checkIn() {
-    if (!detail) return;
-    await api.checkInActivity(detail.id);
-    await loadDetail(detail.id);
-  }
+  useEffect(() => {
+    if (!aligned) return;
+    if (activeId) void loadGuild(activeId);
+  }, [activeId, aligned, loadGuild]);
 
-  async function sendMessage() {
-    if (!detail) return;
-    const picked =
-      activityChars.find((c) => c.id === selectedCharId) ||
-      activityChars.find(
-        (c) => c.character_id === detail.host_character_id
-      ) ||
-      activityChars[0];
-    const name = picked ? charDisplayName(picked) : detail.host_character?.name;
-    if (!name) {
-      setMsg("无可发消息的角色");
-      return;
-    }
-    const when = detailTimeLabel(detail.schedule_mode, detail.starts_at);
-    const text = `${name}\n活动：${detail.title}\n时间：${when}`;
-    try {
-      await navigator.clipboard.writeText(name);
-      pushLog("info", `已复制角色名「${name}」，请到游戏内密语`);
-      setMsg(`已复制「${name}」。密语参考：${detail.title} · ${when}`);
-    } catch {
-      setMsg(`请密语：${text}`);
-    }
-  }
+  const title = guild?.name || config?.guild_name || "公会";
 
   return (
-    <Paper sx={{ p: 2.5 }}>
-      <Stack
-        direction="row"
-        sx={{
-          justifyContent: "space-between",
-          alignItems: "center",
-          mb: 1,
-          flexWrap: "wrap",
-          gap: 1,
-        }}
-      >
-        <Typography variant="h6">{title}</Typography>
-        <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
-          {isMember ? (
-            <Button
-              size="small"
-              variant="contained"
-              onClick={() => navigate("/guild/activities/new")}
-            >
-              创建活动
-            </Button>
-          ) : null}
-          {guildId ? (
-            <Button
-              size="small"
-              variant="outlined"
-              onClick={() => {
-                navigate(`/guild/members?guild=${encodeURIComponent(guildId)}`);
-              }}
-            >
-              成员
-            </Button>
-          ) : null}
+    <div className="split">
+      <aside className="side panel">
+        <div className="tool">
+          <p className="tool-title">公会</p>
+          <span className="tool-grow" />
           <Button
             size="small"
-            variant="outlined"
-            onClick={() =>
-              void (selectedId ? loadDetail(selectedId) : loadList())
-            }
             disabled={busy}
+            onClick={() => {
+              void (async () => {
+                await loadLists();
+                await alignToCharacterGuild();
+                if (activeId) void loadGuild(activeId);
+              })();
+            }}
           >
             刷新
           </Button>
-          <Button size="small" onClick={() => navigate("/")}>
-            返回
-          </Button>
-        </Stack>
-      </Stack>
-
-      {!guildId ? (
-        <Typography color="text.secondary">{msg || "未选择公会"}</Typography>
-      ) : null}
-
-      {guild ? (
-        <Stack spacing={2}>
-          <Typography variant="body2" color="text.secondary">
-            {guild.flavor}/{foreverRulesetLabel(guild.region_key)}/
-            {guild.realm_name}
-            {guild.role ? ` · ${guild.role}` : ""}
-            {isPending ? " · 入会申请审核中" : ""}
-          </Typography>
-
-          {isPending ? (
-            <Typography variant="body2">
-              入会审核通过后可查看活动并报名。
-            </Typography>
-          ) : null}
-
-          {isMember ? (
-            <Stack
-              direction={{ xs: "column", md: "row" }}
-              spacing={2}
-              sx={{ alignItems: "stretch", minHeight: 420 }}
-            >
-              {/* 左：列表 */}
-              <Box
-                sx={{
-                  width: { xs: "100%", md: 300 },
-                  flexShrink: 0,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 1,
-                }}
+        </div>
+        <div className="panel-fill">
+          {sideGuilds.length === 0 ? (
+            <p className="muted">尚无公会</p>
+          ) : (
+            sideGuilds.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                className={"side-item" + (g.id === activeId ? " active" : "")}
+                onClick={() => setSelectedId(g.id)}
               >
-                <Stack
-                  direction="row"
-                  sx={{
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                  }}
-                >
-                  <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                    活动
-                    {activities.length > 0
-                      ? `（${filteredActivities.length}/${activities.length}）`
-                      : ""}
-                  </Typography>
-                </Stack>
+                <span className="name">{g.name}</span>
+                <span className="meta">
+                  {[
+                    guildMetaLine(g) || null,
+                    g.fromConfig
+                      ? "当前"
+                      : g.cloud
+                        ? "已加入"
+                        : "本地 · 待关联",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+      </aside>
 
-                <ToggleButtonGroup
-                  exclusive
-                  size="small"
-                  value={listFilter}
-                  onChange={(_, v: ListFilter | null) => {
-                    if (v) setListFilter(v);
-                  }}
-                  fullWidth
-                >
-                  <ToggleButton value="open">开放</ToggleButton>
-                  <ToggleButton value="mine">我发起的</ToggleButton>
-                  <ToggleButton value="all">全部</ToggleButton>
-                </ToggleButtonGroup>
-
-                {activities.length === 0 ? (
-                  <Typography variant="body2" color="text.secondary">
-                    暂无活动
-                  </Typography>
-                ) : filteredActivities.length === 0 ? (
-                  <Typography variant="body2" color="text.secondary">
-                    没有符合筛选条件的活动
-                  </Typography>
-                ) : (
-                  <Stack
-                    spacing={0.75}
-                    sx={{ overflow: "auto", maxHeight: { md: 520 } }}
+      <section className="main">
+        <div className="tool">
+          <Typography variant="h6" className="tool-grow">
+            {title}
+          </Typography>
+          <Button
+            size="small"
+            variant="contained"
+            onClick={() => navigate("/guild")}
+          >
+            查看活动
+          </Button>
+        </div>
+        <div className="panel panel-fill">
+          {!activeId ? (
+            <p className="muted">{msg || "未选择公会"}</p>
+          ) : (
+            <>
+              {msg ? <p className="error">{msg}</p> : null}
+              {guild ? (
+                <p className="muted">
+                  {guild.flavor}/{foreverRulesetLabel(guild.region_key)}/
+                  {guild.realm_name}
+                  {guild.role ? ` · ${guild.role}` : ""}
+                  {guild.membership === "pending_join" ? " · 待审核" : ""}
+                </p>
+              ) : null}
+              <p className="tool-title" style={{ marginTop: 12 }}>
+                本会角色{chars.length ? `（${chars.length}）` : ""}
+              </p>
+              {chars.length === 0 ? (
+                <p className="muted">{busy ? "加载中…" : "暂无已同步角色"}</p>
+              ) : (
+                chars.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className="side-item"
+                    onClick={() =>
+                      navigate(`/guild/characters/${encodeURIComponent(c.id)}`)
+                    }
                   >
-                    {filteredActivities.map((a) => {
-                      const selected = a.id === selectedId;
-                      const place = activityPlaceNames(
-                        a.category,
-                        a.instances
-                      ).join("、");
-                      const sub = [
-                        activityCategoryLabel(a.category),
-                        listTimeLabel(a.schedule_mode, a.starts_at),
-                        place ||
-                          (a.category === "quest"
-                            ? "不限地图"
-                            : a.category === "battleground"
-                              ? "不限战场"
-                              : ""),
-                      ]
-                        .filter(Boolean)
-                        .join(" · ");
-                      return (
-                        <Paper
-                          key={a.id}
-                          variant="outlined"
-                          sx={{
-                            p: 1.25,
-                            cursor: "pointer",
-                            borderColor: selected
-                              ? "primary.main"
-                              : "divider",
-                            bgcolor: selected
-                              ? "action.selected"
-                              : "background.paper",
-                            "&:hover": { borderColor: "primary.main" },
-                          }}
-                          onClick={() => void openActivity(a.id)}
-                        >
-                          <Typography
-                            sx={{
-                              fontWeight: 600,
-                              lineHeight: 1.3,
-                              fontSize: "0.95rem",
-                            }}
-                          >
-                            {a.title}
-                          </Typography>
-                          <Typography
-                            variant="body2"
-                            color="text.secondary"
-                            sx={{ mt: 0.35, fontSize: "0.8rem" }}
-                          >
-                            {sub}
-                          </Typography>
-                        </Paper>
-                      );
-                    })}
-                  </Stack>
-                )}
-              </Box>
-
-              {/* 右：详情 */}
-              <Box sx={{ flex: 1, minWidth: 0 }}>
-                {!detail ? (
-                  <Paper
-                    variant="outlined"
-                    sx={{
-                      p: 3,
-                      height: "100%",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <Typography color="text.secondary">
-                      选择左侧活动查看详情
-                    </Typography>
-                  </Paper>
-                ) : (
-                  <Paper variant="outlined" sx={{ p: 2 }}>
-                    <Stack spacing={1.5}>
-                      <Typography variant="h6" sx={{ lineHeight: 1.3 }}>
-                        {detail.title}
-                      </Typography>
-
-                      <Stack spacing={0.35}>
-                        <Typography variant="body2" color="text.secondary">
-                          状态：{activityStatusLabel(detail.status)}
-                        </Typography>
-                        <Typography variant="body2" color="text.secondary">
-                          类别：{activityCategoryLabel(detail.category)}
-                        </Typography>
-                        <Typography variant="body2" color="text.secondary">
-                          时间：
-                          {detailTimeLabel(
-                            detail.schedule_mode,
-                            detail.starts_at
-                          )}
-                        </Typography>
-                        <Typography variant="body2" color="text.secondary">
-                          {placeFieldLabel(detail.category)}：
-                          {placeValue(detail.category, detail.instances)}
-                        </Typography>
-                        <Typography variant="body2" color="text.secondary">
-                          名额 坦克{slots.tank} · 治疗{slots.healer} · 伤害
-                          {slots.dps}
-                        </Typography>
-                        {mySignup ? (
-                          <Typography variant="body2" color="text.secondary">
-                            我的报名：
-                            {signupStatusLabel(mySignup.status)}
-                            {roleLabel(mySignup.role)
-                              ? ` · ${roleLabel(mySignup.role)}`
-                              : ""}
-                          </Typography>
-                        ) : null}
-                      </Stack>
-
-                      {detail.description ? (
-                        <Typography
-                          variant="body2"
-                          sx={{ whiteSpace: "pre-wrap" }}
-                        >
-                          {detail.description}
-                        </Typography>
-                      ) : null}
-
-                      <Box>
-                        <Typography
-                          variant="subtitle2"
-                          sx={{ fontWeight: 700, mb: 0.75 }}
-                        >
-                          {activityChars.length > 0
-                            ? `角色 ${activityChars.length}（点选后可发消息）`
-                            : "角色"}
-                        </Typography>
-                        {activityChars.length === 0 ? (
-                          <Typography variant="body2" color="text.secondary">
-                            暂无角色（主持人/报名同步后显示）
-                          </Typography>
-                        ) : (
-                          <Stack spacing={0.5}>
-                            {activityChars.map((s) => {
-                              const selected = s.id === selectedCharId;
-                              const badge =
-                                s.status === "backup" ||
-                                s.status === "declined"
-                                  ? null
-                                  : s.role;
-                              return (
-                                <Box
-                                  key={s.id}
-                                  onClick={() => setSelectedCharId(s.id)}
-                                  sx={{
-                                    display: "flex",
-                                    alignItems: "flex-start",
-                                    gap: 1,
-                                    px: 1,
-                                    py: 0.75,
-                                    borderRadius: 1,
-                                    cursor: "pointer",
-                                    border: "1px solid",
-                                    borderColor: selected
-                                      ? "primary.main"
-                                      : "transparent",
-                                    bgcolor: selected
-                                      ? "action.selected"
-                                      : "transparent",
-                                    "&:hover": {
-                                      bgcolor: "action.hover",
-                                    },
-                                  }}
-                                >
-                                  <Box
-                                    sx={{
-                                      width: 10,
-                                      height: 10,
-                                      borderRadius: "50%",
-                                      mt: 0.7,
-                                      flexShrink: 0,
-                                      bgcolor: roleBadgeColor(badge),
-                                      border:
-                                        badge
-                                          ? "none"
-                                          : "1px solid",
-                                      borderColor: "divider",
-                                    }}
-                                  />
-                                  <Box sx={{ minWidth: 0 }}>
-                                    <Typography
-                                      sx={{
-                                        fontWeight: 600,
-                                        fontSize: "0.9rem",
-                                        lineHeight: 1.3,
-                                      }}
-                                    >
-                                      {charDisplayName(s)}
-                                    </Typography>
-                                    <Typography
-                                      variant="body2"
-                                      color="text.secondary"
-                                      sx={{ fontSize: "0.78rem" }}
-                                    >
-                                      {charSubLine(
-                                        s,
-                                        detail.host_character_id
-                                      ) || "—"}
-                                    </Typography>
-                                  </Box>
-                                </Box>
-                              );
-                            })}
-                          </Stack>
-                        )}
-                      </Box>
-
-                      <ToggleButtonGroup
-                        exclusive
-                        size="small"
-                        value={signupRole}
-                        onChange={(_, v: SignupRole | null) => {
-                          if (v) setSignupRole(v);
-                        }}
-                      >
-                        <ToggleButton value="tank">坦克</ToggleButton>
-                        <ToggleButton value="healer">治疗</ToggleButton>
-                        <ToggleButton value="dps">伤害</ToggleButton>
-                      </ToggleButtonGroup>
-
-                      <Stack
-                        direction="row"
-                        spacing={1}
-                        sx={{ flexWrap: "wrap" }}
-                      >
-                        <Button
-                          size="small"
-                          variant="contained"
-                          disabled={busy}
-                          onClick={() => void signup("signed", signupRole)}
-                        >
-                          报名
-                        </Button>
-                        <Button
-                          size="small"
-                          variant="outlined"
-                          disabled={busy}
-                          onClick={() => void sendMessage()}
-                        >
-                          发消息
-                        </Button>
-                        <Button
-                          size="small"
-                          onClick={() => setMoreOpen((v) => !v)}
-                        >
-                          {moreOpen ? "收起" : "更多"}
-                        </Button>
-                      </Stack>
-
-                      <Collapse in={moreOpen}>
-                        <Stack
-                          direction="row"
-                          spacing={1}
-                          sx={{ flexWrap: "wrap" }}
-                        >
-                          <Button
-                            size="small"
-                            variant="outlined"
-                            onClick={() => void signup("backup")}
-                          >
-                            替补
-                          </Button>
-                          <Button
-                            size="small"
-                            variant="outlined"
-                            onClick={() => void signup("declined")}
-                          >
-                            不参加
-                          </Button>
-                          <Button
-                            size="small"
-                            onClick={() => void checkIn()}
-                          >
-                            签到
-                          </Button>
-                        </Stack>
-                      </Collapse>
-                    </Stack>
-                  </Paper>
-                )}
-              </Box>
-            </Stack>
-          ) : null}
-
-          {isMember && canOfficer ? (
-            <div>
-              <Button size="small" onClick={() => setAdminOpen((v) => !v)}>
-                {adminOpen ? "收起管理" : "管理"}
-              </Button>
-              <Collapse in={adminOpen}>
-                <Stack spacing={1.5} sx={{ mt: 1 }}>
-                  <div>
-                    <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
-                      入会申请
-                    </Typography>
-                    {apps.length === 0 ? (
-                      <Typography variant="body2" color="text.secondary">
-                        无待审申请
-                      </Typography>
-                    ) : (
-                      apps.map((a) => (
-                        <Stack
-                          key={a.id}
-                          direction="row"
-                          spacing={1}
-                          sx={{ alignItems: "center", mb: 0.75 }}
-                        >
-                          <Typography sx={{ flex: 1 }}>
-                            {a.display_name || a.username}
-                            {a.message ? ` · ${a.message}` : ""}
-                          </Typography>
-                          <Button
-                            size="small"
-                            onClick={() => void decideJoin(a.id, "approve")}
-                          >
-                            通过
-                          </Button>
-                          <Button
-                            size="small"
-                            variant="outlined"
-                            onClick={() => void decideJoin(a.id, "reject")}
-                          >
-                            拒绝
-                          </Button>
-                        </Stack>
-                      ))
-                    )}
-                  </div>
-                </Stack>
-              </Collapse>
-            </div>
-          ) : null}
-
-          {msg ? (
-            <Typography variant="body2" color="error">
-              {msg}
-            </Typography>
-          ) : null}
-        </Stack>
-      ) : null}
-    </Paper>
+                    <span
+                      style={{ display: "flex", alignItems: "center", gap: 8 }}
+                    >
+                      <ClassIcon className={c.class} size={22} />
+                      <span>
+                        <span className="name">
+                          {c.name}
+                          {c.realm ? `-${c.realm}` : ""}
+                        </span>
+                        <span className="meta">
+                          {[
+                            c.class,
+                            c.spec,
+                            c.item_level != null ? `装等 ${c.item_level}` : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
+                      </span>
+                    </span>
+                  </button>
+                ))
+              )}
+            </>
+          )}
+        </div>
+      </section>
+    </div>
   );
 }

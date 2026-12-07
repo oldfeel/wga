@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import Button from "@mui/material/Button";
-import Paper from "@mui/material/Paper";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import SnapshotView from "../components/SnapshotView";
@@ -58,7 +57,7 @@ export default function GuildCharacterPage() {
   ].filter(Boolean);
 
   return (
-    <Paper sx={{ p: 2.5 }}>
+    <div className="panel panel-fill">
       <Stack
         direction="row"
         sx={{
@@ -89,17 +88,8 @@ export default function GuildCharacterPage() {
           >
             {busy ? "刷新中…" : "刷新"}
           </Button>
-          <Button
-            size="small"
-            onClick={() =>
-              navigate(
-                guildId
-                  ? `/guild/members?guild=${encodeURIComponent(guildId)}`
-                  : "/guild/members"
-              )
-            }
-          >
-            返回成员
+          <Button size="small" onClick={() => navigate("/guild/info")}>
+            返回公会
           </Button>
         </Stack>
       </Stack>
@@ -119,8 +109,8 @@ export default function GuildCharacterPage() {
       ) : null}
 
       {payload ? (
-        <section className="card">
-          <h2>云端快照</h2>
+        <section>
+          <p className="tool-title">云端快照</p>
           <p className="hint">
             数据来自服务器最新上传
             {data?.latest_snapshot?.addon_version
@@ -130,6 +120,6 @@ export default function GuildCharacterPage() {
           <SnapshotView payload={payload} epoch={epoch} />
         </section>
       ) : null}
-    </Paper>
+    </div>
   );
 }

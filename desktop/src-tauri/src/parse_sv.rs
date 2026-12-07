@@ -95,9 +95,12 @@ fn escape_lua_string(s: &str) -> String {
 pub fn upsert_named_json_field(lua_text: &str, field: &str, json: &str) -> String {
     let escaped = escape_lua_string(json);
     let re = json_field_re(field);
+    // NoExpand：JSON 里若出现 `$` 不能被 regex replace 当成背参
     let replacement = format!(r#"["{field}"] = "{escaped}""#);
     if re.is_match(lua_text) {
-        return re.replace(lua_text, replacement.as_str()).into_owned();
+        return re
+            .replace(lua_text, regex::NoExpand(replacement.as_str()))
+            .into_owned();
     }
     // 插到文件末尾 return 前或文末
     if let Some(idx) = lua_text.rfind("WGADB") {

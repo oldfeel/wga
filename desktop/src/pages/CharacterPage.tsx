@@ -15,7 +15,6 @@ import {
   coerceForeverRegionKey,
   foreverRulesetLabel,
 } from "@wga/ui";
-import LogPanel from "../components/LogPanel";
 import SnapshotView from "../components/SnapshotView";
 import { useConfig } from "../config";
 import {
@@ -418,7 +417,7 @@ export default function CharacterPage() {
   );
 
   return (
-    <>
+    <div className="panel panel-fill">
       <Stack
         direction="row"
         sx={{
@@ -577,10 +576,10 @@ export default function CharacterPage() {
         </Typography>
       </Stack>
 
-      <section className="card">
-        <h2>本地快照</h2>
+      <section>
+        <p className="tool-title">本地快照</p>
         <p className="hint">
-          刷新会读取插件 SavedVariables 并写入本机库。侧栏切换角色只读库，不要求重进游戏。
+          刷新读取插件 SavedVariables。左侧切换角色只读本机库。
         </p>
         {status === "loading" && !snap ? (
           <div className="muted">正在读取…</div>
@@ -594,7 +593,6 @@ export default function CharacterPage() {
           <div className="muted">暂无快照（请在游戏内 /wga 后点刷新）</div>
         ) : null}
       </section>
-      <LogPanel />
-    </>
+    </div>
   );
 }

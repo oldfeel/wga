@@ -412,6 +412,7 @@ frame:SetScript("OnEvent", function(_, event, arg1)
     if WGA.InitGuildScope then pcall(WGA.InitGuildScope) end
     if WGA.InitActivity then pcall(WGA.InitActivity) end
     if WGA.InitChatStore then pcall(WGA.InitChatStore) end
+    if WGA.InitLfgUI then pcall(WGA.InitLfgUI) end
     if WGA.InitActivityUI then pcall(WGA.InitActivityUI) end
     markDirty("login")
     startAuto()

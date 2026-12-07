@@ -1650,6 +1650,44 @@ local function collectQuestObjectives(questID, questLogIndex)
   return objectives
 end
 
+--- 任务标签：精英 / 地下城（兼容 C_QuestLog.GetQuestTagInfo 与旧 questTag 字符串）
+local function questTagMeta(questID, questTag, suggestedGroup)
+  local tagName = questTag
+  local tagID = nil
+  if (not tagName or tagName == "") and C_QuestLog and C_QuestLog.GetQuestTagInfo and questID then
+    local ok, info = pcall(C_QuestLog.GetQuestTagInfo, questID)
+    if ok and type(info) == "table" then
+      tagName = info.tagName or tagName
+      tagID = info.tagID
+    elseif ok and type(info) == "number" then
+      -- 少数版本只返回 tagID
+      tagID = info
+    end
+  end
+  local upper = string.upper(tostring(tagName or ""))
+  local is_elite = false
+  local is_dungeon = false
+  if upper:find("ELITE", 1, true) or tagName == "精英" then
+    is_elite = true
+  end
+  if upper:find("DUNGEON", 1, true) or tagName == "地下城" or tagName == "副本" then
+    is_dungeon = true
+  end
+  if Enum and Enum.QuestTag and tagID then
+    if tagID == Enum.QuestTag.Elite then is_elite = true end
+    if tagID == Enum.QuestTag.Dungeon then is_dungeon = true end
+  end
+  -- 组队人数提示不单独当精英，但 ≥5 常见于副本任务
+  local group = tonumber(suggestedGroup) or 0
+  return {
+    tag = tagName,
+    tag_id = tagID,
+    suggested_group = group > 0 and group or nil,
+    is_elite = is_elite,
+    is_dungeon = is_dungeon,
+  }
+end
+
 -- 当前任务日志（非世界任务全图；随快照采集）
 local function collectQuests()
   local list = {}
@@ -1665,11 +1703,16 @@ local function collectQuests()
         elseif info.isComplete ~= nil then
           complete = info.isComplete and true or false
         end
+        local tags = questTagMeta(info.questID, nil, info.suggestedGroup)
         list[#list + 1] = {
           quest_id = info.questID,
           title = info.title or "",
           level = info.level,
-          suggested_group = info.suggestedGroup,
+          suggested_group = tags.suggested_group,
+          tag = tags.tag,
+          tag_id = tags.tag_id,
+          is_elite = tags.is_elite,
+          is_dungeon = tags.is_dungeon,
           is_complete = complete,
           is_on_map = info.isOnMap and true or false,
           frequency = info.frequency, -- 1日常 2周常 等（视客户端）
@@ -1683,13 +1726,26 @@ local function collectQuests()
   if not GetNumQuestLogEntries then return list end
   local numEntries = GetNumQuestLogEntries() or 0
   for i = 1, numEntries do
-    local title, level, _, isHeader, _, isComplete, frequency, questID =
+    -- 第 3 返回值：旧端为 questTag 字符串，新经典多为 suggestedGroup 数字
+    local title, level, tagOrGroup, isHeader, _, isComplete, frequency, questID =
       GetQuestLogTitle(i)
     if not isHeader and title then
+      local questTag, suggestedGroup = nil, nil
+      if type(tagOrGroup) == "string" then
+        questTag = tagOrGroup
+      elseif type(tagOrGroup) == "number" then
+        suggestedGroup = tagOrGroup
+      end
+      local tags = questTagMeta(questID, questTag, suggestedGroup)
       list[#list + 1] = {
         quest_id = questID,
         title = title,
         level = level,
+        suggested_group = tags.suggested_group,
+        tag = tags.tag,
+        tag_id = tags.tag_id,
+        is_elite = tags.is_elite,
+        is_dungeon = tags.is_dungeon,
         is_complete = (isComplete and isComplete > 0) and true or false,
         frequency = frequency,
         objectives = collectQuestObjectives(questID, i),

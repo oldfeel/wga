@@ -442,6 +442,13 @@ function WGA.ActivityPersistJson()
   end
 end
 
+local function jsonLooksNonEmptyArray(s)
+  if type(s) ~= "string" then return false end
+  s = s:match("^%s*(.-)%s*$") or ""
+  if s == "" or s == "[]" or s == "{}" then return false end
+  return true
+end
+
 local function preferBridgeJson()
   -- 桌面写在 WGABridgeDB，避免主 SV Reload 冲掉 ack/cache
   local bridge = rawget(_G, "WGABridgeDB")
@@ -452,7 +459,12 @@ local function preferBridgeJson()
       and bridge.activity_outbox_json ~= "[]" then
     WGADB.activity_outbox_json = bridge.activity_outbox_json
   end
-  if type(bridge.activity_cache_json) == "string" and bridge.activity_cache_json ~= "" then
+  -- 主 SV 常被写成 []，桥接文件才有桌面拉回的列表：非空桥接优先，空桥接不覆盖非空主缓存
+  if jsonLooksNonEmptyArray(bridge.activity_cache_json) then
+    WGADB.activity_cache_json = bridge.activity_cache_json
+  elseif jsonLooksNonEmptyArray(WGADB.activity_cache_json) then
+    -- keep main
+  elseif type(bridge.activity_cache_json) == "string" and bridge.activity_cache_json ~= "" then
     WGADB.activity_cache_json = bridge.activity_cache_json
   end
   if type(bridge.activity_meta_json) == "string" and bridge.activity_meta_json ~= "" then
@@ -529,7 +541,10 @@ function WGA.ActivityEnqueue(op, payload, opts)
   defaults()
   opts = opts or {}
   if WGA.CheckGuildScope then WGA.CheckGuildScope() end
-  local scope = WGA.CurrentGuildScope and WGA.CurrentGuildScope() or nil
+  local scope = opts.scope_key
+  if type(scope) ~= "string" or scope == "" then
+    scope = WGA.CurrentGuildScope and WGA.CurrentGuildScope() or nil
+  end
   if not scope then
     return nil, "公会信息尚未载入"
   end
@@ -573,13 +588,20 @@ function WGA.ActivityCreate(fields)
     return nil, "需要标题"
   end
   if WGA.CheckGuildScope then WGA.CheckGuildScope() end
-  local scope = WGA.CurrentGuildScope and WGA.CurrentGuildScope() or nil
-  if not scope then
-    return nil, "公会信息尚未载入"
+  local scope = fields.scope_key
+  if type(scope) ~= "string" or scope == "" then
+    scope = WGA.CurrentGuildScope and WGA.CurrentGuildScope() or nil
   end
-  local hostName, hostRealm = playerHost()
+  if not scope then
+    return nil, "请选择公会"
+  end
+  local hostName = type(fields.host_name) == "string" and fields.host_name:match("^%s*(.-)%s*$") or ""
+  local hostRealm = type(fields.host_realm) == "string" and fields.host_realm:match("^%s*(.-)%s*$") or ""
+  if hostName == "" then
+    hostName, hostRealm = playerHost()
+  end
   if not hostName or hostName == "" then
-    return nil, "角色信息未就绪"
+    return nil, "请选择主持角色"
   end
   if not hostRealm or hostRealm == "" then
     hostRealm = "Forever"
@@ -609,7 +631,7 @@ function WGA.ActivityCreate(fields)
   if category == "dungeon" and #(payload.instances) == 0 then
     return nil, "地下城活动请选择副本"
   end
-  return WGA.ActivityEnqueue("create", payload, { activity_id = activityId })
+  return WGA.ActivityEnqueue("create", payload, { activity_id = activityId, scope_key = scope })
 end
 
 --- 按插件生成的活动 ID 更新（桌面桥接 PATCH）
@@ -815,6 +837,38 @@ local function rowMatchesViewGuild(rowGuildName, rowScope, viewName)
   return cur and string.lower(cur) == vn
 end
 
+local function buildActivityRowFromCache(a, metaScope, viewName)
+  local rowScope = a.guild_scope or metaScope
+  local st = a.status or "open"
+  return {
+    id = a.id,
+    title = a.title or "?",
+    description = a.description,
+    starts_at = a.starts_at,
+    status = st,
+    category = a.category,
+    instances = a.instances,
+    schedule_mode = a.schedule_mode,
+    slots = a.slots,
+    host = a.host_character,
+    signups = a.signups,
+    sync = "synced",
+    my_signup = a.my_signup,
+    my_host = a.my_host == true,
+    pending = false,
+    guild_name = a.guild_name or (rowScope and select(1, parseGuildScope(rowScope))) or viewName,
+  }
+end
+
+local function statusPassesFilter(st, mine, filter)
+  if filter == "open" then
+    return st == "open" or st == "draft" or st == "locked"
+  elseif filter == "mine" then
+    return mine == true
+  end
+  return true
+end
+
 --- 合并 cache + 本人 pending create，供列表展示
 function WGA.ActivityListRows(filter)
   defaults()
@@ -826,44 +880,51 @@ function WGA.ActivityListRows(filter)
   local rows = {}
   local viewName = viewGuildName()
   local metaScope = WGADB.activity_meta and WGADB.activity_meta.guild_scope
+  local cache = WGADB.activity_cache
+  if type(cache) ~= "table" then cache = {} end
+  -- 兼容误解码成 map
+  if #cache == 0 then
+    local arr = {}
+    for _, a in pairs(cache) do
+      if type(a) == "table" and a.id then arr[#arr + 1] = a end
+    end
+    cache = arr
+  end
 
-  for _, a in ipairs(WGADB.activity_cache) do
+  local matchedGuild = 0
+  for _, a in ipairs(cache) do
     if type(a) == "table" and a.id then
       local rowScope = a.guild_scope or metaScope
       local okGuild = rowMatchesViewGuild(a.guild_name, rowScope, viewName)
+      local st = a.status or "open"
+      local mine = a.my_host == true
       if okGuild then
-        local st = a.status or "open"
-        local mine = a.my_host == true
-        local include = true
-        if filter == "open" then
-          include = st == "open" or st == "draft" or st == "locked"
-        elseif filter == "mine" then
-          include = mine == true
-        elseif filter == "all" then
-          include = true
-        end
-        if include then
-          rows[#rows + 1] = {
-            id = a.id,
-            title = a.title or "?",
-            description = a.description,
-            starts_at = a.starts_at,
-            status = st,
-            category = a.category,
-            instances = a.instances,
-            schedule_mode = a.schedule_mode,
-            slots = a.slots,
-            host = a.host_character,
-            signups = a.signups,
-            sync = "synced",
-            my_signup = a.my_signup,
-            my_host = mine,
-            pending = false,
-            guild_name = a.guild_name or (rowScope and select(1, parseGuildScope(rowScope))) or viewName,
-          }
+        matchedGuild = matchedGuild + 1
+        if statusPassesFilter(st, mine, filter) then
+          rows[#rows + 1] = buildActivityRowFromCache(a, metaScope, viewName)
         end
       end
     end
+  end
+
+  -- 当前查看公会筛空，但缓存里另有活动：回退展示全部，避免「有缓存却空白」
+  local fellBack = false
+  if #rows == 0 and matchedGuild == 0 and #cache > 0 then
+    fellBack = true
+    for _, a in ipairs(cache) do
+      if type(a) == "table" and a.id then
+        local st = a.status or "open"
+        local mine = a.my_host == true
+        if statusPassesFilter(st, mine, filter) then
+          rows[#rows + 1] = buildActivityRowFromCache(a, metaScope, viewName)
+        end
+      end
+    end
+  end
+  if fellBack then
+    WGA._activityListFellBack = true
+  else
+    WGA._activityListFellBack = false
   end
 
   for _, e in ipairs(WGADB.activity_outbox) do
@@ -871,10 +932,10 @@ function WGA.ActivityListRows(filter)
       local p = e.payload or {}
       local scopeOk
       if type(e.scope_key) == "string" and e.scope_key ~= "" then
-        scopeOk = rowMatchesViewGuild(nil, e.scope_key, viewName)
+        scopeOk = rowMatchesViewGuild(nil, e.scope_key, viewName) or fellBack
       else
         local cur = WGA.CurrentGuildName and WGA.CurrentGuildName() or nil
-        scopeOk = cur and viewName and string.lower(cur) == string.lower(viewName)
+        scopeOk = (cur and viewName and string.lower(cur) == string.lower(viewName)) or fellBack
       end
       if scopeOk and (filter == "mine" or filter == "all" or filter == "open") then
         rows[#rows + 1] = {

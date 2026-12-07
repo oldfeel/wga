@@ -1,10 +1,10 @@
 ## Interface: 16001, 11507
 ## Title: WGA |cff33ff99Guild Assistant|r
 ## Title-zhCN: WGA |cff33ff99公会助手|r
-## Notes: Local snapshots and guild activity outbox for self-hosted tools. No network.
-## Notes-zhCN: 本地角色快照与本会活动队列，供自托管公会助手使用（无网络请求）。
+## Notes: Local snapshots, guild activities, and Forever group-finder browser. No network.
+## Notes-zhCN: 本地角色快照、本会活动队列与寻求组队浏览，供自托管公会助手使用（无网络请求）。
 ## Author: 宜阳县树皮软件开发工作室
-## Version: 1.1.17
+## Version: 1.1.18
 ## SavedVariables: WGADB
 ## OptionalDeps: WGA_Bridge
 ## DefaultState: enabled
@@ -20,5 +20,7 @@ Widgets.lua
 ArmoryUI.lua
 TalentUI.lua
 ChatHubUI.lua
+MemberPaint.lua
+LfgUI.lua
 ActivityUI.lua
 UI.lua

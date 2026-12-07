@@ -114,6 +114,8 @@ export type GuildActivity = {
   schedule_mode?: ActivityScheduleMode | string;
   host_character_id?: string | null;
   host_character?: ActivityHostCharacter | null;
+  /** 列表接口可能附带简要报名 */
+  signups?: ActivitySignup[];
 };
 
 export type ActivitySignup = {
@@ -284,6 +286,10 @@ export type SnapshotPayload = {
     title?: string;
     level?: number;
     is_complete?: boolean;
+    is_elite?: boolean;
+    is_dungeon?: boolean;
+    tag?: string;
+    suggested_group?: number;
     objectives?: Array<{ text?: string; finished?: boolean }>;
   }>;
 };

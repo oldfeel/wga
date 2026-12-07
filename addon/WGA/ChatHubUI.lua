@@ -274,7 +274,9 @@ local function paintConvList(p)
           local conv = WGA.ChatGetConv and WGA.ChatGetConv(activeKey)
           if chatPanel.headTitle then
             local title = (conv and conv.name) or activeKey
-            if conv and conv.kind == "channel" then
+            if conv and conv.kind == "debug" then
+              title = "调试日志"
+            elseif conv and conv.kind == "channel" then
               title = "频道 · " .. title
             end
             chatPanel.headTitle:SetText(title)
@@ -295,7 +297,9 @@ local function paintConvList(p)
     if (tonumber(c.unread) or 0) > 0 then
       title = title .. " ·" .. tostring(c.unread)
     end
-    if c.kind == "channel" then
+    if c.kind == "debug" then
+      title = "调试日志"
+    elseif c.kind == "channel" then
       title = "#" .. title
       if c.left then title = title .. " ·退" end
     end
@@ -323,7 +327,9 @@ local function refreshChatHub()
     local conv = WGA.ChatGetConv and WGA.ChatGetConv(activeKey)
     if chatPanel.headTitle then
       local title = (conv and conv.name) or activeKey
-      if conv and conv.kind == "channel" then
+      if conv and conv.kind == "debug" then
+        title = "调试日志"
+      elseif conv and conv.kind == "channel" then
         title = "频道 · " .. title
       end
       chatPanel.headTitle:SetText(title)
@@ -490,6 +496,10 @@ function WGA.MountChatHubPanel(parent)
       return
     end
     local conv = WGA.ChatGetConv and WGA.ChatGetConv(activeKey)
+    if conv and conv.kind == "debug" then
+      if box.SetText then box:SetText("") end
+      return
+    end
     if conv and conv.kind == "channel" then
       local ch = conv.name
       if not isChannelJoined(ch) then

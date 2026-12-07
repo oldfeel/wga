@@ -10,7 +10,11 @@ export default defineConfig({
   },
   // 预构建会在 Node 里执行 Tauri 探测，容易把 invoke 打成坏 stub
   optimizeDeps: {
-    exclude: ["@tauri-apps/api", "@tauri-apps/plugin-dialog"],
+    exclude: [
+      "@tauri-apps/api",
+      "@tauri-apps/plugin-dialog",
+      "@tauri-apps/plugin-autostart",
+    ],
   },
   envPrefix: ["VITE_", "TAURI_"],
   build: {

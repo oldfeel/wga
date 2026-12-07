@@ -199,6 +199,14 @@ local function appendMsg(convKey, displayName, kind, dir, text, author)
   return entry
 end
 
+local DEBUG_KEY = "debug:wga"
+
+function WGA.ChatAppendDebug(text)
+  text = trim(tostring(text or ""))
+  if text == "" then return nil end
+  return appendMsg(DEBUG_KEY, "调试日志", "debug", "note", text, "WGA")
+end
+
 function WGA.ChatAppendWhisper(peerName, dir, text)
   local key = peerKeyOf(peerName)
   if key == "" then return end
@@ -539,7 +547,29 @@ function WGA.ChatListConversations()
   for _, key in ipairs(b.left_order) do
     pushKey(key)
   end
-  return list
+  -- 调试日志固定在会话列表最前
+  local pinned, rest = nil, {}
+  for _, item in ipairs(list) do
+    if item.kind == "debug" or item.key == DEBUG_KEY then
+      pinned = item
+    else
+      rest[#rest + 1] = item
+    end
+  end
+  if not pinned then
+    pinned = {
+      key = DEBUG_KEY,
+      name = "调试日志",
+      kind = "debug",
+      last_t = 0,
+      unread = 0,
+      preview = "插件调试输出",
+      listening = true,
+      left = false,
+    }
+  end
+  table.insert(rest, 1, pinned)
+  return rest
 end
 
 function WGA.ChatGetMessages(convKey)

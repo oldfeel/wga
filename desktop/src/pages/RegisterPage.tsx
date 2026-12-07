@@ -59,7 +59,7 @@ export default function RegisterPage() {
   }
 
   return (
-    <Paper component="form" onSubmit={submit} sx={{ maxWidth: 420, mx: "auto", p: 2.5 }}>
+    <Paper component="form" onSubmit={submit} className="auth-wrap panel" sx={{ p: 2.5 }}>
       <Typography variant="h6" gutterBottom>
         注册
       </Typography>

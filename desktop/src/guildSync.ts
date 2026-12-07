@@ -72,6 +72,22 @@ export function resolveGuildRegionKey(
   return region || "UNKNOWN";
 }
 
+function guildMatchesBase(
+  g: MyGuild,
+  wantName: string,
+  wantRealm: string,
+  wantFlavor: string
+) {
+  if (norm(g.name) !== wantName) return false;
+  if (wantRealm && g.realm_name && norm(g.realm_name) !== wantRealm) {
+    return false;
+  }
+  if (wantFlavor && g.flavor && norm(g.flavor) !== wantFlavor) {
+    return false;
+  }
+  return true;
+}
+
 export function findMyGuild(
   guilds: MyGuild[],
   key: CharacterGuildKey
@@ -87,20 +103,25 @@ export function findMyGuild(
   // UNKNOWN 规则集不做名服模糊匹配，避免点进错误公会
   if (!wantRegion && key.flavor === "forever") return undefined;
 
-  return guilds.find((g) => {
-    if (norm(g.name) !== wantName) return false;
-    if (wantRealm && g.realm_name && norm(g.realm_name) !== wantRealm) {
-      return false;
-    }
-    if (wantFlavor && g.flavor && norm(g.flavor) !== wantFlavor) {
-      return false;
-    }
+  const exact = guilds.find((g) => {
+    if (!guildMatchesBase(g, wantName, wantRealm, wantFlavor)) return false;
     const gr =
       g.region_key && g.region_key !== "UNKNOWN" ? norm(g.region_key) : "";
     // 必须规则集一致；对方也是 UNKNOWN 的不采纳
     if (!gr || wantRegion !== gr) return false;
     return true;
   });
+  if (exact) return exact;
+
+  // 回退：同名同 flavor 同服，云端规则集仍是 UNKNOWN（历史公会）
+  // 绝不跨 flavor（避免 forever 角色点进 classic 空公会）
+  if (key.flavor === "forever" && wantRegion) {
+    return guilds.find((g) => {
+      if (!guildMatchesBase(g, wantName, wantRealm, wantFlavor)) return false;
+      return !g.region_key || g.region_key === "UNKNOWN";
+    });
+  }
+  return undefined;
 }
 
 export function syncKeyString(

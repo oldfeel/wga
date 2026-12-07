@@ -11,6 +11,28 @@ import type { SnapshotPayload } from "../types";
 import Paperdoll from "./Paperdoll";
 import TalentPanel from "./TalentPanel";
 
+function questMetaBits(q: NonNullable<SnapshotPayload["quests"]>[number]) {
+  const bits: string[] = [];
+  if (q.level != null) bits.push(`Lv${q.level}`);
+  if (q.is_elite) bits.push("精英");
+  if (q.is_dungeon) bits.push("地下城");
+  else if (q.tag) {
+    const t = String(q.tag);
+    const u = t.toUpperCase();
+    if (
+      !u.includes("ELITE") &&
+      !u.includes("DUNGEON") &&
+      t !== "精英" &&
+      t !== "地下城" &&
+      t !== "副本"
+    ) {
+      bits.push(t);
+    }
+  }
+  if (q.is_complete) bits.push("已完成");
+  return bits.join(" · ");
+}
+
 class SnapBoundary extends Component<
   { epoch: number; children: ReactNode },
   { error: string }
@@ -52,6 +74,7 @@ export default function SnapshotView({
   epoch: number;
 }) {
   const [tabKey, setTabKey] = useState("");
+  const [openQuest, setOpenQuest] = useState<string | null>(null);
   const tabs = useMemo(() => buildSnapTabs(payload), [payload]);
   const chosen = tabs.some((t) => t.key === tabKey) ? tabKey : defaultTabKey(payload, tabs);
   const current = tabs.find((t) => t.key === chosen) || tabs[0];
@@ -169,23 +192,38 @@ export default function SnapshotView({
             </h3>
             <ul className="plain-list quest-list">
               {quests.length ? (
-                quests.map((q, i) => (
-                  <li key={`${q.quest_id ?? q.title}-${i}`}>
-                    <strong>
-                      {text(q.title)}
-                      {q.is_complete ? " · 已完成" : ""}
-                    </strong>
-                    <div className="muted">
-                      {q.level != null ? `Lv${q.level}` : ""}
-                      {q.quest_id != null ? ` · #${q.quest_id}` : ""}
-                    </div>
-                    {(q.objectives || []).map((o, j) => (
-                      <div className="muted" key={j}>
-                        {o.finished ? "✓" : "·"} {text(o.text)}
-                      </div>
-                    ))}
-                  </li>
-                ))
+                quests.map((q, i) => {
+                  const key = `${q.quest_id ?? q.title}-${i}`;
+                  const meta = questMetaBits(q);
+                  const objs = q.objectives || [];
+                  const expanded = openQuest === key;
+                  return (
+                    <li key={key}>
+                      <button
+                        type="button"
+                        className="quest-row"
+                        onClick={() =>
+                          setOpenQuest((cur) => (cur === key ? null : key))
+                        }
+                        title={objs.length ? "点击展开目标" : undefined}
+                      >
+                        <span className="quest-title">{text(q.title)}</span>
+                        {meta ? (
+                          <span className="quest-meta muted">{meta}</span>
+                        ) : null}
+                      </button>
+                      {expanded && objs.length > 0 ? (
+                        <div className="quest-detail">
+                          {objs.map((o, j) => (
+                            <div className="muted" key={j}>
+                              {o.finished ? "✓" : "·"} {text(o.text)}
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+                    </li>
+                  );
+                })
               ) : (
                 <li className="muted">无任务（需插件 0.1.1+）</li>
               )}

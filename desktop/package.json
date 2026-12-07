@@ -15,9 +15,12 @@
     "@emotion/styled": "11.14.0",
     "@mui/icons-material": "9.6.0",
     "@mui/material": "9.6.0",
+    "@mui/x-date-pickers": "^9.19.0",
     "@tauri-apps/api": "^2.2.0",
+    "@tauri-apps/plugin-autostart": "^2.2.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",
     "@wga/ui": "*",
+    "dayjs": "^1.11.23",
     "react": "19.0.0",
     "react-dom": "19.0.0",
     "react-router-dom": "^7.1.1"
