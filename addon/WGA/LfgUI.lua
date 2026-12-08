@@ -81,9 +81,13 @@ local MAX_RESULT_ROWS = 40 -- 列表最多保留条数
 local PAINT_BATCH_SIZE = 10 -- 每帧只画 10 条，避免一次卡死
 local PAINT_BATCH_GAP = 0.02
 local RESULT_ROW_H = 64
+local RESULT_ROW_H_SINGLE = 40 -- 无说明时单行
+local RESULT_ROW_GAP = 4
 local TOOL_H = 26
 local TOOL_ROW = 40
 local FILTER_W = 268
+local ACTIVITY_MENU_ROW_H = 28
+local ACTIVITY_MENU_VISIBLE = 12 -- 默认一次能看见 12 个地下城（50+ 共 12 本）
 -- 前向声明：collectResults / 绘制会用到
 local isQuestOrZoneCategory
 local levelBandText
@@ -91,6 +95,7 @@ local collectListingMembers
 local currentCategory
 local listingStats
 local rowPassesAdvancedFilter
+local rowShownText
 local paintResults
 local doSearch
 local cancelPaintBatch
@@ -123,23 +128,300 @@ local function bareName(name)
   return (name:match("^([^%-]+)") or name):gsub("%s+", "")
 end
 
+-- 无个人职责时的可编辑模板；有职责时走「(本地)职业 职责 等级级.」
+local DEFAULT_WHISPER_TEMPLATE = "{class} {level}级."
+-- 旧版默认句，启动时强制迁到新模板
+local LEGACY_WHISPER_TEMPLATES = {
+  ["你好，我是 {class} {level} 级，能打 {role}，想加入你们的 {activity}"] = true,
+  ["你好，我是 {class} {level}级，能打 {role}，想加入你们的 {activity}"] = true,
+}
+
+local function stripLocalPrefix(text)
+  text = tostring(text or "")
+  return (text:match("^本地(.*)$")) or text
+end
+
+-- 勾选本地时模板前加「本地」（无空格）；取消则去掉前缀
+local function applyLocalPrefix(text, on)
+  text = stripLocalPrefix(text)
+  if on then
+    return "本地" .. text
+  end
+  return text
+end
+
+local function currentCharKey()
+  local name = ""
+  if type(UnitName) == "function" then
+    local ok, n = pcall(UnitName, "player")
+    if ok and type(n) == "string" then name = n end
+  end
+  name = (name:match("^([^%-]+)") or name):gsub("%s+", "")
+  if name == "" then return "unknown" end
+  local realm = ""
+  if type(GetNormalizedRealmName) == "function" then
+    local ok, r = pcall(GetNormalizedRealmName)
+    if ok and type(r) == "string" then realm = r end
+  end
+  if realm == "" and type(GetRealmName) == "function" then
+    local ok, r = pcall(GetRealmName)
+    if ok and type(r) == "string" then realm = r end
+  end
+  realm = tostring(realm or ""):gsub("%s+", "")
+  if realm ~= "" then
+    return string.lower(name .. "-" .. realm)
+  end
+  return string.lower(name)
+end
+
+local BUILTIN_AD_WORDS = {
+  "金团", "G团", "g团", "找老板", "老板来",
+  "装备不分", "不分装备", "工资团", "包车", "躺尸",
+}
+-- 自定义正则默认示例（首次 / 空列表时写入，可移除）
+local DEFAULT_AD_PATTERNS = {
+  "躺尸",
+  "老板",
+  "[Gg]团",
+}
+local AD_PATTERNS_SEED_VER = 4
+
+local function isLegacyDefaultAdPatterns(src)
+  return src == ""
+    or src == "装备.-不分"
+    or src == "装备.-不分\n找老板\n[Gg]团"
+    or src == "躺尸\n老板\n[Gg]团"
+end
+
+local cachedAdPatterns
+local cachedAdPatternsSrc
+
 local function ensureDb()
   WGADB = type(WGADB) == "table" and WGADB or {}
   WGADB.lfg = type(WGADB.lfg) == "table" and WGADB.lfg or {}
   WGADB.lfg.contacted = type(WGADB.lfg.contacted) == "table" and WGADB.lfg.contacted or {}
-  WGADB.lfg.whisper_template = type(WGADB.lfg.whisper_template) == "string"
-    and WGADB.lfg.whisper_template
-    or "你好，我是 {class} {level} 级，能打 {role}，想加入你们的 {activity}"
-  if WGADB.lfg.whisper_local == nil then
-    WGADB.lfg.whisper_local = false
-  else
-    WGADB.lfg.whisper_local = WGADB.lfg.whisper_local and true or false
-  end
-  WGADB.lfg.whisper_duties = type(WGADB.lfg.whisper_duties) == "table" and WGADB.lfg.whisper_duties or {}
+  WGADB.lfg.by_char = type(WGADB.lfg.by_char) == "table" and WGADB.lfg.by_char or {}
   WGADB.lfg.activities = type(WGADB.lfg.activities) == "table" and WGADB.lfg.activities or {}
   WGADB.lfg.activity_names = type(WGADB.lfg.activity_names) == "table" and WGADB.lfg.activity_names or {}
   WGADB.lfg.filter = type(WGADB.lfg.filter) == "table" and WGADB.lfg.filter or {}
+  if WGADB.lfg.block_ads == nil then
+    WGADB.lfg.block_ads = true
+  else
+    WGADB.lfg.block_ads = WGADB.lfg.block_ads and true or false
+  end
+  if type(WGADB.lfg.ad_patterns) ~= "string" then
+    WGADB.lfg.ad_patterns = ""
+  end
+  -- 空列表 / 旧默认时写入示例（用户自改内容不覆盖）
+  if WGADB.lfg.ad_patterns_seed_v ~= AD_PATTERNS_SEED_VER then
+    WGADB.lfg.ad_patterns_seed_v = AD_PATTERNS_SEED_VER
+    WGADB.lfg.ad_patterns_inited = true
+    if isLegacyDefaultAdPatterns(WGADB.lfg.ad_patterns) then
+      WGADB.lfg.ad_patterns = table.concat(DEFAULT_AD_PATTERNS, "\n")
+    end
+  end
+  WGADB.lfg.blacklist = type(WGADB.lfg.blacklist) == "table" and WGADB.lfg.blacklist or {}
   return WGADB.lfg
+end
+
+local function refreshAdPatternsCache(force)
+  local db = ensureDb()
+  local src = type(db.ad_patterns) == "string" and db.ad_patterns or ""
+  if not force and cachedAdPatterns and cachedAdPatternsSrc == src then
+    return cachedAdPatterns
+  end
+  local list = {}
+  for line in (src .. "\n"):gmatch("(.-)\n") do
+    local pat = (line:match("^%s*(.-)%s*$")) or ""
+    if pat ~= "" then
+      list[#list + 1] = pat
+    end
+  end
+  cachedAdPatterns = list
+  cachedAdPatternsSrc = src
+  return list
+end
+
+local function setAdPatternsList(list)
+  local lines = {}
+  if type(list) == "table" then
+    for _, pat in ipairs(list) do
+      pat = tostring(pat or ""):match("^%s*(.-)%s*$") or ""
+      if pat ~= "" then
+        lines[#lines + 1] = pat
+      end
+    end
+  end
+  ensureDb().ad_patterns = table.concat(lines, "\n")
+  refreshAdPatternsCache(true)
+  return lines
+end
+
+local function addAdPattern(pat)
+  pat = tostring(pat or ""):match("^%s*(.-)%s*$") or ""
+  if pat == "" then return false, "empty" end
+  local list = {}
+  for _, p in ipairs(refreshAdPatternsCache()) do
+    if p == pat then return false, "dup" end
+    list[#list + 1] = p
+  end
+  list[#list + 1] = pat
+  setAdPatternsList(list)
+  return true
+end
+
+local function removeAdPattern(pat)
+  pat = tostring(pat or ""):match("^%s*(.-)%s*$") or ""
+  if pat == "" then return false end
+  local list, hit = {}, false
+  for _, p in ipairs(refreshAdPatternsCache()) do
+    if p == pat and not hit then
+      hit = true
+    else
+      list[#list + 1] = p
+    end
+  end
+  if not hit then return false end
+  setAdPatternsList(list)
+  return true
+end
+
+local function blacklistAddedAt(v)
+  if type(v) == "number" then return v end
+  if v then return 0 end
+  return nil
+end
+
+local function isBlacklisted(leader)
+  local key = bareName(leader):lower()
+  if key == "" then return false end
+  local bl = ensureDb().blacklist
+  return type(bl) == "table" and blacklistAddedAt(bl[key]) ~= nil
+end
+
+local function blacklistCount()
+  local n = 0
+  local bl = ensureDb().blacklist
+  if type(bl) == "table" then
+    for _, v in pairs(bl) do
+      if blacklistAddedAt(v) ~= nil then n = n + 1 end
+    end
+  end
+  return n
+end
+
+local function sortedBlacklistNames()
+  local entries = {}
+  local bl = ensureDb().blacklist
+  if type(bl) == "table" then
+    for k, v in pairs(bl) do
+      local t = blacklistAddedAt(v)
+      if t ~= nil and type(k) == "string" and k ~= "" then
+        entries[#entries + 1] = { name = k, t = t }
+      end
+    end
+  end
+  table.sort(entries, function(a, b)
+    if a.t ~= b.t then return a.t > b.t end
+    return a.name < b.name
+  end)
+  local names = {}
+  for i = 1, #entries do
+    names[i] = entries[i].name
+  end
+  return names
+end
+
+local function addBlacklist(leader)
+  local key = bareName(leader):lower()
+  if key == "" then return false, "" end
+  local now = (type(time) == "function" and time()) or 0
+  ensureDb().blacklist[key] = now
+  return true, key
+end
+
+local function removeBlacklist(name)
+  local key = bareName(name):lower()
+  if key == "" then return false, "" end
+  local bl = ensureDb().blacklist
+  if blacklistAddedAt(bl[key]) ~= nil then
+    bl[key] = nil
+    return true, key
+  end
+  return false, key
+end
+
+local function clearBlacklist()
+  ensureDb().blacklist = {}
+end
+
+local function matchesAdFilter(row)
+  local blob = ""
+  if rowShownText then
+    blob = rowShownText(row) or ""
+  end
+  if type(blob) ~= "string" or blob == "" then
+    blob = tostring((row and row.leader) or "")
+  end
+  for _, word in ipairs(BUILTIN_AD_WORDS) do
+    if blob:find(word, 1, true) then
+      return true
+    end
+  end
+  for _, pat in ipairs(refreshAdPatternsCache()) do
+    local ok, found = pcall(string.find, blob, pat)
+    if ok and found then
+      return true
+    end
+  end
+  return false
+end
+
+local function rowPassesAllFilters(row)
+  if row.selfParty == 1 then return true end
+  if isBlacklisted(row.leader) then return false end
+  if ensureDb().block_ads and matchesAdFilter(row) then return false end
+  return rowPassesAdvancedFilter(row)
+end
+
+-- 密语模板 / 本地 / 职责：按角色分开存
+local function ensureWhisperDb()
+  local root = ensureDb()
+  local key = currentCharKey()
+  local c = root.by_char[key]
+  if type(c) ~= "table" then
+    c = {}
+    -- 账号级旧字段迁入当前角色（仅首次）
+    if type(root.whisper_template) == "string" and root.whisper_template ~= "" then
+      c.whisper_template = root.whisper_template
+    end
+    if root.whisper_local ~= nil then
+      c.whisper_local = root.whisper_local and true or false
+    end
+    if type(root.whisper_duties) == "table" then
+      local duties = {}
+      for k, v in pairs(root.whisper_duties) do
+        if type(k) == "string" and v then
+          duties[k] = true
+        elseif type(v) == "string" then
+          duties[v] = true
+        end
+      end
+      c.whisper_duties = duties
+    end
+    root.by_char[key] = c
+  end
+  local tpl = c.whisper_template
+  if type(tpl) ~= "string" or tpl == "" or LEGACY_WHISPER_TEMPLATES[tpl] then
+    c.whisper_template = DEFAULT_WHISPER_TEMPLATE
+  end
+  if c.whisper_local == nil then
+    c.whisper_local = false
+  else
+    c.whisper_local = c.whisper_local and true or false
+  end
+  c.whisper_duties = type(c.whisper_duties) == "table" and c.whisper_duties or {}
+  return c
 end
 
 local picksLoaded = false
@@ -149,6 +431,9 @@ local function saveLfgPicks()
   db.category_id = selectedCategoryId
   db.level_only = levelOnly and true or false
   db.filter_open = filterOpen and true or false
+  if type(db.filter_tab) ~= "string" or (db.filter_tab ~= "filter" and db.filter_tab ~= "ads" and db.filter_tab ~= "blacklist") then
+    db.filter_tab = "filter"
+  end
   local acts, names = {}, {}
   for id, on in pairs(selectedActivities) do
     if on then
@@ -179,11 +464,30 @@ local function saveLfgPicks()
     minMemberLevel = tonumber(lfgFilter.minMemberLevel) or 0,
     maxMemberLevel = tonumber(lfgFilter.maxMemberLevel) or 0,
   }
-  -- 设置：本地密语 + 个人职责
-  db.whisper_local = db.whisper_local and true or false
+  -- 广告过滤 / 黑名单（账号级）
+  db.block_ads = db.block_ads and true or false
+  if type(db.ad_patterns) ~= "string" then
+    db.ad_patterns = ""
+  end
+  local bl = {}
+  if type(db.blacklist) == "table" then
+    for k, v in pairs(db.blacklist) do
+      if type(k) == "string" and k ~= "" then
+        local t = blacklistAddedAt(v)
+        if t ~= nil then
+          bl[bareName(k):lower()] = t
+        end
+      end
+    end
+  end
+  db.blacklist = bl
+  refreshAdPatternsCache(true)
+  -- 密语设置按角色存
+  local wdb = ensureWhisperDb()
+  wdb.whisper_local = wdb.whisper_local and true or false
   local duties = {}
-  if type(db.whisper_duties) == "table" then
-    for k, v in pairs(db.whisper_duties) do
+  if type(wdb.whisper_duties) == "table" then
+    for k, v in pairs(wdb.whisper_duties) do
       if type(k) == "string" and v then
         duties[k] = true
       elseif type(v) == "string" then
@@ -191,7 +495,7 @@ local function saveLfgPicks()
       end
     end
   end
-  db.whisper_duties = duties
+  wdb.whisper_duties = duties
 end
 
 local function loadLfgPicks()
@@ -246,12 +550,7 @@ local function loadLfgPicks()
       lfgFilter.maxMemberLevel = math.max(0, math.floor(tonumber(f.maxMemberLevel) or 0))
     end
   end
-  if db.whisper_local ~= nil then
-    db.whisper_local = db.whisper_local and true or false
-  end
-  if type(db.whisper_duties) ~= "table" then
-    db.whisper_duties = {}
-  end
+  ensureWhisperDb()
 end
 
 local function syncFilterPanelUI(fp)
@@ -274,7 +573,7 @@ local function syncFilterPanelUI(fp)
     end
   end
   if fp.dutyButtons then
-    local duties = ensureDb().whisper_duties
+    local duties = ensureWhisperDb().whisper_duties
     for label, b in pairs(fp.dutyButtons) do
       if b.SetSelected then
         b:SetSelected(type(duties) == "table" and duties[label] and true or false)
@@ -282,7 +581,15 @@ local function syncFilterPanelUI(fp)
     end
   end
   if fp.localCheck and fp.localCheck.SetChecked then
-    fp.localCheck:SetChecked(ensureDb().whisper_local and true or false)
+    fp.localCheck:SetChecked(ensureWhisperDb().whisper_local and true or false)
+  end
+  if fp.whisperBox then
+    local wdb = ensureWhisperDb()
+    local tpl = wdb.whisper_template
+    if type(tpl) ~= "string" or tpl == "" then tpl = DEFAULT_WHISPER_TEMPLATE end
+    tpl = applyLocalPrefix(tpl, wdb.whisper_local)
+    wdb.whisper_template = tpl
+    fp.whisperBox:SetText(tpl)
   end
   if fp.minLevelBox then
     local v = tonumber(lfgFilter.minMemberLevel) or 0
@@ -291,6 +598,17 @@ local function syncFilterPanelUI(fp)
   if fp.maxLevelBox then
     local v = tonumber(lfgFilter.maxMemberLevel) or 0
     fp.maxLevelBox:SetText(v > 0 and tostring(v) or "")
+  end
+  if fp.blockAdsCheck and fp.blockAdsCheck.SetChecked then
+    fp.blockAdsCheck:SetChecked(ensureDb().block_ads and true or false)
+  end
+  if fp.refreshAdPatternsList then
+    fp.refreshAdPatternsList()
+  end
+  if fp.refreshBlacklistList then
+    fp.refreshBlacklistList()
+  elseif fp.blacklistCount then
+    fp.blacklistCount:SetText("黑名单 " .. tostring(blacklistCount()) .. " 人")
   end
 end
 
@@ -323,8 +641,7 @@ local function whisperDutyOptions()
 end
 
 local function selectedWhisperDuties()
-  local db = ensureDb()
-  local selected = db.whisper_duties
+  local selected = ensureWhisperDb().whisper_duties
   local set = {}
   if type(selected) == "table" then
     for k, v in pairs(selected) do
@@ -343,8 +660,8 @@ local function selectedWhisperDuties()
 end
 
 local function setWhisperDuty(label, on)
-  local db = ensureDb()
-  db.whisper_duties[label] = on and true or nil
+  local wdb = ensureWhisperDb()
+  wdb.whisper_duties[label] = on and true or nil
 end
 
 local function apiReady()
@@ -407,26 +724,48 @@ local function listCategories()
   return out
 end
 
+local function activityNameById(id)
+  local label = tostring(id or "")
+  if type(C_LFGList.GetActivityInfoTable) == "function" then
+    local info = C_LFGList.GetActivityInfoTable(id)
+    if type(info) == "table" then
+      label = info.fullName or info.shortName or label
+    end
+  elseif type(C_LFGList.GetActivityFullName) == "function" then
+    local full = C_LFGList.GetActivityFullName(id)
+    if full and full ~= "" then label = full end
+  end
+  return label
+end
+
+local function activityNamesList(activityIDs)
+  local names = {}
+  if type(activityIDs) ~= "table" then return names end
+  for i = 1, #activityIDs do
+    local label = activityNameById(activityIDs[i])
+    if label and label ~= "" then
+      names[#names + 1] = label
+    end
+  end
+  return names
+end
+
+-- 列表行用：最多 3 个，其余缩写
 local function activityLabel(activityIDs)
   if type(activityIDs) ~= "table" or #activityIDs == 0 then return "自定义" end
-  local names = {}
-  for i = 1, math.min(3, #activityIDs) do
-    local id = activityIDs[i]
-    local label = tostring(id)
-    if type(C_LFGList.GetActivityInfoTable) == "function" then
-      local info = C_LFGList.GetActivityInfoTable(id)
-      if type(info) == "table" then
-        label = info.fullName or info.shortName or label
-      end
-    elseif type(C_LFGList.GetActivityFullName) == "function" then
-      local full = C_LFGList.GetActivityFullName(id)
-      if full and full ~= "" then label = full end
-    end
-    names[#names + 1] = label
+  local names = activityNamesList(activityIDs)
+  if #names == 0 then return "自定义" end
+  if #names <= 3 then
+    return table.concat(names, " / ")
   end
-  local s = table.concat(names, " / ")
-  if #activityIDs > 3 then s = s .. " +" .. tostring(#activityIDs - 3) end
-  return s
+  return table.concat({ names[1], names[2], names[3] }, " / ") .. " +" .. tostring(#names - 3)
+end
+
+-- 提示框用：全部地下城名
+local function activityLabelFull(activityIDs)
+  local names = activityNamesList(activityIDs)
+  if #names == 0 then return "自定义" end
+  return table.concat(names, " / ")
 end
 
 local function playstyleLabel(result)
@@ -494,8 +833,20 @@ local function safeComment(result, rid)
   return comment
 end
 
+-- 提示框用：完整说明，不截断（标题名 + 说明都保留）
+local function fullComment(result, rid)
+  if not result then return "" end
+  local name, comment = listingNameComment(rid, result)
+  if name ~= "" and comment ~= "" and name ~= comment then
+    return name .. "\n" .. comment
+  end
+  if comment ~= "" then return comment end
+  if name ~= "" then return name end
+  return ""
+end
+
 --- 与列表上实际画出的文字一致，只在这份明文里过滤
-local function rowShownText(row)
+rowShownText = function(row)
   if not row then return "" end
   local info = revealListing(row.id, row.info)
   if info then row.info = info end
@@ -865,27 +1216,31 @@ local function markContacted(leaderName)
 end
 
 local function buildWhisper(result)
-  local db = ensureDb()
+  local wdb = ensureWhisperDb()
   local class, role, level = myClassRoleLevel()
   level = tonumber(level) or 0
+  class = tostring(class or "")
   local duties = selectedWhisperDuties()
+  -- 有职责：本地法师 冰法 46级.  /  法师 冰法 46级.
   if #duties > 0 then
-    if db.whisper_local then
-      -- 本地骑士,防骑,惩戒. 45级
-      return string.format(
-        "本地%s,%s. %d级",
-        tostring(class or ""),
-        table.concat(duties, ","),
-        level
-      )
+    local parts = {}
+    if wdb.whisper_local then
+      parts[#parts + 1] = "本地" .. class
+    else
+      parts[#parts + 1] = class
     end
-    -- 防骑 惩戒, 45 级
-    return string.format("%s, %d 级", table.concat(duties, " "), level)
+    for _, d in ipairs(duties) do
+      parts[#parts + 1] = d
+    end
+    parts[#parts + 1] = tostring(level) .. "级."
+    return table.concat(parts, " ")
   end
-  if db.whisper_local then
-    return string.format("本地%s,等级%d", tostring(class or ""), level)
+  -- 无职责：用输入框模板（勾选本地时模板前已带「本地」）
+  local tpl = wdb.whisper_template
+  if type(tpl) ~= "string" or tpl == "" then
+    tpl = DEFAULT_WHISPER_TEMPLATE
   end
-  local tpl = db.whisper_template or ""
+  tpl = applyLocalPrefix(tpl, wdb.whisper_local)
   local activity = activityLabel(result and result.activityIDs)
   local map = {
     class = class,
@@ -974,8 +1329,8 @@ local function collectResults()
   end
   local kept = {}
   for _, row in ipairs(rows) do
-    -- 自己的队伍不过滤掉，始终留在列表里
-    if row.selfParty == 1 or rowPassesAdvancedFilter(row) then
+    -- 自己的队伍始终保留；其余走黑名单 / 广告 / 高级筛选
+    if rowPassesAllFilters(row) then
       kept[#kept + 1] = row
     end
   end
@@ -1183,12 +1538,12 @@ local function listSelectableActivities()
     end
   end
   table.sort(out, function(a, b)
-    -- 地下城 / 任务地图都按推荐等级升序
+    -- 地下城 / 任务地图都按推荐等级倒序
     if (a.minLevel or 0) ~= (b.minLevel or 0) then
-      return (a.minLevel or 0) < (b.minLevel or 0)
+      return (a.minLevel or 0) > (b.minLevel or 0)
     end
     if (a.maxLevel or 0) ~= (b.maxLevel or 0) then
-      return (a.maxLevel or 0) < (b.maxLevel or 0)
+      return (a.maxLevel or 0) > (b.maxLevel or 0)
     end
     return tostring(a.rawName or a.name) < tostring(b.rawName or b.name)
   end)
@@ -1259,12 +1614,47 @@ listingStats = function(row)
   return st
 end
 
+-- 按活动人数推职责编制：5 人 1/1/3，10 人（黑石塔上层等）2/2/6
+local function expectedRoleSlots(row)
+  local wantT, wantH, wantD = 1, 1, 3
+  local maxP = 5
+  local ids = row and row.info and row.info.activityIDs
+  if type(ids) == "table" and ids[1] and type(C_LFGList.GetActivityInfoTable) == "function" then
+    local ok, ainfo = pcall(C_LFGList.GetActivityInfoTable, ids[1])
+    if ok and type(ainfo) == "table" then
+      maxP = tonumber(ainfo.maxNumPlayers) or maxP
+      local nm = tostring(ainfo.fullName or ainfo.shortName or "")
+      if nm:find("黑石塔上层", 1, true) or nm:find("Upper Blackrock", 1, true) then
+        maxP = math.max(maxP, 10)
+      end
+    end
+  end
+  if maxP >= 10 then
+    wantT, wantH, wantD = 2, 2, math.max(1, maxP - 4)
+    if maxP == 10 then wantD = 6 end
+  end
+  return wantT, wantH, wantD, maxP
+end
+
 rowPassesAdvancedFilter = function(row)
   local f = lfgFilter
   local st = listingStats(row)
-  local needTank = st.remTank ~= nil and st.remTank > 0 or (st.remTank == nil and st.tank < 1)
-  local needHeal = st.remHeal ~= nil and st.remHeal > 0 or (st.remHeal == nil and st.healer < 1)
-  local needDps = st.remDps ~= nil and st.remDps > 0 or (st.remDps == nil and true)
+  local wantT, wantH, wantD, maxP = expectedRoleSlots(row)
+  local needTank, needHeal, needDps
+  -- 10 人本按编制 2/2/6；5 人本优先 API 剩余槽，否则按 1/1/3
+  if maxP >= 10 then
+    needTank = st.tank < wantT
+    needHeal = st.healer < wantH
+    needDps = st.dps < wantD
+  elseif st.remTank ~= nil or st.remHeal ~= nil or st.remDps ~= nil then
+    needTank = (st.remTank ~= nil and st.remTank > 0) or (st.remTank == nil and st.tank < wantT)
+    needHeal = (st.remHeal ~= nil and st.remHeal > 0) or (st.remHeal == nil and st.healer < wantH)
+    needDps = (st.remDps ~= nil and st.remDps > 0) or (st.remDps == nil and st.dps < wantD)
+  else
+    needTank = st.tank < wantT
+    needHeal = st.healer < wantH
+    needDps = st.dps < wantD
+  end
   if f.needTank and not needTank then return false end
   if f.needHealer and not needHeal then return false end
   if f.needDps and not needDps then return false end
@@ -1654,12 +2044,18 @@ end
 
 local openActivityMenu
 
+local function activityMenuHeight(visibleRows)
+  local rows = math.max(1, tonumber(visibleRows) or ACTIVITY_MENU_VISIBLE)
+  -- 顶栏约 40 + 滚动区内边距 8 + 底边 8
+  return 40 + rows * ACTIVITY_MENU_ROW_H + 16
+end
+
 local function ensureActivityMenu()
   if activityMenu then return activityMenu end
   local menu = Widgets:Panel(UIParent, "WGALfgActivityMenu")
   menu:SetFrameStrata("FULLSCREEN_DIALOG")
   menu:SetFrameLevel(600)
-  menu:SetSize(280, 360)
+  menu:SetSize(280, activityMenuHeight(ACTIVITY_MENU_VISIBLE))
   menu:EnableMouse(true)
   menu:Hide()
   menu.rows = {}
@@ -1695,7 +2091,8 @@ local function ensureActivityMenu()
       openActivityMenu(lfgPanel)
     end
   end)
-  menu.scroll = Widgets:ScrollArea(menu, 260, 300)
+  local scrollH = ACTIVITY_MENU_VISIBLE * ACTIVITY_MENU_ROW_H + 8
+  menu.scroll = Widgets:ScrollArea(menu, 260, scrollH)
   menu.scroll:SetPoint("TOPLEFT", 8, -40)
   menu.scroll:SetPoint("BOTTOMRIGHT", -8, 8)
   menu._measure = menu:CreateFontString(nil, "ARTWORK", "GameFontNormal")
@@ -1788,7 +2185,7 @@ openActivityMenu = function(p)
       row.label:SetPoint("RIGHT", -10, 0)
     end
     row:ClearAllPoints()
-    row:SetPoint("TOPLEFT", 4, -((i - 1) * 28))
+    row:SetPoint("TOPLEFT", 4, -((i - 1) * ACTIVITY_MENU_ROW_H))
     row:SetWidth(rowW)
     row:SetHeight(24)
     row._actId = act.id
@@ -1812,8 +2209,10 @@ openActivityMenu = function(p)
     row:Show()
   end
   for i = #acts + 1, #menu.rows do menu.rows[i]:Hide() end
+  local visibleRows = math.min(ACTIVITY_MENU_VISIBLE, math.max(1, #acts))
+  menu:SetHeight(activityMenuHeight(visibleRows))
   if menu.scroll.SetContentHeight then
-    menu.scroll:SetContentHeight(math.max(28, #acts * 28))
+    menu.scroll:SetContentHeight(math.max(ACTIVITY_MENU_ROW_H, #acts * ACTIVITY_MENU_ROW_H))
   end
   menu:ClearAllPoints()
   menu:SetPoint("TOPLEFT", p.actBtn, "BOTTOMLEFT", 0, -4)
@@ -1885,6 +2284,77 @@ local function setLfgLoading(p, on)
   end
 end
 
+local function showLfgRowTooltip(owner, row)
+  if not owner or not row then return end
+  local members = collectListingMembers(row.id, row.info)
+  -- 再标一次队长，避免悬停时漏掉队长图标
+  local leaderKey = bareName(row.leader or (row.info and row.info.leaderName) or ""):lower()
+  if leaderKey ~= "" then
+    local marked = false
+    for _, m in ipairs(members) do
+      local key = bareName(publicString(m.namePlain or m.name) or ""):lower()
+      if key ~= "" and key == leaderKey then
+        m.isHost = true
+        marked = true
+      end
+    end
+    if not marked then
+      for _, m in ipairs(members) do
+        if m.isHost then
+          marked = true
+          break
+        end
+      end
+    end
+    if not marked and #members > 0 then
+      members[1].isHost = true
+    end
+  end
+  local info = row.info
+  local n = math.max(#members, tonumber(info and info.numMembers) or 0)
+  local actNames = activityNamesList(info and info.activityIDs)
+  local head = string.format("队伍 · %d 人", n)
+  local preLines = {}
+  if #actNames > 0 then
+    preLines[#preLines + 1] = { text = "活动", r = 0.7, g = 0.75, b = 0.8 }
+    for i = 1, #actNames do
+      preLines[#preLines + 1] = { text = "· " .. actNames[i], r = 1, g = 0.92, b = 0.7, wrap = true }
+    end
+  else
+    preLines[#preLines + 1] = { text = activityLabelFull(info and info.activityIDs), r = 1, g = 0.92, b = 0.7, wrap = true }
+  end
+  local ps = playstyleLabel(info)
+  if ps ~= "" then
+    preLines[#preLines + 1] = { text = "风格：" .. ps, r = 0.75, g = 0.8, b = 0.85 }
+  end
+  local req = tonumber(info and info.requiredItemLevel) or 0
+  if req > 0 then
+    preLines[#preLines + 1] = { text = "装等≥" .. tostring(math.floor(req)), r = 0.75, g = 0.8, b = 0.85 }
+  end
+  local note = fullComment(info, row.id)
+  local rawNote = info and info.comment
+  local hasSecretNote = rawNote and rawNote ~= "" and publicString(rawNote) == ""
+  if note ~= "" then
+    preLines[#preLines + 1] = { text = "说明", r = 0.7, g = 0.75, b = 0.8 }
+    preLines[#preLines + 1] = { text = note, r = 0.9, g = 0.9, b = 0.9, wrap = true }
+  elseif hasSecretNote then
+    preLines[#preLines + 1] = { text = "说明", r = 0.7, g = 0.75, b = 0.8 }
+    preLines[#preLines + 1] = { text = rawNote, secret = true, wrap = true }
+  end
+  if WGA.MemberPaint and WGA.MemberPaint.showDualListingTooltip then
+    WGA.MemberPaint.showDualListingTooltip(owner, {
+      title = head,
+      leftLines = preLines,
+      members = members,
+    })
+    return
+  end
+  if WGA.MemberPaint and WGA.MemberPaint.showMembersListTooltip then
+    WGA.MemberPaint.showMembersListTooltip(owner, members, head, "ANCHOR_CURSOR", { preLines = preLines })
+    return
+  end
+end
+
 local function ensureResultLine(p, i, listW)
   local line = resultLines[i]
   if line then return line end
@@ -1893,6 +2363,18 @@ local function ensureResultLine(p, i, listW)
     selectedResultId = self._rid
     paintResults(p, { immediate = true })
   end)
+  -- 弹框由 MemberPaint 双列 tip 的 OnUpdate 在移出/关面板时关闭，避免 OnLeave 抢跑闪退
+  if line.HookScript then
+    line:HookScript("OnEnter", function(self)
+      if self._row then showLfgRowTooltip(self, self._row) end
+    end)
+  else
+    local prevEnter = line:GetScript("OnEnter")
+    line:SetScript("OnEnter", function(self, ...)
+      if prevEnter then prevEnter(self, ...) end
+      if self._row then showLfgRowTooltip(self, self._row) end
+    end)
+  end
   line.whisperBtn = Widgets:Button(line, "密语", 48, 22)
   line.whisperBtn:SetContained(true)
   line.whisperBtn:SetPoint("RIGHT", -8, 0)
@@ -1911,9 +2393,28 @@ local function ensureResultLine(p, i, listW)
       paintResults(p, { immediate = true })
     end
   end)
+  line.blockBtn = Widgets:Button(line, "拉黑", 48, 22)
+  line.blockBtn:SetPoint("RIGHT", line.whisperBtn, "LEFT", -4, 0)
+  line.blockBtn:Hide()
+  line.blockBtn:SetScript("OnClick", function(self)
+    local parent = self:GetParent()
+    local r = parent and parent._row
+    local name = r and r.leader
+    if not name or name == "" then
+      print("|cffff6666WGA|r 无法拉黑：队长名为空")
+      return
+    end
+    local ok, key = addBlacklist(name)
+    if ok then
+      saveLfgPicks()
+      print("|cff33ff99WGA|r 已拉黑 " .. tostring(key))
+      if p.filterPanel then syncFilterPanelUI(p.filterPanel) end
+      paintResults(p, { immediate = true })
+    end
+  end)
   line.inviteBtn = Widgets:Button(line, "邀请", 48, 22)
   line.inviteBtn:SetContained(true)
-  line.inviteBtn:SetPoint("RIGHT", line.whisperBtn, "LEFT", -4, 0)
+  line.inviteBtn:SetPoint("RIGHT", line.blockBtn, "LEFT", -4, 0)
   line.inviteBtn:Hide()
   line.inviteBtn:SetScript("OnClick", function(self)
     local parent = self:GetParent()
@@ -1942,13 +2443,32 @@ local function ensureResultLine(p, i, listW)
   return line
 end
 
-local function paintOneResultRow(p, row, i, listW)
+local function rowHasListingNote(row)
+  if not row then return false, "" end
+  local info = row.info
+  local name, comment = listingNameComment(row.id, info)
+  local note = comment
+  if note == "" then note = name end
+  if note ~= "" then return true, note end
+  local raw = info and info.comment
+  if raw and raw ~= "" and publicString(raw) == "" then
+    return true, raw
+  end
+  return false, ""
+end
+
+-- 返回本行占用高度（含间距），yTop 为当前顶部偏移（负数坐标系）
+local function paintOneResultRow(p, row, i, listW, yTop)
   local line = ensureResultLine(p, i, listW)
-  line:SetHeight(RESULT_ROW_H)
+  local hasNote, noteText = rowHasListingNote(row)
+  local rowH = hasNote and RESULT_ROW_H or RESULT_ROW_H_SINGLE
+  yTop = yTop or 0
+  line:SetHeight(rowH)
   line._rid = row.id
   line._row = row
+  line._rowH = rowH
   line:ClearAllPoints()
-  line:SetPoint("TOPLEFT", 0, -((i - 1) * (RESULT_ROW_H + 4)))
+  line:SetPoint("TOPLEFT", 0, yTop)
   line:SetWidth(listW)
   local info = row.info
   local title = activityLabel(info.activityIDs)
@@ -1966,32 +2486,54 @@ local function paintOneResultRow(p, row, i, listW)
   if req > 0 then bits[#bits + 1] = "装等≥" .. tostring(math.floor(req)) end
   if row.selfParty == 1 then bits[#bits + 1] = "自己" end
   if row.contacted then bits[#bits + 1] = "已联系" end
-  local comment = safeComment(info, row.id)
-  if comment ~= "" then bits[#bits + 1] = comment end
-  line.title:SetText(title)
-  line.sub:SetText(#bits > 0 and table.concat(bits, " · ") or " ")
+  if #bits > 0 then
+    line.title:SetText(tostring(title) .. " · " .. table.concat(bits, " · "))
+  else
+    line.title:SetText(tostring(title))
+  end
   local members = collectListingMembers(row.id, info)
   local nMembers = tonumber(info and info.numMembers)
   if not nMembers or nMembers < 1 then nMembers = #members end
   local showWhisper = row.leader ~= ""
+  local showBlock = showWhisper and row.selfParty ~= 1
   -- 仅单人挂牌显示邀请（方便直接拉进自己队）
   local showInvite = showWhisper and row.selfParty ~= 1 and nMembers == 1
+  -- 按钮 / 职责图标与标题同一行置顶；有说明时另起一行
+  local btnTopY = hasNote and -7 or -9
   local rightPad = 8
   if line.whisperBtn then
     if showWhisper then
+      line.whisperBtn:ClearAllPoints()
+      line.whisperBtn:SetPoint("TOPRIGHT", -8, btnTopY)
       line.whisperBtn:Show()
       rightPad = rightPad + 56
     else
       line.whisperBtn:Hide()
     end
   end
+  if line.blockBtn then
+    if showBlock then
+      line.blockBtn:ClearAllPoints()
+      if showWhisper and line.whisperBtn then
+        line.blockBtn:SetPoint("TOPRIGHT", line.whisperBtn, "TOPLEFT", -4, 0)
+      else
+        line.blockBtn:SetPoint("TOPRIGHT", -8, btnTopY)
+      end
+      line.blockBtn:Show()
+      rightPad = rightPad + 52
+    else
+      line.blockBtn:Hide()
+    end
+  end
   if line.inviteBtn then
     if showInvite then
       line.inviteBtn:ClearAllPoints()
-      if showWhisper and line.whisperBtn then
-        line.inviteBtn:SetPoint("RIGHT", line.whisperBtn, "LEFT", -4, 0)
+      if showBlock and line.blockBtn then
+        line.inviteBtn:SetPoint("TOPRIGHT", line.blockBtn, "TOPLEFT", -4, 0)
+      elseif showWhisper and line.whisperBtn then
+        line.inviteBtn:SetPoint("TOPRIGHT", line.whisperBtn, "TOPLEFT", -4, 0)
       else
-        line.inviteBtn:SetPoint("RIGHT", -8, 0)
+        line.inviteBtn:SetPoint("TOPRIGHT", -8, btnTopY)
       end
       line.inviteBtn:Show()
       rightPad = rightPad + 52
@@ -1999,19 +2541,48 @@ local function paintOneResultRow(p, row, i, listW)
       line.inviteBtn:Hide()
     end
   end
-  local reserve = rightPad
+  local btnPad = rightPad
+  local titleReserve = btnPad
   if WGA.MemberPaint and WGA.MemberPaint.paintRowMembers then
-    reserve = WGA.MemberPaint.paintRowMembers(line, members, rightPad, { noBg = true }) or rightPad
+    titleReserve = WGA.MemberPaint.paintRowMembers(line, members, btnPad, {
+      noBg = true,
+      noMeta = true,
+      alignTop = true,
+    }) or btnPad
   end
   if line.title then
     line.title:ClearAllPoints()
-    line.title:SetPoint("TOPLEFT", 12, -8)
-    line.title:SetPoint("TOPRIGHT", -reserve, -8)
+    if hasNote then
+      line.title:SetPoint("TOPLEFT", 12, -8)
+      line.title:SetPoint("TOPRIGHT", -titleReserve, -8)
+    else
+      line.title:SetPoint("LEFT", 12, 0)
+      line.title:SetPoint("RIGHT", -titleReserve, 0)
+    end
+    line.title:SetHeight(16)
+    line.title:Show()
   end
   if line.sub then
-    line.sub:ClearAllPoints()
-    line.sub:SetPoint("BOTTOMLEFT", 12, 8)
-    line.sub:SetPoint("BOTTOMRIGHT", -reserve, 8)
+    if hasNote then
+      local plain = type(noteText) == "string" and noteText or ""
+      if plain ~= "" and publicString(plain) ~= "" then
+        line.sub:SetText(safeComment(info, row.id))
+      else
+        line.sub:SetText(" ")
+      end
+      line.sub:ClearAllPoints()
+      line.sub:SetPoint("BOTTOMLEFT", 12, 8)
+      line.sub:SetPoint("BOTTOMRIGHT", -btnPad, 8)
+      line.sub:SetHeight(14)
+      line.sub:Show()
+      local rawNote = info and info.comment
+      if rawNote and rawNote ~= "" and publicString(rawNote) == "" and line.sub.SetFormattedText then
+        pcall(line.sub.SetFormattedText, line.sub, "%s", rawNote)
+      end
+    else
+      line.sub:SetText("")
+      line.sub:Hide()
+    end
   end
   if line.SetSelected then line:SetSelected(row.id == selectedResultId) end
   local listed = rowShownText(row)
@@ -2019,13 +2590,8 @@ local function paintOneResultRow(p, row, i, listW)
     row._listed = listed
     listedText[row.id] = listed
   end
-  local rawNote = info and info.comment
-  if rawNote and rawNote ~= "" and publicString(rawNote) == "" and line.sub and line.sub.SetFormattedText then
-    local base = publicString(line.sub:GetText())
-    if base == "" then base = title end
-    pcall(line.sub.SetFormattedText, line.sub, "%s · %s", base, rawNote)
-  end
   line:Show()
+  return rowH + RESULT_ROW_GAP
 end
 
 local function updateResultStatus(p, rows, totalFound, shown)
@@ -2053,10 +2619,12 @@ local function paintResultBatches(p, rows, totalFound, startIdx, token)
   end
   local listW = (p.list.child and p.list.child:GetWidth()) or 700
   local stop = math.min(#rows, startIdx + PAINT_BATCH_SIZE - 1)
+  local yTop = p._paintYTop or 0
   for i = startIdx, stop do
-    paintOneResultRow(p, rows[i], i, listW)
+    yTop = yTop - paintOneResultRow(p, rows[i], i, listW, yTop)
   end
-  p.list:SetContentHeight(math.max(RESULT_ROW_H, #rows * (RESULT_ROW_H + 4)))
+  p._paintYTop = yTop
+  p.list:SetContentHeight(math.max(RESULT_ROW_H_SINGLE, -yTop))
   updateResultStatus(p, rows, totalFound, stop)
   -- 第一批出来就关转圈，后面几批后台继续补
   if startIdx == 1 then
@@ -2075,6 +2643,12 @@ local function paintResultBatches(p, rows, totalFound, startIdx, token)
   else
     nextBatch()
   end
+end
+
+-- 仅按当前筛选重画已有搜索结果，不重新向服务器拉取
+local function refilterLocalResults(p)
+  if not p or not p.list or not p:IsShown() then return end
+  paintResults(p, { immediate = true })
 end
 
 paintResults = function(p, opts)
@@ -2117,15 +2691,17 @@ paintResults = function(p, opts)
   end
   local immediate = opts.immediate or #rows <= PAINT_BATCH_SIZE
   if immediate then
+    local yTop = 0
     for i, row in ipairs(rows) do
-      paintOneResultRow(p, row, i, listW)
+      yTop = yTop - paintOneResultRow(p, row, i, listW, yTop)
     end
     for i = #rows + 1, #resultLines do resultLines[i]:Hide() end
-    p.list:SetContentHeight(math.max(RESULT_ROW_H, #rows * (RESULT_ROW_H + 4)))
+    p.list:SetContentHeight(math.max(RESULT_ROW_H_SINGLE, -yTop))
     updateResultStatus(p, rows, totalFound, #rows)
     setLfgLoading(p, false)
     return
   end
+  p._paintYTop = 0
   paintResultBatches(p, rows, totalFound, 1, token)
 end
 
@@ -2237,6 +2813,9 @@ function WGA.HideLfgPanel()
   searching = false
   cancelPaintBatch()
   hideLfgMenus()
+  if WGA.MemberPaint and WGA.MemberPaint.hideMemberTooltip then
+    WGA.MemberPaint.hideMemberTooltip()
+  end
   if lfgPanel then
     setRefreshEnabled(true)
     setLfgLoading(lfgPanel, false)
@@ -2268,6 +2847,11 @@ function WGA.MountLfgPanel(parent)
   p:SetPoint("TOPLEFT", Theme.sizes.inset, -(Theme.sizes.headerHeight + 8))
   p:SetPoint("BOTTOMRIGHT", -Theme.sizes.inset, Theme.sizes.inset)
   p:Hide()
+  p:HookScript("OnHide", function()
+    if WGA.MemberPaint and WGA.MemberPaint.hideMemberTooltip then
+      WGA.MemberPaint.hideMemberTooltip()
+    end
+  end)
 
   p.catBtn = Widgets:Button(p, "地下城", 120, TOOL_H)
   Widgets:AttachCaret(p.catBtn, 12)
@@ -2289,11 +2873,18 @@ function WGA.MountLfgPanel(parent)
     openActivityMenu(p)
   end)
 
-  p.filterBtn = Widgets:Button(p, "筛选", 64, TOOL_H)
+  p.filterBtn = Widgets:Button(p, "设置", 64, TOOL_H)
   p.filterBtn:SetScript("OnClick", function()
     hideLfgMenus()
     filterOpen = not filterOpen
-    if filterOpen then syncFilterPanelUI(p.filterPanel) end
+    if filterOpen then
+      local fp = p.filterPanel
+      if fp and fp.showFilterTab then
+        fp.showFilterTab((ensureDb().filter_tab) or "filter")
+      else
+        syncFilterPanelUI(fp)
+      end
+    end
     saveLfgPicks()
     layoutLfgBody(p)
   end)
@@ -2355,217 +2946,615 @@ function WGA.MountLfgPanel(parent)
   p.filterPanel:Hide()
 
   local fp = p.filterPanel
-  local title = Widgets:Text(fp, "body", "筛选", "text")
-  title:SetPoint("TOPLEFT", 12, -12)
-
-  local y = -36
-  local function sectionLabel(text)
-    local fs = Widgets:Text(fp, "small", text, "muted")
-    fs:SetPoint("TOPLEFT", 12, y)
-    y = y - 18
-    return fs
-  end
-  local function makeToggle(label, w, onClick)
-    local btn = Widgets:Button(fp, label, w or 78, 24)
-    btn:SetScript("OnClick", onClick)
-    return btn
+  local bodyW = FILTER_W - 16
+  local LABEL_LINE, LABEL_GAP, CONTENT_PAD = 14, 10, 8
+  -- Widgets:Input 纸面高度 = h+6；固定行高与按钮行一致，避免顶满挤掉边距
+  local INPUT_H, INPUT_PAPER_EXTRA, INPUT_ROW = 22, 6, 28
+  local INPUT_PAPER_H = INPUT_H + INPUT_PAPER_EXTRA
+  local filterTabId = "filter"
+  do
+    local saved = ensureDb().filter_tab
+    if saved == "ads" or saved == "blacklist" or saved == "filter" then
+      filterTabId = saved
+    end
   end
 
-  sectionLabel("排序")
-  local sortOpts = {
-    { id = "members_desc", label = "人数↓" },
-    { id = "members_asc", label = "人数↑" },
-    { id = "newest", label = "最新" },
-  }
-  fp.sortButtons = {}
-  local sortPrev = nil
-  for _, opt in ipairs(sortOpts) do
-    local btn = makeToggle(opt.label, 72, function(self)
-      lfgFilter.sort = opt.id
-      for _, b in pairs(fp.sortButtons) do
-        b:SetSelected(b == self)
+  local tabBar = Widgets:TabBar(fp, {
+    { id = "filter", label = "筛选" },
+    { id = "ads", label = "屏蔽广告" },
+    { id = "blacklist", label = "黑名单" },
+  })
+  tabBar:SetPoint("TOPLEFT", 8, -6)
+  fp.filterTabBar = tabBar
+
+  local function makeScrollPage()
+    local page = CreateFrame("Frame", nil, fp)
+    page:SetPoint("TOPLEFT", 4, -48)
+    page:SetPoint("BOTTOMRIGHT", -4, 44)
+    page:Hide()
+    local hold = CreateFrame("Frame", nil, page)
+    hold:SetAllPoints()
+    hold:EnableMouse(true)
+    local scroll = CreateFrame("ScrollFrame", nil, hold)
+    scroll:SetAllPoints()
+    local body = CreateFrame("Frame", nil, scroll)
+    body:SetSize(bodyW, 1)
+    scroll:SetScrollChild(body)
+    local function onWheel(_, delta)
+      local cur = scroll:GetVerticalScroll() or 0
+      local max = scroll:GetVerticalScrollRange() or 0
+      scroll:SetVerticalScroll(math.max(0, math.min(max, cur - delta * 40)))
+    end
+    scroll:EnableMouseWheel(true)
+    scroll:SetScript("OnMouseWheel", onWheel)
+    hold:EnableMouseWheel(true)
+    hold:SetScript("OnMouseWheel", onWheel)
+    body:EnableMouse(true)
+    body:EnableMouseWheel(true)
+    body:SetScript("OnMouseWheel", onWheel)
+    local st = { y = -8, body = body, scroll = scroll, page = page }
+    function st:sep()
+      self.y = self.y - 6
+      local sep = body:CreateTexture(nil, "ARTWORK")
+      sep:SetColorTexture(0.45, 0.45, 0.48, 0.45)
+      sep:SetHeight(1)
+      sep:SetPoint("TOPLEFT", 8, self.y)
+      sep:SetPoint("TOPRIGHT", -8, self.y)
+      self.y = self.y - 12
+      return sep
+    end
+    function st:label(text)
+      local fs = Widgets:Text(body, "small", text, "muted")
+      fs:SetPoint("TOPLEFT", 8, self.y)
+      self.y = self.y - (LABEL_LINE + LABEL_GAP)
+      return fs
+    end
+    function st:toggle(label, w, onClick)
+      local btn = Widgets:Button(body, label, w or 78, 24)
+      btn:SetScript("OnClick", onClick)
+      return btn
+    end
+    function st:finish()
+      body:SetHeight(math.max(1, -self.y + 12))
+      if scroll.UpdateScrollChildRect then scroll:UpdateScrollChildRect() end
+      scroll:SetVerticalScroll(0)
+    end
+    return st
+  end
+
+  local pageFilter = makeScrollPage()
+  local pageAds = makeScrollPage()
+  local pageBlacklist = makeScrollPage()
+  fp.pages = { filter = pageFilter.page, ads = pageAds.page, blacklist = pageBlacklist.page }
+  fp._pageBuilt = {}
+
+  local function buildFilterPage()
+    local st, body = pageFilter, pageFilter.body
+    local function sectionLabel(text) return st:label(text) end
+    local function makeToggle(label, w, onClick) return st:toggle(label, w, onClick) end
+
+    sectionLabel("排序")
+    local sortOpts = {
+      { id = "members_desc", label = "人数↓" },
+      { id = "members_asc", label = "人数↑" },
+      { id = "newest", label = "最新" },
+    }
+    fp.sortButtons = {}
+    local sortPrev = nil
+    for _, opt in ipairs(sortOpts) do
+      local btn = makeToggle(opt.label, 72, function(self)
+        lfgFilter.sort = opt.id
+        for _, b in pairs(fp.sortButtons) do
+          b:SetSelected(b == self)
+        end
+        saveLfgPicks()
+        paintResults(p)
+      end)
+      if sortPrev then
+        btn:SetPoint("LEFT", sortPrev, "RIGHT", 6, 0)
+      else
+        btn:SetPoint("TOPLEFT", 8, st.y)
       end
-      saveLfgPicks()
-      paintResults(p)
-    end)
-    if sortPrev then
-      btn:SetPoint("LEFT", sortPrev, "RIGHT", 6, 0)
-    else
-      btn:SetPoint("TOPLEFT", 12, y)
+      btn:SetSelected(lfgFilter.sort == opt.id)
+      fp.sortButtons[opt.id] = btn
+      sortPrev = btn
     end
-    btn:SetSelected(lfgFilter.sort == opt.id)
-    fp.sortButtons[opt.id] = btn
-    sortPrev = btn
-  end
-  y = y - 32
+    st.y = st.y - (24 + CONTENT_PAD)
 
-  sectionLabel("职责与成员")
-  local roleOpts = {
-    { key = "needTank", label = "缺坦克" },
-    { key = "needHealer", label = "缺治疗" },
-    { key = "needDps", label = "缺伤害" },
-    { key = "hasTank", label = "有坦克" },
-    { key = "hasHealer", label = "有治疗" },
-  }
-  fp.roleButtons = {}
-  local col, rowIdx = 0, 0
-  for _, opt in ipairs(roleOpts) do
-    local btn = makeToggle(opt.label, 78, function(self)
-      lfgFilter[opt.key] = not lfgFilter[opt.key]
-      self:SetSelected(lfgFilter[opt.key])
-      saveLfgPicks()
-      paintResults(p)
-    end)
-    btn:SetPoint("TOPLEFT", 12 + col * 84, y - rowIdx * 28)
-    btn:SetSelected(lfgFilter[opt.key])
-    fp.roleButtons[opt.key] = btn
-    col = col + 1
-    if col >= 3 then
-      col = 0
-      rowIdx = rowIdx + 1
-    end
-  end
-  y = y - (math.ceil(#roleOpts / 3) * 28) - 8
-
-  sectionLabel("排除职业")
-  fp.classButtons = {}
-  col, rowIdx = 0, 0
-  for _, opt in ipairs(FOREVER_FILTER_CLASSES) do
-    local btn = makeToggle(opt.label, 36, function(self)
-      local on = not lfgFilter.excludeClasses[opt.file]
-      lfgFilter.excludeClasses[opt.file] = on or nil
-      self:SetSelected(on)
-      saveLfgPicks()
-      paintResults(p)
-    end)
-    local coords = classIconCoords(opt.file)
-    if coords then
-      local tex = btn:CreateTexture(nil, "ARTWORK")
-      tex:SetSize(16, 16)
-      tex:SetPoint("LEFT", 6, 0)
-      tex:SetTexture("Interface\\GLUES\\CHARACTERCREATE\\UI-CHARACTERCREATE-CLASSES")
-      tex:SetTexCoord(coords[1], coords[2], coords[3], coords[4])
-      if btn.label then
-        btn.label:ClearAllPoints()
-        btn.label:SetPoint("LEFT", tex, "RIGHT", 4, 0)
-        btn.label:SetPoint("RIGHT", -4, 0)
+    sectionLabel("职责与成员")
+    local roleOpts = {
+      { key = "needTank", label = "缺坦克" },
+      { key = "needHealer", label = "缺治疗" },
+      { key = "needDps", label = "缺伤害" },
+      { key = "hasTank", label = "有坦克" },
+      { key = "hasHealer", label = "有治疗" },
+    }
+    fp.roleButtons = {}
+    local col, rowIdx = 0, 0
+    for _, opt in ipairs(roleOpts) do
+      local btn = makeToggle(opt.label, 78, function(self)
+        lfgFilter[opt.key] = not lfgFilter[opt.key]
+        self:SetSelected(lfgFilter[opt.key])
+        saveLfgPicks()
+        paintResults(p)
+      end)
+      btn:SetPoint("TOPLEFT", 8 + col * 84, st.y - rowIdx * 28)
+      btn:SetSelected(lfgFilter[opt.key])
+      fp.roleButtons[opt.key] = btn
+      col = col + 1
+      if col >= 3 then
+        col = 0
+        rowIdx = rowIdx + 1
       end
-      btn:SetWidth(52)
     end
-    btn:SetPoint("TOPLEFT", 12 + col * 56, y - rowIdx * 28)
-    btn:SetSelected(lfgFilter.excludeClasses[opt.file] and true or false)
-    fp.classButtons[opt.file] = btn
-    col = col + 1
-    if col >= 4 then
-      col = 0
-      rowIdx = rowIdx + 1
-    end
-  end
-  y = y - (math.ceil(#FOREVER_FILTER_CLASSES / 4) * 28) - 8
+    st.y = st.y - (math.ceil(#roleOpts / 3) * 28 + CONTENT_PAD)
 
-  sectionLabel("成员等级")
-  local function clampFilterLevel(n)
-    n = math.floor(tonumber(n) or 0)
-    if n < 0 then n = 0 end
-    if n > 60 then n = 60 end
-    return n
-  end
-  local function readLevelBox(box)
-    local t = tostring(box:GetText() or ""):match("^%s*(.-)%s*$") or ""
-    if t == "" then return 0 end
-    return clampFilterLevel(t)
-  end
-  local function applyLevelRange()
-    lfgFilter.minMemberLevel = readLevelBox(fp.minLevelBox)
-    lfgFilter.maxMemberLevel = readLevelBox(fp.maxLevelBox)
-    if fp.minLevelBox then
-      local v = lfgFilter.minMemberLevel
-      fp.minLevelBox:SetText(v > 0 and tostring(v) or "")
-    end
-    if fp.maxLevelBox then
-      local v = lfgFilter.maxMemberLevel
-      fp.maxLevelBox:SetText(v > 0 and tostring(v) or "")
-    end
-    saveLfgPicks()
-    paintResults(p)
-  end
-  local minLab = Widgets:Text(fp, "small", "最低", "text")
-  minLab:SetPoint("TOPLEFT", 12, y - 2)
-  local minBox = Widgets:Input(fp, 44, 22)
-  if minBox.SetNumeric then minBox:SetNumeric(true) end
-  minBox:SetMaxLetters(2)
-  minBox:SetPoint("LEFT", minLab, "RIGHT", 6, 0)
-  minBox:SetText((tonumber(lfgFilter.minMemberLevel) or 0) > 0 and tostring(lfgFilter.minMemberLevel) or "")
-  minBox:SetScript("OnEnterPressed", function(self)
-    self:ClearFocus()
-    applyLevelRange()
-  end)
-  minBox:SetScript("OnEditFocusLost", function()
-    applyLevelRange()
-  end)
-  fp.minLevelBox = minBox
-  local maxLab = Widgets:Text(fp, "small", "最高", "text")
-  maxLab:SetPoint("LEFT", minBox, "RIGHT", 12, 0)
-  local maxBox = Widgets:Input(fp, 44, 22)
-  if maxBox.SetNumeric then maxBox:SetNumeric(true) end
-  maxBox:SetMaxLetters(2)
-  maxBox:SetPoint("LEFT", maxLab, "RIGHT", 6, 0)
-  maxBox:SetText((tonumber(lfgFilter.maxMemberLevel) or 0) > 0 and tostring(lfgFilter.maxMemberLevel) or "")
-  maxBox:SetScript("OnEnterPressed", function(self)
-    self:ClearFocus()
-    applyLevelRange()
-  end)
-  maxBox:SetScript("OnEditFocusLost", function()
-    applyLevelRange()
-  end)
-  fp.maxLevelBox = maxBox
-  local lvTip = Widgets:Text(fp, "small", "空=不限", "muted")
-  lvTip:SetPoint("LEFT", maxBox, "RIGHT", 8, 0)
-  if Widgets.LinkTabOrder then
-    Widgets:LinkTabOrder({ minBox, maxBox })
-  end
-
-  local dutyOpts = whisperDutyOptions()
-  local dutyCols = 3
-  local dutyRows = math.max(1, math.ceil(math.max(#dutyOpts, 1) / dutyCols))
-  local dutyBtnBase = 44 + 28 + 8 -- 在「本地」上方
-  local dutyLabel = Widgets:Text(fp, "small", "个人职责", "muted")
-  dutyLabel:SetPoint("BOTTOMLEFT", 12, dutyBtnBase + dutyRows * 28 + 2)
-  fp.dutyButtons = {}
-  if #dutyOpts == 0 then
-    local tip = Widgets:Text(fp, "small", "当前职业无可选项", "muted")
-    tip:SetPoint("BOTTOMLEFT", 12, dutyBtnBase)
-  else
-    for i, label in ipairs(dutyOpts) do
-      local col = (i - 1) % dutyCols
-      local row = math.floor((i - 1) / dutyCols)
-      local fromBottom = dutyBtnBase + (dutyRows - 1 - row) * 28
-      local btn = makeToggle(label, 78, function(self)
-        local on = not ensureDb().whisper_duties[label]
-        setWhisperDuty(label, on)
+    sectionLabel("排除职业")
+    fp.classButtons = {}
+    col, rowIdx = 0, 0
+    for _, opt in ipairs(FOREVER_FILTER_CLASSES) do
+      local btn = makeToggle(opt.label, 36, function(self)
+        local on = not lfgFilter.excludeClasses[opt.file]
+        lfgFilter.excludeClasses[opt.file] = on or nil
         self:SetSelected(on)
         saveLfgPicks()
+        paintResults(p)
       end)
-      btn:SetPoint("BOTTOMLEFT", 12 + col * 84, fromBottom)
-      btn:SetSelected(ensureDb().whisper_duties[label] and true or false)
-      fp.dutyButtons[label] = btn
+      local coords = classIconCoords(opt.file)
+      if coords then
+        local tex = btn:CreateTexture(nil, "ARTWORK")
+        tex:SetSize(16, 16)
+        tex:SetPoint("LEFT", 6, 0)
+        tex:SetTexture("Interface\\GLUES\\CHARACTERCREATE\\UI-CHARACTERCREATE-CLASSES")
+        tex:SetTexCoord(coords[1], coords[2], coords[3], coords[4])
+        if btn.label then
+          btn.label:ClearAllPoints()
+          btn.label:SetPoint("LEFT", tex, "RIGHT", 4, 0)
+          btn.label:SetPoint("RIGHT", -4, 0)
+        end
+        btn:SetWidth(52)
+      end
+      btn:SetPoint("TOPLEFT", 8 + col * 56, st.y - rowIdx * 28)
+      btn:SetSelected(lfgFilter.excludeClasses[opt.file] and true or false)
+      fp.classButtons[opt.file] = btn
+      col = col + 1
+      if col >= 4 then
+        col = 0
+        rowIdx = rowIdx + 1
+      end
     end
+    st.y = st.y - (math.ceil(#FOREVER_FILTER_CLASSES / 4) * 28 + CONTENT_PAD)
+
+    sectionLabel("成员等级")
+    local function clampFilterLevel(n)
+      n = math.floor(tonumber(n) or 0)
+      if n < 0 then n = 0 end
+      if n > 60 then n = 60 end
+      return n
+    end
+    local function readLevelBox(box)
+      local t = tostring(box:GetText() or ""):match("^%s*(.-)%s*$") or ""
+      if t == "" then return 0 end
+      return clampFilterLevel(t)
+    end
+    local function applyLevelRange()
+      lfgFilter.minMemberLevel = readLevelBox(fp.minLevelBox)
+      lfgFilter.maxMemberLevel = readLevelBox(fp.maxLevelBox)
+      if fp.minLevelBox then
+        local v = lfgFilter.minMemberLevel
+        fp.minLevelBox:SetText(v > 0 and tostring(v) or "")
+      end
+      if fp.maxLevelBox then
+        local v = lfgFilter.maxMemberLevel
+        fp.maxLevelBox:SetText(v > 0 and tostring(v) or "")
+      end
+      saveLfgPicks()
+      paintResults(p)
+    end
+    local rowY = st.y
+    local labPad = math.floor((INPUT_PAPER_H - LABEL_LINE) / 2)
+    local minLab = Widgets:Text(body, "small", "最低", "text")
+    minLab:SetPoint("TOPLEFT", 8, rowY - labPad)
+    local minBox = Widgets:Input(body, 44, INPUT_H)
+    if minBox.SetNumeric then minBox:SetNumeric(true) end
+    minBox:SetMaxLetters(2)
+    minBox:SetPoint("TOPLEFT", minLab, "TOPRIGHT", 6, labPad)
+    minBox:SetText((tonumber(lfgFilter.minMemberLevel) or 0) > 0 and tostring(lfgFilter.minMemberLevel) or "")
+    minBox:SetScript("OnEnterPressed", function(self)
+      self:ClearFocus()
+      applyLevelRange()
+    end)
+    minBox:SetScript("OnEditFocusLost", function()
+      applyLevelRange()
+    end)
+    fp.minLevelBox = minBox
+    local maxLab = Widgets:Text(body, "small", "最高", "text")
+    maxLab:SetPoint("TOPLEFT", minBox._paper or minBox, "TOPRIGHT", 12, -labPad)
+    local maxBox = Widgets:Input(body, 44, INPUT_H)
+    if maxBox.SetNumeric then maxBox:SetNumeric(true) end
+    maxBox:SetMaxLetters(2)
+    maxBox:SetPoint("TOPLEFT", maxLab, "TOPRIGHT", 6, labPad)
+    maxBox:SetText((tonumber(lfgFilter.maxMemberLevel) or 0) > 0 and tostring(lfgFilter.maxMemberLevel) or "")
+    maxBox:SetScript("OnEnterPressed", function(self)
+      self:ClearFocus()
+      applyLevelRange()
+    end)
+    maxBox:SetScript("OnEditFocusLost", function()
+      applyLevelRange()
+    end)
+    fp.maxLevelBox = maxBox
+    local lvTip = Widgets:Text(body, "small", "空=不限", "muted")
+    lvTip:SetPoint("TOPLEFT", maxBox._paper or maxBox, "TOPRIGHT", 8, -labPad)
+    if Widgets.LinkTabOrder then
+      Widgets:LinkTabOrder({ minBox, maxBox })
+    end
+    st.y = st.y - (INPUT_ROW + CONTENT_PAD)
+
+    sectionLabel("密语")
+    local whisperBoxH = 44
+    local whisperBox = Widgets:Input(body, bodyW - 16, whisperBoxH)
+    whisperBox:SetPoint("TOPLEFT", 8, st.y)
+    if whisperBox.SetMultiLine then whisperBox:SetMultiLine(true) end
+    if whisperBox.SetMaxLetters then whisperBox:SetMaxLetters(180) end
+    if whisperBox.SetJustifyH then whisperBox:SetJustifyH("LEFT") end
+    if whisperBox.SetJustifyV then whisperBox:SetJustifyV("TOP") end
+    do
+      local wdb = ensureWhisperDb()
+      local tpl = wdb.whisper_template
+      if type(tpl) ~= "string" or tpl == "" then tpl = DEFAULT_WHISPER_TEMPLATE end
+      tpl = applyLocalPrefix(tpl, wdb.whisper_local)
+      wdb.whisper_template = tpl
+      whisperBox:SetText(tpl)
+    end
+    fp.whisperBox = whisperBox
+    local function applyWhisperTemplateFromBox()
+      local wdb = ensureWhisperDb()
+      local text = tostring(whisperBox:GetText() or ""):match("^%s*(.-)%s*$") or ""
+      if text == "" then text = DEFAULT_WHISPER_TEMPLATE end
+      text = applyLocalPrefix(text, wdb.whisper_local)
+      wdb.whisper_template = text
+      whisperBox:SetText(text)
+      saveLfgPicks()
+    end
+    whisperBox:SetScript("OnEnterPressed", function(self)
+      if self.IsMultiLine and self:IsMultiLine() and IsShiftKeyDown and IsShiftKeyDown() then
+        self:Insert("\n")
+        return
+      end
+      self:ClearFocus()
+      applyWhisperTemplateFromBox()
+    end)
+    whisperBox:SetScript("OnEditFocusLost", function()
+      applyWhisperTemplateFromBox()
+    end)
+    whisperBox:SetScript("OnTextChanged", function(self, userInput)
+      if userInput == false then return end
+      local wdb = ensureWhisperDb()
+      wdb.whisper_template = tostring(self:GetText() or "")
+    end)
+    st.y = st.y - (whisperBoxH + INPUT_PAPER_EXTRA + CONTENT_PAD)
+
+    sectionLabel("个人职责")
+    local dutyOpts = whisperDutyOptions()
+    local dutyCols = 3
+    local dutyRows = math.max(1, math.ceil(math.max(#dutyOpts, 1) / dutyCols))
+    fp.dutyButtons = {}
+    if #dutyOpts == 0 then
+      local tip = Widgets:Text(body, "small", "当前职业无可选项", "muted")
+      tip:SetPoint("TOPLEFT", 8, st.y)
+    else
+      for i, label in ipairs(dutyOpts) do
+        local c = (i - 1) % dutyCols
+        local r = math.floor((i - 1) / dutyCols)
+        local btn = makeToggle(label, 78, function(self)
+          local on = not ensureWhisperDb().whisper_duties[label]
+          setWhisperDuty(label, on)
+          self:SetSelected(on)
+          saveLfgPicks()
+        end)
+        btn:SetPoint("TOPLEFT", 8 + c * 84, st.y - r * 28)
+        btn:SetSelected(ensureWhisperDb().whisper_duties[label] and true or false)
+        fp.dutyButtons[label] = btn
+      end
+    end
+    st.y = st.y - (dutyRows * 28 + CONTENT_PAD)
+
+    local localRow = Widgets:Check(body, "本地")
+    localRow:SetSize(bodyW - 16, 28)
+    localRow:SetPoint("TOPLEFT", 8, st.y)
+    localRow:SetChecked(ensureWhisperDb().whisper_local)
+    localRow:SetOnClick(function(self)
+      local on = self:GetChecked() and true or false
+      local wdb = ensureWhisperDb()
+      wdb.whisper_local = on
+      if fp.whisperBox then
+        local text = tostring(fp.whisperBox:GetText() or ""):match("^%s*(.-)%s*$") or ""
+        if text == "" then text = DEFAULT_WHISPER_TEMPLATE end
+        text = applyLocalPrefix(text, on)
+        fp.whisperBox:SetText(text)
+        wdb.whisper_template = text
+      end
+      saveLfgPicks()
+    end)
+    fp.localCheck = localRow
+    st.y = st.y - (28 + CONTENT_PAD)
+    st:finish()
   end
 
-  local localRow = Widgets:Check(fp, "本地")
-  localRow:SetSize(FILTER_W - 24, 28)
-  localRow:SetPoint("BOTTOMLEFT", 12, 44)
-  localRow:SetChecked(ensureDb().whisper_local)
-  localRow:SetOnClick(function(self)
-    ensureDb().whisper_local = self:GetChecked() and true or false
-    saveLfgPicks()
+  local function buildAdsPage()
+    local st, body = pageAds, pageAds.body
+    local PAT_ROW_H = 24
+    st:label("屏蔽广告")
+    local blockAdsRow = Widgets:Check(body, "开启后过滤金团等广告挂牌")
+    blockAdsRow:SetSize(bodyW - 16, 26)
+    blockAdsRow:SetPoint("TOPLEFT", 8, st.y)
+    blockAdsRow:SetChecked(ensureDb().block_ads and true or false)
+    blockAdsRow:SetOnClick(function(self)
+      ensureDb().block_ads = self:GetChecked() and true or false
+      saveLfgPicks()
+      refilterLocalResults(p)
+    end)
+    fp.blockAdsCheck = blockAdsRow
+    st.y = st.y - (26 + CONTENT_PAD)
+    st:sep()
+
+    st:label("自定义正则（Lua）")
+    local tip = Widgets:Text(body, "small", "回车或点添加；列表项可移除", "muted")
+    tip:SetPoint("TOPLEFT", 8, st.y)
+    st.y = st.y - (LABEL_LINE + LABEL_GAP)
+
+    local adAddBox = Widgets:Input(body, bodyW - 16 - 56, INPUT_H)
+    adAddBox:SetPoint("TOPLEFT", 8, st.y)
+    if adAddBox.SetMaxLetters then adAddBox:SetMaxLetters(80) end
+    fp.adPatternsBox = adAddBox
+    local adAddBtn = Widgets:Button(body, "添加", 48, INPUT_H)
+    adAddBtn:SetContained(true)
+    adAddBtn:SetPoint("LEFT", adAddBox._paper or adAddBox, "RIGHT", 6, 0)
+    st.y = st.y - (INPUT_ROW + CONTENT_PAD)
+
+    local listTop = st.y
+    fp._adPatternsListTop = listTop
+    fp._adPatternsBaseH = math.max(1, -listTop + 12)
+    fp.adPatternRows = fp.adPatternRows or {}
+
+    local function refreshAdsContentHeight(listH)
+      local h = fp._adPatternsBaseH + math.max(listH or 0, PAT_ROW_H) + 8
+      body:SetHeight(h)
+      if pageAds.scroll.UpdateScrollChildRect then
+        pageAds.scroll:UpdateScrollChildRect()
+      end
+    end
+
+    local function refreshAdPatternsList()
+      local list = refreshAdPatternsCache(true)
+      if #list == 0 then
+        local empty = fp.adPatternsEmpty
+        if not empty then
+          empty = Widgets:Text(body, "small", "（空）可添加如 装备.-不分", "muted")
+          fp.adPatternsEmpty = empty
+        end
+        empty:ClearAllPoints()
+        empty:SetPoint("TOPLEFT", 8, listTop)
+        empty:Show()
+        for _, row in ipairs(fp.adPatternRows) do
+          row:Hide()
+        end
+        refreshAdsContentHeight(PAT_ROW_H)
+        return
+      end
+      if fp.adPatternsEmpty then fp.adPatternsEmpty:Hide() end
+      for i, pat in ipairs(list) do
+        local row = fp.adPatternRows[i]
+        if not row then
+          row = CreateFrame("Frame", nil, body)
+          row:SetSize(bodyW - 16, PAT_ROW_H - 2)
+          local fs = Widgets:Text(row, "small", "", "text")
+          fs:SetPoint("LEFT", 0, 0)
+          fs:SetJustifyH("LEFT")
+          local rm = Widgets:Button(row, "移除", 40, 20)
+          rm:SetPoint("RIGHT", 0, 0)
+          row.patFs = fs
+          row.rmBtn = rm
+          fp.adPatternRows[i] = row
+        end
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", 8, listTop - (i - 1) * PAT_ROW_H)
+        row:SetWidth(bodyW - 16)
+        row.patFs:SetText(pat)
+        if row.patFs.ClearAllPoints then
+          row.patFs:ClearAllPoints()
+          row.patFs:SetPoint("LEFT", 0, 0)
+          row.patFs:SetPoint("RIGHT", row.rmBtn, "LEFT", -6, 0)
+        end
+        row._pat = pat
+        row.rmBtn:SetScript("OnClick", function()
+          if removeAdPattern(row._pat) then
+            saveLfgPicks()
+            refreshAdPatternsList()
+            refilterLocalResults(p)
+          end
+        end)
+        row:Show()
+      end
+      for i = #list + 1, #fp.adPatternRows do
+        fp.adPatternRows[i]:Hide()
+      end
+      refreshAdsContentHeight(#list * PAT_ROW_H)
+    end
+    fp.refreshAdPatternsList = refreshAdPatternsList
+
+    local function tryAddPattern(keepFocus)
+      local text = tostring(adAddBox:GetText() or "")
+      local ok, why = addAdPattern(text)
+      if ok then
+        adAddBox:SetText("")
+        saveLfgPicks()
+        refreshAdPatternsList()
+        refilterLocalResults(p)
+        if keepFocus and adAddBox.SetFocus then
+          adAddBox:SetFocus()
+        end
+      elseif why == "dup" then
+        print("|cffff6666WGA|r 该正则已在列表中")
+        if keepFocus and adAddBox.SetFocus then
+          adAddBox:SetFocus()
+        end
+      else
+        print("|cffff6666WGA|r 请输入正则后再添加")
+        if keepFocus and adAddBox.SetFocus then
+          adAddBox:SetFocus()
+        end
+      end
+    end
+    adAddBtn:SetScript("OnClick", function()
+      tryAddPattern(true)
+    end)
+    adAddBox:SetScript("OnEnterPressed", function()
+      tryAddPattern(true)
+    end)
+
+    refreshAdPatternsList()
+  end
+
+  local function buildBlacklistPage()
+    local st, body = pageBlacklist, pageBlacklist.body
+    local blCount = st:label("黑名单 " .. tostring(blacklistCount()) .. " 人")
+    fp.blacklistCount = blCount
+
+    local blListTop = st.y
+    fp._blacklistListTop = blListTop
+    fp._filterBaseContentH = math.max(1, -blListTop + 12)
+    fp.blacklistRows = fp.blacklistRows or {}
+    local BL_ROW_H = 24
+
+    local function refreshFilterContentHeight(listH)
+      local h = fp._filterBaseContentH + math.max(listH or 0, BL_ROW_H) + 8
+      body:SetHeight(h)
+      if pageBlacklist.scroll.UpdateScrollChildRect then
+        pageBlacklist.scroll:UpdateScrollChildRect()
+      end
+      fp._filterContentH = h
+    end
+
+    local function refreshBlacklistList()
+      local names = sortedBlacklistNames()
+      blCount:SetText("黑名单 " .. tostring(#names) .. " 人")
+      if #names == 0 then
+        local empty = fp.blacklistEmpty
+        if not empty then
+          empty = Widgets:Text(body, "small", "（空）在结果列表点「拉黑」加入", "muted")
+          fp.blacklistEmpty = empty
+        end
+        empty:ClearAllPoints()
+        empty:SetPoint("TOPLEFT", 8, blListTop)
+        empty:SetPoint("TOPRIGHT", -8, blListTop)
+        if empty.SetWordWrap then empty:SetWordWrap(true) end
+        empty:Show()
+        for _, row in ipairs(fp.blacklistRows) do
+          row:Hide()
+        end
+        refreshFilterContentHeight(BL_ROW_H + 8)
+        return
+      end
+      if fp.blacklistEmpty then fp.blacklistEmpty:Hide() end
+      for i, name in ipairs(names) do
+        local row = fp.blacklistRows[i]
+        if not row then
+          row = CreateFrame("Frame", nil, body)
+          row:SetSize(bodyW - 16, BL_ROW_H - 2)
+          local fs = Widgets:Text(row, "small", "", "text")
+          fs:SetPoint("LEFT", 0, 0)
+          fs:SetJustifyH("LEFT")
+          local rm = Widgets:Button(row, "移除", 40, 20)
+          rm:SetPoint("RIGHT", 0, 0)
+          row.nameFs = fs
+          row.rmBtn = rm
+          fp.blacklistRows[i] = row
+        end
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", 8, blListTop - (i - 1) * BL_ROW_H)
+        row:SetWidth(bodyW - 16)
+        row.nameFs:SetText(name)
+        if row.nameFs.ClearAllPoints then
+          row.nameFs:ClearAllPoints()
+          row.nameFs:SetPoint("LEFT", 0, 0)
+          row.nameFs:SetPoint("RIGHT", row.rmBtn, "LEFT", -6, 0)
+        end
+        row._blName = name
+        row.rmBtn:SetScript("OnClick", function()
+          local ok, key = removeBlacklist(row._blName)
+          if ok then
+            saveLfgPicks()
+            print("|cff33ff99WGA|r 已移除黑名单 " .. tostring(key))
+            refreshBlacklistList()
+            refilterLocalResults(p)
+          end
+        end)
+        row:Show()
+      end
+      for i = #names + 1, #fp.blacklistRows do
+        fp.blacklistRows[i]:Hide()
+      end
+      refreshFilterContentHeight(#names * BL_ROW_H)
+    end
+    fp.refreshBlacklistList = refreshBlacklistList
+
+    refreshBlacklistList()
+  end
+
+  local function showFilterTab(id)
+    if id ~= "filter" and id ~= "ads" and id ~= "blacklist" then
+      id = "filter"
+    end
+    filterTabId = id
+    ensureDb().filter_tab = id
+    for key, page in pairs(fp.pages) do
+      if key == id then page:Show() else page:Hide() end
+    end
+    if not fp._pageBuilt[id] then
+      fp._pageBuilt[id] = true
+      if id == "filter" then
+        buildFilterPage()
+      elseif id == "ads" then
+        buildAdsPage()
+      else
+        buildBlacklistPage()
+      end
+      syncFilterPanelUI(fp)
+    elseif id == "blacklist" and fp.refreshBlacklistList then
+      fp.refreshBlacklistList()
+    end
+    if tabBar and tabBar.SetSelected then
+      tabBar:SetSelected(id)
+    end
+  end
+  fp.showFilterTab = showFilterTab
+
+  tabBar:OnChange(function(id)
+    showFilterTab(id)
   end)
-  fp.localCheck = localRow
-  syncFilterPanelUI(fp)
+  showFilterTab(filterTabId)
 
   local clearBtn = Widgets:Button(fp, "清空", 72, 26)
   clearBtn:SetPoint("BOTTOMLEFT", 12, 12)
   clearBtn:SetScript("OnClick", function()
+    if filterTabId == "ads" then
+      ensureDb().block_ads = true
+      setAdPatternsList({})
+      if fp.blockAdsCheck then fp.blockAdsCheck:SetChecked(true) end
+      if fp.adPatternsBox then fp.adPatternsBox:SetText("") end
+      if fp.refreshAdPatternsList then fp.refreshAdPatternsList() end
+      saveLfgPicks()
+      refilterLocalResults(p)
+      return
+    end
+    if filterTabId == "blacklist" then
+      clearBlacklist()
+      saveLfgPicks()
+      if fp.refreshBlacklistList then fp.refreshBlacklistList() end
+      refilterLocalResults(p)
+      return
+    end
     lfgFilter.sort = "members_desc"
     lfgFilter.needTank = false
     lfgFilter.needHealer = false
@@ -2575,29 +3564,44 @@ function WGA.MountLfgPanel(parent)
     lfgFilter.excludeClasses = {}
     lfgFilter.minMemberLevel = 0
     lfgFilter.maxMemberLevel = 0
-    for id, b in pairs(fp.sortButtons) do
-      b:SetSelected(id == "members_desc")
+    if fp.sortButtons then
+      for id, b in pairs(fp.sortButtons) do
+        b:SetSelected(id == "members_desc")
+      end
     end
-    for _, b in pairs(fp.roleButtons) do
-      b:SetSelected(false)
+    if fp.roleButtons then
+      for _, b in pairs(fp.roleButtons) do
+        b:SetSelected(false)
+      end
     end
-    for _, b in pairs(fp.classButtons) do
-      b:SetSelected(false)
+    if fp.classButtons then
+      for _, b in pairs(fp.classButtons) do
+        b:SetSelected(false)
+      end
     end
     if fp.minLevelBox then fp.minLevelBox:SetText("") end
     if fp.maxLevelBox then fp.maxLevelBox:SetText("") end
     saveLfgPicks()
-    paintResults(p)
+    refilterLocalResults(p)
   end)
 
   local doneBtn = Widgets:Button(fp, "完成", 72, 26)
   doneBtn:SetContained(true)
   doneBtn:SetPoint("BOTTOMRIGHT", -12, 12)
   doneBtn:SetScript("OnClick", function()
+    if fp.whisperBox then
+      local wdb = ensureWhisperDb()
+      local text = tostring(fp.whisperBox:GetText() or ""):match("^%s*(.-)%s*$") or ""
+      if text == "" then text = DEFAULT_WHISPER_TEMPLATE end
+      text = applyLocalPrefix(text, wdb.whisper_local)
+      wdb.whisper_template = text
+      fp.whisperBox:SetText(text)
+    end
+    -- 自定义正则 / 黑名单已在添加/移除时本地重滤，完成只关面板，不再重新拉取
     filterOpen = false
     saveLfgPicks()
     layoutLfgBody(p)
-    if doSearch then doSearch(p) end
+    refilterLocalResults(p)
   end)
 
   syncLfgPickers(p)

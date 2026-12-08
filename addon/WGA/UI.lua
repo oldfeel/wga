@@ -214,6 +214,29 @@ local settingsPanel
 
 
 
+-- 设置页：2026年12月8日 19时44分0秒
+local function formatCapturedCn(ts)
+  if type(ts) ~= "string" or ts == "" then return "尚无" end
+  local y, m, d, H, M, S = ts:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[T%s](%d%d):(%d%d):(%d%d)")
+  if not y then
+    y, m, d, H, M = ts:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[T%s](%d%d):(%d%d)")
+    S = "0"
+  end
+  if not y then
+    if #ts > 19 then return ts:sub(1, 19) end
+    return ts
+  end
+  return string.format(
+    "%d年%d月%d日 %d时%d分%d秒",
+    tonumber(y) or 0,
+    tonumber(m) or 0,
+    tonumber(d) or 0,
+    tonumber(H) or 0,
+    tonumber(M) or 0,
+    tonumber(S) or 0
+  )
+end
+
 local function refreshConfig()
   local p = settingsPanel
   if not p or not p:IsShown() then return end
@@ -226,12 +249,9 @@ local function refreshConfig()
   end
   if p.statusText then
     local last = WGADB and WGADB.last
-    local lastAt = (last and last.captured_at) or "尚无"
-    if type(lastAt) == "string" and #lastAt > 22 then
-      lastAt = lastAt:sub(1, 19)
-    end
+    local lastAt = formatCapturedCn(last and last.captured_at)
     p.statusText:SetText(string.format(
-      "待写入：%s    最近快照：%s",
+      "待写入：%s    最新快照：%s",
       st.dirty and "是" or "否",
       tostring(lastAt)
     ))
