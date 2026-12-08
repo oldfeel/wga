@@ -7,6 +7,7 @@ local Widgets = WGA.Widgets
 
 local MAX_LIST_MEMBER_ICONS = 8
 local MEMBER_ICON_SIZE = 22
+local ROLE_SUMMARY_THRESHOLD = 5 -- 超过此人数改为 T/N/DPS 数量汇总
 
 local CLASS_FILE_CN = {
   ["战士"] = "WARRIOR",
@@ -375,6 +376,105 @@ local function setMemberName(fs, name)
   return false
 end
 
+local ROLE_SUMMARY_ORDER = { "tank", "healer", "dps" }
+local ROLE_SUMMARY_LABEL = { tank = "T", healer = "N", dps = "DPS" }
+
+local function ensureRoleSummary(rowBtn)
+  if rowBtn.roleSummary then return rowBtn.roleSummary end
+  local wrap = CreateFrame("Frame", nil, rowBtn)
+  wrap:SetHeight(24)
+  wrap.cells = {}
+  local prev
+  for i, rid in ipairs(ROLE_SUMMARY_ORDER) do
+    local cell = CreateFrame("Frame", nil, wrap)
+    cell:SetHeight(24)
+    if prev then
+      cell:SetPoint("LEFT", prev, "RIGHT", 8, 0)
+    else
+      cell:SetPoint("LEFT", 0, 0)
+    end
+    local countFs
+    if Widgets and Widgets.Text then
+      countFs = Widgets:Text(cell, "small", "0", "text")
+    else
+      countFs = cell:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    end
+    countFs:SetPoint("LEFT", 0, 0)
+    countFs:SetJustifyH("LEFT")
+    local icon = cell:CreateTexture(nil, "ARTWORK")
+    icon:SetSize(16, 16)
+    icon:SetPoint("LEFT", countFs, "RIGHT", 3, 0)
+    cell.countFs = countFs
+    cell.icon = icon
+    cell.roleId = rid
+    wrap.cells[i] = cell
+    prev = cell
+  end
+  rowBtn.roleSummary = wrap
+  return wrap
+end
+
+local function countRoles(members)
+  local tank, heal, dps = 0, 0, 0
+  for _, m in ipairs(members) do
+    local rid = normalizeRoleId(m and m.role)
+    if rid == "tank" then
+      tank = tank + 1
+    elseif rid == "healer" then
+      heal = heal + 1
+    else
+      dps = dps + 1
+    end
+  end
+  return { tank = tank, healer = heal, dps = dps }
+end
+
+local function paintRoleSummary(rowBtn, members, rightPad)
+  local icons = M.ensureListMemberIcons(rowBtn)
+  for i = 1, MAX_LIST_MEMBER_ICONS do
+    local slot = icons[i]
+    if slot then
+      slot._member = nil
+      slot:Hide()
+    end
+  end
+  if rowBtn.memberMore then rowBtn.memberMore:Hide() end
+
+  local counts = countRoles(members)
+  local wrap = ensureRoleSummary(rowBtn)
+  local totalW = 0
+  local prev
+  for i, rid in ipairs(ROLE_SUMMARY_ORDER) do
+    local cell = wrap.cells[i]
+    local n = counts[rid] or 0
+    local label = ROLE_SUMMARY_LABEL[rid] or ""
+    cell.countFs:SetText(label .. tostring(n))
+    applyRoleIcon(cell.icon, rid)
+    cell.icon:Show()
+    local textW = 24
+    if cell.countFs.GetStringWidth then
+      textW = math.max(16, math.ceil(cell.countFs:GetStringWidth() or 16))
+    end
+    local cellW = textW + 3 + 16
+    cell:SetWidth(cellW)
+    cell:ClearAllPoints()
+    if prev then
+      cell:SetPoint("LEFT", prev, "RIGHT", 8, 0)
+      totalW = totalW + 8 + cellW
+    else
+      cell:SetPoint("LEFT", 0, 0)
+      totalW = cellW
+    end
+    cell:Show()
+    prev = cell
+  end
+  wrap:SetWidth(math.max(1, totalW))
+  wrap:ClearAllPoints()
+  wrap:SetPoint("RIGHT", rowBtn, "RIGHT", -rightPad, 1)
+  wrap:Show()
+  return rightPad + totalW + 8
+end
+
 --- opts.noBg = true 时不画三色底；opts.showName = true 时槽下显示名字（与原版一致）
 function M.paintRowMembers(rowBtn, members, rightPad, opts)
   if not rowBtn then return rightPad or 8 end
@@ -384,9 +484,16 @@ function M.paintRowMembers(rowBtn, members, rightPad, opts)
   local noBg = opts.noBg and true or false
   local showName = opts.showName and true or false
   rowBtn._memberShowName = showName
+  local total = #members
+
+  -- 人数过多：改成 T数+图标 / N数+图标 / DPS数+图标
+  if total > ROLE_SUMMARY_THRESHOLD then
+    return paintRoleSummary(rowBtn, members, rightPad)
+  end
+  if rowBtn.roleSummary then rowBtn.roleSummary:Hide() end
+
   local icons = M.ensureListMemberIcons(rowBtn)
   local slotW, gap = SLOT_W, SLOT_GAP
-  local total = #members
   local showN = math.min(total, MAX_LIST_MEMBER_ICONS)
   for i = 1, MAX_LIST_MEMBER_ICONS do
     local slot = icons[i]

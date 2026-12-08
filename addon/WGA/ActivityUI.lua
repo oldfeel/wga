@@ -30,14 +30,14 @@ local selectedRow
 local toolbarFrames = {}
 local mainTabButtons = {}
 local mainTabBar
-local activeTab = "activity"
+local activeTab = "lfg"
 
 local function loadLastMainTab()
   local t = type(WGADB) == "table" and type(WGADB.ui) == "table" and WGADB.ui.last_main_tab
   if t == "activity" or t == "lfg" or t == "chat" or t == "chars" or t == "guild" or t == "settings" then
     return t
   end
-  return "activity"
+  return "lfg"
 end
 
 local function rememberMainTab(tabId)
@@ -733,8 +733,8 @@ local function normalizeRoleId(role)
 end
 
 local MAIN_TABS = {
-  { id = "activity", label = "公会活动" },
   { id = "lfg", label = "寻求组队" },
+  { id = "activity", label = "公会活动" },
   { id = "chat", label = "聊天" },
   { id = "chars", label = "角色" },
   { id = "guild", label = "公会" },
@@ -4968,7 +4968,7 @@ function WGA.SetMainTab(tabId)
   local f = createFrame()
   if not f then return end
   if tabId ~= "activity" and tabId ~= "lfg" and tabId ~= "chat" and tabId ~= "chars" and tabId ~= "guild" and tabId ~= "settings" then
-    tabId = "activity"
+    tabId = "lfg"
   end
   activeTab = tabId
   rememberMainTab(tabId)

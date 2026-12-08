@@ -100,6 +100,9 @@ local function defaults()
   if type(WGADB.chat) ~= "table" then
     WGADB.chat = {}
   end
+  if type(WGADB.lfg) ~= "table" then
+    WGADB.lfg = {}
+  end
 end
 
 local flushPrompt
@@ -433,6 +436,7 @@ frame:SetScript("OnEvent", function(_, event, arg1)
     end
   elseif event == "PLAYER_LOGOUT" then
     stopAuto()
+    if WGA.SaveLfgPicks then pcall(WGA.SaveLfgPicks) end
     if WGA.CaptureSnapshot then
       pcall(WGA.CaptureSnapshot, {
         announce = false,
