@@ -187,6 +187,7 @@ local function appendMsg(convKey, displayName, kind, dir, text, author)
     table.remove(conv.msgs, 1)
   end
   conv.last_t = t
+  conv.rev = (tonumber(conv.rev) or 0) + 1 -- UI 增量判断用
   if dir == "in" then
     -- 当前正看该会话则不加未读（由 UI 调 MarkRead）
     local viewing = WGA.ChatGetActiveKey and WGA.ChatGetActiveKey()
@@ -547,6 +548,13 @@ function WGA.ChatListConversations()
   for _, key in ipairs(b.left_order) do
     pushKey(key)
   end
+  -- 会话列表按最后一条消息时间倒序（最新在最上）；时间相同按 key 稳定排序
+  table.sort(list, function(a, b)
+    local ta = tonumber(a.last_t) or 0
+    local tb = tonumber(b.last_t) or 0
+    if ta ~= tb then return ta > tb end
+    return tostring(a.key) < tostring(b.key)
+  end)
   -- 调试日志固定在会话列表最前
   local pinned, rest = nil, {}
   for _, item in ipairs(list) do
@@ -572,11 +580,22 @@ function WGA.ChatListConversations()
   return rest
 end
 
-function WGA.ChatGetMessages(convKey)
+--- 取会话消息（时间正序）。limit>0 时只返回最近 limit 条，避免 UI 拿到整表
+function WGA.ChatGetMessages(convKey, limit)
   local b = bucketFor(currentCharKey())
   local c = b.convs[convKey]
   if not c or type(c.msgs) ~= "table" then return {} end
-  return c.msgs
+  local msgs = c.msgs
+  limit = tonumber(limit)
+  if limit and limit > 0 and #msgs > limit then
+    local out = {}
+    local start = #msgs - limit + 1
+    for i = start, #msgs do
+      out[#out + 1] = msgs[i]
+    end
+    return out
+  end
+  return msgs
 end
 
 function WGA.ChatGetConv(convKey)

@@ -22,7 +22,6 @@ local activityDetailOpen = false
 local editReturnRow -- 从详情进编辑时，返回/保存后回到该活动详情
 local leaveActivityForm
 local openActivityDetail
-local statusText
 local syncMainTabs
 local filterButtons = {}
 local rowButtons = {}
@@ -447,15 +446,6 @@ layoutActivityToolbar = function()
     end
     prev = categoryPickerBtn
   end
-  if frame.searchLabel then
-    frame.searchLabel:ClearAllPoints()
-    if prev then
-      frame.searchLabel:SetPoint("LEFT", prev, "RIGHT", 10, 0)
-    else
-      frame.searchLabel:SetPoint("TOPLEFT", Theme.sizes.inset, filterY)
-    end
-    prev = frame.searchLabel
-  end
   if searchBox then
     local box = searchBox._paper or searchBox
     box:SetHeight(ACTIVITY_TOOL_BTN_H)
@@ -463,12 +453,15 @@ layoutActivityToolbar = function()
       searchBox:SetHeight(ACTIVITY_TOOL_BTN_H - 4)
     end
     box:ClearAllPoints()
-    if frame.searchLabel then
-      box:SetPoint("LEFT", frame.searchLabel, "RIGHT", 6, 0)
-    elseif prev then
+    if prev then
       box:SetPoint("LEFT", prev, "RIGHT", 6, 0)
     else
       box:SetPoint("TOPLEFT", Theme.sizes.inset, filterY)
+    end
+    if frame.createActBtn then
+      box:SetPoint("RIGHT", frame.createActBtn, "LEFT", -8, 0)
+    elseif frame.refreshBtn then
+      box:SetPoint("RIGHT", frame.refreshBtn, "LEFT", -8, 0)
     end
   end
   if frame.filterToggleBtn then
@@ -485,12 +478,15 @@ layoutActivityToolbar = function()
       frame.refreshBtn:SetPoint("TOPRIGHT", -Theme.sizes.inset, filterY)
     end
   end
-  if statusText and searchBox then
-    local box = searchBox._paper or searchBox
-    statusText:ClearAllPoints()
-    statusText:SetPoint("LEFT", box, "RIGHT", 10, 0)
+  if frame.createActBtn then
+    frame.createActBtn:SetHeight(ACTIVITY_TOOL_BTN_H)
+    frame.createActBtn:ClearAllPoints()
     if frame.refreshBtn then
-      statusText:SetPoint("RIGHT", frame.refreshBtn, "LEFT", -10, 0)
+      frame.createActBtn:SetPoint("RIGHT", frame.refreshBtn, "LEFT", -8, 0)
+    elseif frame.filterToggleBtn then
+      frame.createActBtn:SetPoint("RIGHT", frame.filterToggleBtn, "LEFT", -8, 0)
+    else
+      frame.createActBtn:SetPoint("TOPRIGHT", -Theme.sizes.inset, filterY)
     end
   end
 end
@@ -4578,7 +4574,6 @@ openActivityDetail = function(row, rowBtn)
   if partyBar then partyBar:Hide() end
   if hideShareMenu then hideShareMenu() end
   for _, btn in ipairs(toolbarFrames) do btn:Hide() end
-  if statusText then statusText:Hide() end
   if charsPanel then charsPanel:Hide() end
   if guildPanel then guildPanel:Hide() end
   if settingsPanel then settingsPanel:Hide() end
@@ -4721,9 +4716,6 @@ function WGA.RefreshActivityUI()
   if syncGuildPicker then syncGuildPicker() end
   if syncCategoryPicker then syncCategoryPicker() end
   if layoutActivityToolbar then layoutActivityToolbar() end
-  if statusText then
-    statusText:SetText(WGA.ActivityMetaLine and WGA.ActivityMetaLine() or "")
-  end
   if createOpen or activityDetailOpen or activeTab ~= "activity" then return end
   if listHost then listHost:Show() end
   local rows = WGA.ActivityListRows and WGA.ActivityListRows(filterMode) or {}
@@ -4773,12 +4765,6 @@ function WGA.RefreshActivityUI()
       listEmptyText:Show()
     else
       listEmptyText:Hide()
-    end
-  end
-  if statusText and WGA._activityListFellBack then
-    local cur = statusText:GetText() or ""
-    if not string.find(cur, "跨公会", 1, true) then
-      statusText:SetText((cur ~= "" and (cur .. " · ") or "") .. "跨公会回退显示（当前查看公会无活动）")
     end
   end
   local listW = Theme.sizes.frameWidth - Theme.sizes.inset * 2
@@ -4939,7 +4925,6 @@ local function hideAllContent()
   if partyBar then partyBar:Hide() end
   if hideShareMenu then hideShareMenu() end
   setToolbarVisible(false)
-  if statusText then statusText:Hide() end
 end
 
 local function applyActivityListView()
@@ -4951,7 +4936,6 @@ local function applyActivityListView()
   if syncGuildPicker then syncGuildPicker() end
   if syncCategoryPicker then syncCategoryPicker() end
   if layoutActivityToolbar then layoutActivityToolbar() end
-  if statusText then statusText:Show() end
   if listHost then
     layoutListArea()
     listHost:Show()
@@ -5172,27 +5156,7 @@ createFrame = function()
     f.close:SetPoint("RIGHT", f.header, "RIGHT", -12, 0)
   end
 
-  local createBtn = Widgets:Button(f.header, "创建活动", 96, 26)
-  createBtn:SetContained(true)
-  createBtn:SetFrameLevel((f.header:GetFrameLevel() or 1) + 6)
-  createBtn:ClearAllPoints()
-  createBtn:SetPoint("RIGHT", f.close, "LEFT", -10, 0)
-  createBtn:SetScript("OnClick", function()
-    hideActivityMenus()
-    if WGA.CheckGuildScope then WGA.CheckGuildScope() end
-    if not (WGA.GuildScopeReady and WGA.GuildScopeReady()) then
-      print("|cffff6666WGA|r 公会名尚未读到，请先打开公会面板或 /wga snapshot 后再试")
-      return
-    end
-    local viewName = WGA.GetActivityViewGuild and WGA.GetActivityViewGuild() or nil
-    local curName = WGA.CurrentGuildName and WGA.CurrentGuildName() or nil
-    if viewName and curName and string.lower(viewName) ~= string.lower(curName) then
-      print("|cff33ff99WGA|r 将以本角色公会「" .. curName .. "」创建（当前正在查看「" .. viewName .. "」）")
-    end
-    WGA.ShowActivityCreate()
-  end)
-
-  -- 活动工具行：公会 | 类型 | 搜索 …… 刷新 | 筛选（高度对齐详情「返回活动」行）
+  -- 活动工具行：公会 | 类型 | 搜索（自适应拉伸） | 创建公会活动 | 刷新 | 筛选（高度对齐详情「返回活动」行）
   local filterY = -activityToolTop()
 
   guildPickerBtn = Widgets:Button(f, "选择公会", 110, ACTIVITY_TOOL_BTN_H)
@@ -5217,11 +5181,23 @@ createFrame = function()
     end
   end)
 
-  local searchLabel = Widgets:Text(f, "small", "搜索", "muted")
   searchBox = Widgets:Input(f, 180, ACTIVITY_TOOL_BTN_H)
+  searchBox._hint = searchBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  searchBox._hint:SetPoint("LEFT", 0, 0)
+  searchBox._hint:SetPoint("RIGHT", -2, 0)
+  searchBox._hint:SetJustifyH("LEFT")
+  searchBox._hint:SetWordWrap(false)
+  searchBox._hint:SetText("搜索")
+  do
+    local mc = Theme:Color("muted")
+    searchBox._hint:SetTextColor(mc[1], mc[2], mc[3], 0.9)
+  end
   if searchBox.SetText then searchBox:SetText("") end
   searchBox:SetScript("OnTextChanged", function(self, userInput)
     searchQuery = tostring(self:GetText() or ""):match("^%s*(.-)%s*$") or ""
+    if self._hint then
+      if searchQuery:match("%S") then self._hint:Hide() else self._hint:Show() end
+    end
     if userInput == false then return end
     if WGA.RefreshActivityUI then WGA.RefreshActivityUI() end
   end)
@@ -5230,7 +5206,25 @@ createFrame = function()
     if WGA.RefreshActivityUI then WGA.RefreshActivityUI() end
   end)
   f.searchBox = searchBox
-  f.searchLabel = searchLabel
+
+  local createActBtn = Widgets:Button(f, "创建公会活动", 112, ACTIVITY_TOOL_BTN_H)
+  createActBtn:SetContained(true)
+  createActBtn:SetFrameLevel((f:GetFrameLevel() or 1) + 5)
+  createActBtn:SetScript("OnClick", function()
+    hideActivityMenus()
+    if WGA.CheckGuildScope then WGA.CheckGuildScope() end
+    if not (WGA.GuildScopeReady and WGA.GuildScopeReady()) then
+      print("|cffff6666WGA|r 公会名尚未读到，请先打开公会面板或 /wga snapshot 后再试")
+      return
+    end
+    local viewName = WGA.GetActivityViewGuild and WGA.GetActivityViewGuild() or nil
+    local curName = WGA.CurrentGuildName and WGA.CurrentGuildName() or nil
+    if viewName and curName and string.lower(viewName) ~= string.lower(curName) then
+      print("|cff33ff99WGA|r 将以本角色公会「" .. curName .. "」创建（当前正在查看「" .. viewName .. "」）")
+    end
+    WGA.ShowActivityCreate()
+  end)
+  f.createActBtn = createActBtn
 
   local filterToggle = Widgets:Button(f, "筛选", 64, ACTIVITY_TOOL_BTN_H)
   filterToggle:SetPoint("TOPRIGHT", -Theme.sizes.inset, filterY)
@@ -5255,10 +5249,6 @@ createFrame = function()
   end)
   f.refreshBtn = refreshBtn
 
-  statusText = Widgets:Text(f, "small", "", "muted")
-  statusText:SetJustifyH("LEFT")
-  statusText:Hide()
-
   syncGuildPicker()
   syncCategoryPicker()
   layoutActivityToolbar()
@@ -5266,8 +5256,8 @@ createFrame = function()
   toolbarFrames = {
     guildPickerBtn,
     categoryPickerBtn,
-    searchLabel,
     searchBox._paper or searchBox,
+    createActBtn,
     filterToggle,
     refreshBtn,
   }

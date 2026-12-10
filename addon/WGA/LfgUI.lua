@@ -36,6 +36,7 @@ local lfgFilter = {
   excludeClasses = {},
   minMemberLevel = 0, -- 0=不限；>0 时踢掉含更低等级队员的队伍
   maxMemberLevel = 0, -- 0=不限；>0 时踢掉含更高等级队员的队伍
+  exactMatch = false, -- 只保留活动与已选活动完全一致的队伍（不多不少）
 }
 local FOREVER_FILTER_CLASSES = {
   { file = "WARRIOR", label = "战" },
@@ -204,11 +205,9 @@ local function ensureDb()
   WGADB.lfg.activities = type(WGADB.lfg.activities) == "table" and WGADB.lfg.activities or {}
   WGADB.lfg.activity_names = type(WGADB.lfg.activity_names) == "table" and WGADB.lfg.activity_names or {}
   WGADB.lfg.filter = type(WGADB.lfg.filter) == "table" and WGADB.lfg.filter or {}
-  if WGADB.lfg.block_ads == nil then
-    WGADB.lfg.block_ads = true
-  else
-    WGADB.lfg.block_ads = WGADB.lfg.block_ads and true or false
-  end
+  -- 「屏蔽广告」暂时停用：本客户端说明是 Kstring，读不到正文，关键词过滤无效。
+  -- 先强制关闭，避免隐藏的设置继续在后台过滤；重新启用时再恢复读取 WGADB。
+  WGADB.lfg.block_ads = false
   if type(WGADB.lfg.ad_patterns) ~= "string" then
     WGADB.lfg.ad_patterns = ""
   end
@@ -355,6 +354,34 @@ local function clearBlacklist()
   ensureDb().blacklist = {}
 end
 
+--- 原生「举报广告」：预填理由并跳过对话框（与预组队右键菜单一致）
+local function reportAdViaNativeFrame(rid, leader)
+  if type(ReportInfo) ~= "table" or type(ReportFrame) ~= "table" then
+    error("当前客户端无举报广告入口")
+  end
+  ReportFrame:Hide()
+  local info = ReportInfo:CreateReportInfoFromType(Enum.ReportType.GroupFinderPosting)
+  info:SetGroupFinderSearchResultID(rid)
+  ReportFrame:SetMinorCategoryFlag(Enum.ReportMinorCategory.Advertisement, true)
+  ReportFrame:SetMajorType(Enum.ReportMajorCategory.InappropriateCommunication)
+  ReportFrame:InitiateReport(info, leader, nil, nil, true)
+end
+
+--- 举报广告：提交后不弹理由框；是否写本地黑名单由调用方决定
+local function reportListingAd(rid, leader)
+  if not rid then return false, "无 resultID" end
+  if type(C_LFGList) == "table" and type(C_LFGList.ReportGroupAsAdvertisement) == "function" then
+    local ok, err = pcall(C_LFGList.ReportGroupAsAdvertisement, rid)
+    if ok then return true end
+    local ok2, err2 = pcall(reportAdViaNativeFrame, rid, leader)
+    if ok2 then return true end
+    return false, tostring(err) .. " / " .. tostring(err2)
+  end
+  local ok, err = pcall(reportAdViaNativeFrame, rid, leader)
+  if ok then return true end
+  return false, tostring(err)
+end
+
 local function matchesAdFilter(row)
   local blob = ""
   if rowShownText then
@@ -380,7 +407,7 @@ end
 local function rowPassesAllFilters(row)
   if row.selfParty == 1 then return true end
   if isBlacklisted(row.leader) then return false end
-  if ensureDb().block_ads and matchesAdFilter(row) then return false end
+  -- 广告关键词过滤暂时停用（说明是 Kstring，读不到正文）；广告改用行内「举报」
   return rowPassesAdvancedFilter(row)
 end
 
@@ -431,7 +458,7 @@ local function saveLfgPicks()
   db.category_id = selectedCategoryId
   db.level_only = levelOnly and true or false
   db.filter_open = filterOpen and true or false
-  if type(db.filter_tab) ~= "string" or (db.filter_tab ~= "filter" and db.filter_tab ~= "ads" and db.filter_tab ~= "blacklist") then
+  if type(db.filter_tab) ~= "string" or (db.filter_tab ~= "filter" and db.filter_tab ~= "blacklist") then
     db.filter_tab = "filter"
   end
   local acts, names = {}, {}
@@ -463,6 +490,7 @@ local function saveLfgPicks()
     excludeClasses = excl,
     minMemberLevel = tonumber(lfgFilter.minMemberLevel) or 0,
     maxMemberLevel = tonumber(lfgFilter.maxMemberLevel) or 0,
+    exactMatch = lfgFilter.exactMatch and true or false,
   }
   -- 广告过滤 / 黑名单（账号级）
   db.block_ads = db.block_ads and true or false
@@ -528,7 +556,7 @@ local function loadLfgPicks()
   end
   local f = db.filter
   -- 仅当确有保存过的筛选项时才覆盖内存默认值
-  if type(f) == "table" and (f.sort ~= nil or f.needTank ~= nil or f.excludeClasses ~= nil or f.minMemberLevel ~= nil) then
+  if type(f) == "table" and (f.sort ~= nil or f.needTank ~= nil or f.excludeClasses ~= nil or f.minMemberLevel ~= nil or f.exactMatch ~= nil) then
     if type(f.sort) == "string" and f.sort ~= "" then
       lfgFilter.sort = f.sort
     end
@@ -548,6 +576,9 @@ local function loadLfgPicks()
     end
     if f.maxMemberLevel ~= nil then
       lfgFilter.maxMemberLevel = math.max(0, math.floor(tonumber(f.maxMemberLevel) or 0))
+    end
+    if f.exactMatch ~= nil then
+      lfgFilter.exactMatch = f.exactMatch and true or false
     end
   end
   ensureWhisperDb()
@@ -1636,6 +1667,62 @@ local function expectedRoleSlots(row)
   return wantT, wantH, wantD, maxP
 end
 
+-- 活动 ID 统一成字符串键，避免数字 / 字符串混用
+local function normalizeActivityId(id)
+  local n = tonumber(id)
+  if n then return tostring(math.floor(n)) end
+  if type(id) == "string" and id ~= "" then return id end
+  return nil
+end
+
+--- 当前勾选的活动集合
+local function selectedActivitySet()
+  local set, count = {}, 0
+  for id, on in pairs(selectedActivities) do
+    if on then
+      local key = normalizeActivityId(id)
+      if key and not set[key] then
+        set[key] = true
+        count = count + 1
+      end
+    end
+  end
+  return set, count
+end
+
+--- 挂牌实际活动的集合（任务地图等可能一次挂多个活动）
+local function rowActivitySet(row)
+  local info = row and row.info
+  local set = {}
+  if type(info) ~= "table" then return set end
+  local raw = info.activityIDs
+  if type(raw) == "table" then
+    for i = 1, #raw do
+      local key = normalizeActivityId(raw[i])
+      if key then set[key] = true end
+    end
+  end
+  if next(set) == nil then
+    local key = normalizeActivityId(info.activityID)
+    if key then set[key] = true end
+  end
+  return set
+end
+
+--- 精确匹配：挂牌活动必须与勾选活动完全一致，不多不少
+local function rowMatchesExactActivities(row)
+  if not lfgFilter.exactMatch then return true end
+  local want, wantN = selectedActivitySet()
+  if wantN == 0 then return true end
+  local have = rowActivitySet(row)
+  local haveN = 0
+  for id in pairs(have) do
+    if not want[id] then return false end
+    haveN = haveN + 1
+  end
+  return haveN == wantN
+end
+
 rowPassesAdvancedFilter = function(row)
   local f = lfgFilter
   local st = listingStats(row)
@@ -1672,6 +1759,7 @@ rowPassesAdvancedFilter = function(row)
   if maxNeed > 0 and st.maxLevel and st.maxLevel > maxNeed then
     return false
   end
+  if not rowMatchesExactActivities(row) then return false end
   return true
 end
 
@@ -1876,6 +1964,21 @@ function WGA.HideLfgMenus()
   hideLfgMenus()
 end
 
+local function attachLfgTooltip(frame, title, text)
+  if not frame then return end
+  local function show(owner)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(owner, "ANCHOR_BOTTOM")
+    GameTooltip:SetText(title, 1, 1, 1)
+    GameTooltip:AddLine(text, 1, 1, 1, true)
+    GameTooltip:Show()
+  end
+  frame:SetScript("OnEnter", function(self) show(self) end)
+  frame:SetScript("OnLeave", function(self)
+    if GameTooltip and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+  end)
+end
+
 local function layoutLfgToolbar(p)
   if not p or not p.catBtn then return end
   p.catBtn:SetHeight(TOOL_H)
@@ -1889,6 +1992,12 @@ local function layoutLfgToolbar(p)
       p.actBtn:SetPoint("LEFT", prev, "RIGHT", 6, 0)
       prev = p.actBtn
     end
+  end
+  if p.exactMatchCheck then
+    p.exactMatchCheck:SetHeight(TOOL_H)
+    p.exactMatchCheck:ClearAllPoints()
+    p.exactMatchCheck:SetPoint("LEFT", prev, "RIGHT", 8, 0)
+    prev = p.exactMatchCheck
   end
   if p.filterBtn then
     p.filterBtn:SetHeight(TOOL_H)
@@ -1904,6 +2013,15 @@ local function layoutLfgToolbar(p)
       p.refreshBtn:SetPoint("TOPRIGHT", 0, 0)
     end
   end
+  if p.createBtn then
+    p.createBtn:SetHeight(TOOL_H)
+    p.createBtn:ClearAllPoints()
+    if p.refreshBtn then
+      p.createBtn:SetPoint("RIGHT", p.refreshBtn, "LEFT", -8, 0)
+    else
+      p.createBtn:SetPoint("TOPRIGHT", 0, 0)
+    end
+  end
   if p.searchBox then
     local box = p.searchBox._paper or p.searchBox
     box:SetHeight(TOOL_H)
@@ -1912,8 +2030,9 @@ local function layoutLfgToolbar(p)
     end
     box:ClearAllPoints()
     box:SetPoint("LEFT", prev, "RIGHT", 8, 0)
-    if p.refreshBtn then
-      box:SetPoint("RIGHT", p.refreshBtn, "LEFT", -8, 0)
+    local rightAnchor = p.createBtn or p.refreshBtn
+    if rightAnchor then
+      box:SetPoint("RIGHT", rightAnchor, "LEFT", -8, 0)
     end
   end
 end
@@ -1962,6 +2081,9 @@ end
 
 local function syncLfgPickers(p)
   if not p or not p.catBtn then return end
+  if p.exactMatchCheck and p.exactMatchCheck.SetChecked then
+    p.exactMatchCheck:SetChecked(lfgFilter.exactMatch and true or false)
+  end
   local cat = currentCategory()
   setButtonLabel(p.catBtn, cat and cat.name or "选择类别")
   local prompt = cat and activityPrompt(cat.name) or nil
@@ -2393,28 +2515,40 @@ local function ensureResultLine(p, i, listW)
       paintResults(p, { immediate = true })
     end
   end)
-  line.blockBtn = Widgets:Button(line, "拉黑", 48, 22)
-  line.blockBtn:SetPoint("RIGHT", line.whisperBtn, "LEFT", -4, 0)
-  line.blockBtn:Hide()
-  line.blockBtn:SetScript("OnClick", function(self)
+  -- 举报广告：提交给客户端，同时写入本地黑名单（持久隐藏）
+  line.reportBtn = Widgets:Button(line, "举报", 48, 22)
+  line.reportBtn:SetPoint("RIGHT", line.whisperBtn, "LEFT", -4, 0)
+  line.reportBtn:Hide()
+  line.reportBtn:SetScript("OnClick", function(self)
     local parent = self:GetParent()
     local r = parent and parent._row
-    local name = r and r.leader
-    if not name or name == "" then
-      print("|cffff6666WGA|r 无法拉黑：队长名为空")
+    if not r or not r.id then
+      print("|cffff6666WGA|r 无法举报：缺少挂牌 ID")
       return
     end
-    local ok, key = addBlacklist(name)
-    if ok then
-      saveLfgPicks()
-      print("|cff33ff99WGA|r 已拉黑 " .. tostring(key))
-      if p.filterPanel then syncFilterPanelUI(p.filterPanel) end
-      paintResults(p, { immediate = true })
+    local ok, err = reportListingAd(r.id, r.leader)
+    local name = r.leader or ""
+    local blocked = false
+    if name ~= "" then
+      local okB = addBlacklist(name)
+      if okB then
+        blocked = true
+        saveLfgPicks()
+      end
     end
+    if ok then
+      print("|cff33ff99WGA|r 已举报广告" .. (blocked and ("，并拉黑 " .. tostring(name)) or "")
+        .. "（客户端会立即屏蔽该队伍）")
+    else
+      print("|cffff6666WGA|r 举报失败：" .. tostring(err)
+        .. (blocked and ("；已仅本地拉黑 " .. tostring(name)) or ""))
+    end
+    if p.filterPanel then syncFilterPanelUI(p.filterPanel) end
+    paintResults(p, { immediate = true })
   end)
   line.inviteBtn = Widgets:Button(line, "邀请", 48, 22)
   line.inviteBtn:SetContained(true)
-  line.inviteBtn:SetPoint("RIGHT", line.blockBtn, "LEFT", -4, 0)
+  line.inviteBtn:SetPoint("RIGHT", line.reportBtn, "LEFT", -4, 0)
   line.inviteBtn:Hide()
   line.inviteBtn:SetScript("OnClick", function(self)
     local parent = self:GetParent()
@@ -2495,7 +2629,7 @@ local function paintOneResultRow(p, row, i, listW, yTop)
   local nMembers = tonumber(info and info.numMembers)
   if not nMembers or nMembers < 1 then nMembers = #members end
   local showWhisper = row.leader ~= ""
-  local showBlock = showWhisper and row.selfParty ~= 1
+  local showReport = showWhisper and row.selfParty ~= 1
   -- 仅单人挂牌显示邀请（方便直接拉进自己队）
   local showInvite = showWhisper and row.selfParty ~= 1 and nMembers == 1
   -- 按钮 / 职责图标与标题同一行置顶；有说明时另起一行
@@ -2511,25 +2645,25 @@ local function paintOneResultRow(p, row, i, listW, yTop)
       line.whisperBtn:Hide()
     end
   end
-  if line.blockBtn then
-    if showBlock then
-      line.blockBtn:ClearAllPoints()
+  if line.reportBtn then
+    if showReport then
+      line.reportBtn:ClearAllPoints()
       if showWhisper and line.whisperBtn then
-        line.blockBtn:SetPoint("TOPRIGHT", line.whisperBtn, "TOPLEFT", -4, 0)
+        line.reportBtn:SetPoint("TOPRIGHT", line.whisperBtn, "TOPLEFT", -4, 0)
       else
-        line.blockBtn:SetPoint("TOPRIGHT", -8, btnTopY)
+        line.reportBtn:SetPoint("TOPRIGHT", -8, btnTopY)
       end
-      line.blockBtn:Show()
+      line.reportBtn:Show()
       rightPad = rightPad + 52
     else
-      line.blockBtn:Hide()
+      line.reportBtn:Hide()
     end
   end
   if line.inviteBtn then
     if showInvite then
       line.inviteBtn:ClearAllPoints()
-      if showBlock and line.blockBtn then
-        line.inviteBtn:SetPoint("TOPRIGHT", line.blockBtn, "TOPLEFT", -4, 0)
+      if showReport and line.reportBtn then
+        line.inviteBtn:SetPoint("TOPRIGHT", line.reportBtn, "TOPLEFT", -4, 0)
       elseif showWhisper and line.whisperBtn then
         line.inviteBtn:SetPoint("TOPRIGHT", line.whisperBtn, "TOPLEFT", -4, 0)
       else
@@ -2873,7 +3007,21 @@ function WGA.MountLfgPanel(parent)
     openActivityMenu(p)
   end)
 
-  p.filterBtn = Widgets:Button(p, "设置", 64, TOOL_H)
+  -- 搜索区域左侧：精确匹配（结果中的活动必须与已选活动完全一致）
+  p.exactMatchCheck = Widgets:Check(p, "精确匹配")
+  p.exactMatchCheck:SetSize(96, TOOL_H)
+  p.exactMatchCheck:EnableMouse(true)
+  p.exactMatchCheck:SetChecked(lfgFilter.exactMatch and true or false)
+  p.exactMatchCheck:SetOnClick(function()
+    lfgFilter.exactMatch = p.exactMatchCheck:GetChecked() and true or false
+    saveLfgPicks()
+    paintResults(p, { immediate = true })
+  end)
+  local exactTip = "只显示活动与已勾选项目完全一致的队伍（不多不少）。\n勾选多个活动时，队伍必须同时包含全部所选活动。"
+  attachLfgTooltip(p.exactMatchCheck, "精确匹配", exactTip)
+  attachLfgTooltip(p.exactMatchCheck.box, "精确匹配", exactTip)
+
+  p.filterBtn = Widgets:Button(p, "筛选", 64, TOOL_H)
   p.filterBtn:SetScript("OnClick", function()
     hideLfgMenus()
     filterOpen = not filterOpen
@@ -2931,6 +3079,15 @@ function WGA.MountLfgPanel(parent)
     doSearch(p)
   end)
 
+  p.createBtn = Widgets:Button(p, "创建寻求组队", 112, TOOL_H)
+  p.createBtn:SetContained(true)
+  p.createBtn:SetScript("OnClick", function()
+    hideLfgMenus()
+    if not openSystemListing() then
+      print("|cffff6666WGA|r 无法打开系统预创建队伍面板")
+    end
+  end)
+
   p.list = Widgets:ScrollArea(p, 700, 400)
   p.empty = Widgets:Text(p, "small", "", "muted")
   p.empty:SetPoint("TOPLEFT", p.list, "TOPLEFT", 12, -12)
@@ -2954,14 +3111,14 @@ function WGA.MountLfgPanel(parent)
   local filterTabId = "filter"
   do
     local saved = ensureDb().filter_tab
-    if saved == "ads" or saved == "blacklist" or saved == "filter" then
+    if saved == "blacklist" then
       filterTabId = saved
     end
   end
 
+  -- 「屏蔽广告」暂时隐藏：本客户端说明是 Kstring，关键词过滤不可用，广告改用行内「举报」
   local tabBar = Widgets:TabBar(fp, {
     { id = "filter", label = "筛选" },
-    { id = "ads", label = "屏蔽广告" },
     { id = "blacklist", label = "黑名单" },
   })
   tabBar:SetPoint("TOPLEFT", 8, -6)
@@ -3442,7 +3599,7 @@ function WGA.MountLfgPanel(parent)
       if #names == 0 then
         local empty = fp.blacklistEmpty
         if not empty then
-          empty = Widgets:Text(body, "small", "（空）在结果列表点「拉黑」加入", "muted")
+          empty = Widgets:Text(body, "small", "（空）举报广告时会自动加入", "muted")
           fp.blacklistEmpty = empty
         end
         empty:ClearAllPoints()
@@ -3503,7 +3660,7 @@ function WGA.MountLfgPanel(parent)
   end
 
   local function showFilterTab(id)
-    if id ~= "filter" and id ~= "ads" and id ~= "blacklist" then
+    if id ~= "filter" and id ~= "blacklist" then
       id = "filter"
     end
     filterTabId = id
@@ -3515,8 +3672,6 @@ function WGA.MountLfgPanel(parent)
       fp._pageBuilt[id] = true
       if id == "filter" then
         buildFilterPage()
-      elseif id == "ads" then
-        buildAdsPage()
       else
         buildBlacklistPage()
       end

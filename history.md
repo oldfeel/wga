@@ -1,6 +1,8 @@
+添加新团本
+
 # 2026/12/4
 
-本会活动：插件优先 UI（/wga activity）；outbox→桌面托盘→API；WGA_Bridge 回写 cache；不接集合石
+本会活动：插件优先 UI（/wga activity）；outbox→桌面托盘→API；WGA\_Bridge 回写 cache；不接集合石
 
 创建活动权限放宽为正式成员；编辑=主持人用户或官员
 
@@ -72,13 +74,13 @@
 
 插件 0.1.31：快照曾自动采名册（已改为手动）
 
-公会中枢 MVP：`/guilds/ensure` + pending_join；会长申请认证；角色隐私/收藏；桌面顶栏→公会页、活动报名签到、设置分层
+公会中枢 MVP：`/guilds/ensure` + pending\_join；会长申请认证；角色隐私/收藏；桌面顶栏→公会页、活动报名签到、设置分层
 
 桌面多角色：插件 `WGADB.chars` + `chars_json`（0.1.30，`/wga alts`）；本机 SQLite；侧栏平铺/区服/公会分组
 
 # 2026/11/26
 
-无限服 `region_key` 对齐官方规则集：NORMAL / PVP / RP / RP_PVP / HARDCORE（+ UNKNOWN）；桌面/Web 可自选；插件 0.1.29
+无限服 `region_key` 对齐官方规则集：NORMAL / PVP / RP / RP\_PVP / HARDCORE（+ UNKNOWN）；桌面/Web 可自选；插件 0.1.29
 
 web / desktop 迁 React 19 + MUI 9.6；共享包 `@wga/ui`；Vite SPA 不做 SSR；tip 用 RichTooltip
 

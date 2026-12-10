@@ -8,7 +8,7 @@ local Widgets = WGA.Widgets
 local chatPanel
 local activeKey
 local LEFT_W = 220
-local PAINT_MSG_CAP = 80 -- 界面只渲染最近 N 条，减轻卡顿
+local PAINT_MSG_CAP = 80 -- 渲染窗口：200 条全量重建/重排会明显卡顿，只渲染最近 N 条
 local channelListenerBound = false
 
 function WGA.ChatGetActiveKey()
@@ -50,14 +50,25 @@ local function isChannelJoined(name)
   return false
 end
 
---- 频道优先读持久化；空则回落内存历史
+local function tailSlice(list, limit)
+  local n = #list
+  if n <= limit then return list end
+  local out = {}
+  for i = n - limit + 1, n do
+    out[#out + 1] = list[i]
+  end
+  return out
+end
+
+--- 频道优先读持久化；空则回落内存历史；均只取最近 PAINT_MSG_CAP 条
 local function messagesForActive()
   if not activeKey then return {} end
   local conv = activeConv()
-  local store = (WGA.ChatGetMessages and WGA.ChatGetMessages(activeKey)) or {}
+  local store = (WGA.ChatGetMessages and WGA.ChatGetMessages(activeKey, PAINT_MSG_CAP)) or {}
   if conv and conv.kind == "channel" then
     if #store > 0 then return store end
     local hist = (WGA.GetChannelHistory and WGA.GetChannelHistory(conv.name)) or {}
+    hist = tailSlice(hist, PAINT_MSG_CAP)
     local out = {}
     for _, h in ipairs(hist) do
       out[#out + 1] = {
@@ -153,6 +164,7 @@ local function paintMessages(p)
   end
   local textW = math.max(40, listW - 8)
   if #all == 0 then
+    p.msgPaintSig = nil
     for _, line in ipairs(p.msgLines) do line:Hide() end
     if p.msgEmpty then
       local tip
@@ -181,16 +193,25 @@ local function paintMessages(p)
     return
   end
   if p.msgEmpty then p.msgEmpty:Hide() end
-  local startIdx = 1
-  if #all > PAINT_MSG_CAP then
-    startIdx = #all - PAINT_MSG_CAP + 1
-  end
-  local count = #all - startIdx + 1
   local conv = activeConv()
   local isChannel = conv and conv.kind == "channel"
+  local convName = conv and conv.name or ""
+  -- 内容未变化（如别的会话来消息）时跳过整段重排，避免无谓的 SetText/GetStringHeight
+  local last = all[#all]
+  local sig = table.concat({
+    activeKey or "",
+    tostring(#all),
+    tostring(conv and conv.rev or ""),
+    tostring(last and last.t or 0),
+    tostring(last and last.text or ""),
+    tostring(listW),
+  }, "\1")
+  if p.msgPaintSig == sig then return end
+  p.msgPaintSig = sig
+  local count = #all
   local y = 0
   for i = 1, count do
-    local m = all[startIdx + i - 1]
+    local m = all[i]
     local line = p.msgLines[i]
     if not line then
       line = CreateFrame("Frame", nil, p.msgList.child)
@@ -211,26 +232,42 @@ local function paintMessages(p)
       if line.msg.SetNonSpaceWrap then line.msg:SetNonSpaceWrap(true) end
       if WGA.BindChatHyperlinks then WGA.BindChatHyperlinks(line) end
     end
-    line:SetWidth(listW)
-    line.msg:ClearAllPoints()
-    line.msg:SetPoint("TOPLEFT", 4, -2)
-    line.msg:SetWidth(textW)
-    local who
-    if isChannel then
-      who = tostring(m.author or "?")
-    elseif m.dir == "out" then
-      who = (UnitName and UnitName("player")) or "我"
+    local cacheHit = line._msgRef == m
+      and line._textW == textW
+      and line._listW == listW
+      and line._isChannel == isChannel
+      and line._convName == convName
+    local h
+    if cacheHit then
+      h = line._h or 18
     else
-      who = (conv and conv.name) or "?"
+      line:SetWidth(listW)
+      line.msg:ClearAllPoints()
+      line.msg:SetPoint("TOPLEFT", 4, -2)
+      line.msg:SetWidth(textW)
+      local who
+      if isChannel then
+        who = tostring(m.author or "?")
+      elseif m.dir == "out" then
+        who = (UnitName and UnitName("player")) or "我"
+      else
+        who = (conv and conv.name) or "?"
+      end
+      local formatted = (WGA.FormatChatLine and WGA.FormatChatLine(who, m.text, m.class_file))
+        or string.format("[%s]: %s", who, tostring(m.text or ""))
+      line.msg:SetText(formatted)
+      local bodyH = 14
+      if line.msg.GetStringHeight then
+        bodyH = math.max(14, line.msg:GetStringHeight() or 14)
+      end
+      h = math.max(18, bodyH + 6)
+      line._msgRef = m
+      line._textW = textW
+      line._listW = listW
+      line._isChannel = isChannel
+      line._convName = convName
+      line._h = h
     end
-    local formatted = (WGA.FormatChatLine and WGA.FormatChatLine(who, m.text, m.class_file))
-      or string.format("[%s]: %s", who, tostring(m.text or ""))
-    line.msg:SetText(formatted)
-    local bodyH = 14
-    if line.msg.GetStringHeight then
-      bodyH = math.max(14, line.msg:GetStringHeight() or 14)
-    end
-    local h = math.max(18, bodyH + 6)
     line:SetHeight(h)
     line:ClearAllPoints()
     line:SetPoint("TOPLEFT", 0, -y)
@@ -545,6 +582,7 @@ function WGA.MountChatHubPanel(parent)
   if p.msgEmpty.SetWordWrap then p.msgEmpty:SetWordWrap(true) end
 
   p:SetScript("OnShow", function()
+    p.msgPaintSig = nil -- 重新展示时强制重排并滚到最新
     refreshChatHub()
   end)
 
