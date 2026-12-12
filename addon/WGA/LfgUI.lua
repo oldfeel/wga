@@ -36,6 +36,8 @@ local lfgFilter = {
   excludeClasses = {},
   minMemberLevel = 0, -- 0=不限；>0 时踢掉含更低等级队员的队伍
   maxMemberLevel = 0, -- 0=不限；>0 时踢掉含更高等级队员的队伍
+  minMembers = 0, -- 0=不限；>0 时踢掉人数不足的队伍
+  maxMembers = 0, -- 0=不限；>0 时踢掉人数超出的队伍
   exactMatch = false, -- 只保留活动与已选活动完全一致的队伍（不多不少）
 }
 local FOREVER_FILTER_CLASSES = {
@@ -490,6 +492,8 @@ local function saveLfgPicks()
     excludeClasses = excl,
     minMemberLevel = tonumber(lfgFilter.minMemberLevel) or 0,
     maxMemberLevel = tonumber(lfgFilter.maxMemberLevel) or 0,
+    minMembers = tonumber(lfgFilter.minMembers) or 0,
+    maxMembers = tonumber(lfgFilter.maxMembers) or 0,
     exactMatch = lfgFilter.exactMatch and true or false,
   }
   -- 广告过滤 / 黑名单（账号级）
@@ -556,7 +560,7 @@ local function loadLfgPicks()
   end
   local f = db.filter
   -- 仅当确有保存过的筛选项时才覆盖内存默认值
-  if type(f) == "table" and (f.sort ~= nil or f.needTank ~= nil or f.excludeClasses ~= nil or f.minMemberLevel ~= nil or f.exactMatch ~= nil) then
+  if type(f) == "table" and (f.sort ~= nil or f.needTank ~= nil or f.excludeClasses ~= nil or f.minMemberLevel ~= nil or f.minMembers ~= nil or f.exactMatch ~= nil) then
     if type(f.sort) == "string" and f.sort ~= "" then
       lfgFilter.sort = f.sort
     end
@@ -576,6 +580,12 @@ local function loadLfgPicks()
     end
     if f.maxMemberLevel ~= nil then
       lfgFilter.maxMemberLevel = math.max(0, math.floor(tonumber(f.maxMemberLevel) or 0))
+    end
+    if f.minMembers ~= nil then
+      lfgFilter.minMembers = math.max(0, math.floor(tonumber(f.minMembers) or 0))
+    end
+    if f.maxMembers ~= nil then
+      lfgFilter.maxMembers = math.max(0, math.floor(tonumber(f.maxMembers) or 0))
     end
     if f.exactMatch ~= nil then
       lfgFilter.exactMatch = f.exactMatch and true or false
@@ -629,6 +639,14 @@ local function syncFilterPanelUI(fp)
   if fp.maxLevelBox then
     local v = tonumber(lfgFilter.maxMemberLevel) or 0
     fp.maxLevelBox:SetText(v > 0 and tostring(v) or "")
+  end
+  if fp.minMembersBox then
+    local v = tonumber(lfgFilter.minMembers) or 0
+    fp.minMembersBox:SetText(v > 0 and tostring(v) or "")
+  end
+  if fp.maxMembersBox then
+    local v = tonumber(lfgFilter.maxMembers) or 0
+    fp.maxMembersBox:SetText(v > 0 and tostring(v) or "")
   end
   if fp.blockAdsCheck and fp.blockAdsCheck.SetChecked then
     fp.blockAdsCheck:SetChecked(ensureDb().block_ads and true or false)
@@ -1337,24 +1355,30 @@ local function collectResults()
     end
     if has then
       local ok, info = pcall(C_LFGList.GetSearchResultInfo, rid)
-      if ok and type(info) == "table" and not info.isDelisted then
-        local leader = info.leaderName or ""
-        local actLevel = 0
-        if type(info.activityIDs) == "table" and info.activityIDs[1]
-          and type(C_LFGList.GetActivityInfoTable) == "function" then
-          local ainfo = C_LFGList.GetActivityInfoTable(info.activityIDs[1])
-          local _, lo = levelBandText(ainfo)
-          actLevel = tonumber(lo) or 0
-        end
-        rows[#rows + 1] = {
-          id = rid,
-          info = info,
-          leader = leader,
-          age = tonumber(info.age) or 0,
-          contacted = isContacted(leader),
-          actLevel = actLevel,
-          selfParty = isSelfListing(info, rid) and 1 or 0,
-        }
+      if ok and type(info) == "table" then
+        -- 战场等受保护环境下 info 字段可能是 secret value（如 isDelisted/leaderName），
+        -- 不能直接做布尔判断或当表键：整条解析放进 pcall，异常时跳过该条，不影响整页刷新
+        local rowOk, row = pcall(function()
+          if info.isDelisted then return nil end
+          local leader = info.leaderName or ""
+          local actLevel = 0
+          if type(info.activityIDs) == "table" and info.activityIDs[1]
+            and type(C_LFGList.GetActivityInfoTable) == "function" then
+            local ainfo = C_LFGList.GetActivityInfoTable(info.activityIDs[1])
+            local _, lo = levelBandText(ainfo)
+            actLevel = tonumber(lo) or 0
+          end
+          return {
+            id = rid,
+            info = info,
+            leader = leader,
+            age = tonumber(info.age) or 0,
+            contacted = isContacted(leader),
+            actLevel = actLevel,
+            selfParty = isSelfListing(info, rid) and 1 or 0,
+          }
+        end)
+        if rowOk and row then rows[#rows + 1] = row end
       end
     end
   end
@@ -1442,9 +1466,10 @@ end
 local function categoryRank(name)
   local n = tostring(name or "")
   if n:find("地下城", 1, true) then return 1 end
-  if n:find("任务", 1, true) or n:find("地图", 1, true) then return 2 end
-  if n:find("战场", 1, true) then return 3 end
-  if n:find("自定义", 1, true) then return 4 end
+  if n:find("团队副本", 1, true) or n:find("团本", 1, true) then return 2 end
+  if n:find("任务", 1, true) or n:find("地图", 1, true) then return 3 end
+  if n:find("战场", 1, true) then return 4 end
+  if n:find("自定义", 1, true) then return 5 end
   return 50
 end
 
@@ -1485,6 +1510,7 @@ local function activityPrompt(catName)
   if n:find("任务", 1, true) or n:find("地图", 1, true) then return "选择地图" end
   if n:find("自定义", 1, true) then return nil end
   if n:find("地下城", 1, true) then return "选择地下城" end
+  if n:find("团队副本", 1, true) or n:find("团本", 1, true) then return "选择团队副本" end
   return "选择活动"
 end
 
@@ -1634,6 +1660,8 @@ listingStats = function(row)
     healer = healer,
     dps = dps,
     total = #members,
+    -- 队伍人数：读到的成员数与挂牌声明人数取大
+    memberCount = math.max(#members, tonumber(row.info and row.info.numMembers) or 0),
     classes = classes,
     remTank = remTank,
     remHeal = remHeal,
@@ -1758,6 +1786,14 @@ rowPassesAdvancedFilter = function(row)
   end
   if maxNeed > 0 and st.maxLevel and st.maxLevel > maxNeed then
     return false
+  end
+  local minMembers = tonumber(f.minMembers) or 0
+  local maxMembers = tonumber(f.maxMembers) or 0
+  local memberCount = tonumber(st.memberCount) or 0
+  -- 人数读不到（0）时不据此踢，与等级筛选一致
+  if memberCount > 0 then
+    if minMembers > 0 and memberCount < minMembers then return false end
+    if maxMembers > 0 and memberCount > maxMembers then return false end
   end
   if not rowMatchesExactActivities(row) then return false end
   return true
@@ -3347,6 +3383,70 @@ function WGA.MountLfgPanel(parent)
     end
     st.y = st.y - (INPUT_ROW + CONTENT_PAD)
 
+    sectionLabel("队伍人数")
+    local function clampFilterMembers(n)
+      n = math.floor(tonumber(n) or 0)
+      if n < 0 then n = 0 end
+      if n > 40 then n = 40 end
+      return n
+    end
+    local function readMembersBox(box)
+      local t = tostring(box:GetText() or ""):match("^%s*(.-)%s*$") or ""
+      if t == "" then return 0 end
+      return clampFilterMembers(t)
+    end
+    local function applyMembersRange()
+      lfgFilter.minMembers = readMembersBox(fp.minMembersBox)
+      lfgFilter.maxMembers = readMembersBox(fp.maxMembersBox)
+      if fp.minMembersBox then
+        local v = lfgFilter.minMembers
+        fp.minMembersBox:SetText(v > 0 and tostring(v) or "")
+      end
+      if fp.maxMembersBox then
+        local v = lfgFilter.maxMembers
+        fp.maxMembersBox:SetText(v > 0 and tostring(v) or "")
+      end
+      saveLfgPicks()
+      paintResults(p)
+    end
+    local memRowY = st.y
+    local memMinLab = Widgets:Text(body, "small", "最低", "text")
+    memMinLab:SetPoint("TOPLEFT", 8, memRowY - labPad)
+    local memMinBox = Widgets:Input(body, 44, INPUT_H)
+    if memMinBox.SetNumeric then memMinBox:SetNumeric(true) end
+    memMinBox:SetMaxLetters(2)
+    memMinBox:SetPoint("TOPLEFT", memMinLab, "TOPRIGHT", 6, labPad)
+    memMinBox:SetText((tonumber(lfgFilter.minMembers) or 0) > 0 and tostring(lfgFilter.minMembers) or "")
+    memMinBox:SetScript("OnEnterPressed", function(self)
+      self:ClearFocus()
+      applyMembersRange()
+    end)
+    memMinBox:SetScript("OnEditFocusLost", function()
+      applyMembersRange()
+    end)
+    fp.minMembersBox = memMinBox
+    local memMaxLab = Widgets:Text(body, "small", "最高", "text")
+    memMaxLab:SetPoint("TOPLEFT", memMinBox._paper or memMinBox, "TOPRIGHT", 12, -labPad)
+    local memMaxBox = Widgets:Input(body, 44, INPUT_H)
+    if memMaxBox.SetNumeric then memMaxBox:SetNumeric(true) end
+    memMaxBox:SetMaxLetters(2)
+    memMaxBox:SetPoint("TOPLEFT", memMaxLab, "TOPRIGHT", 6, labPad)
+    memMaxBox:SetText((tonumber(lfgFilter.maxMembers) or 0) > 0 and tostring(lfgFilter.maxMembers) or "")
+    memMaxBox:SetScript("OnEnterPressed", function(self)
+      self:ClearFocus()
+      applyMembersRange()
+    end)
+    memMaxBox:SetScript("OnEditFocusLost", function()
+      applyMembersRange()
+    end)
+    fp.maxMembersBox = memMaxBox
+    local memTip = Widgets:Text(body, "small", "空=不限", "muted")
+    memTip:SetPoint("TOPLEFT", memMaxBox._paper or memMaxBox, "TOPRIGHT", 8, -labPad)
+    if Widgets.LinkTabOrder then
+      Widgets:LinkTabOrder({ memMinBox, memMaxBox })
+    end
+    st.y = st.y - (INPUT_ROW + CONTENT_PAD)
+
     sectionLabel("密语")
     local whisperBoxH = 44
     local whisperBox = Widgets:Input(body, bodyW - 16, whisperBoxH)
@@ -3719,6 +3819,8 @@ function WGA.MountLfgPanel(parent)
     lfgFilter.excludeClasses = {}
     lfgFilter.minMemberLevel = 0
     lfgFilter.maxMemberLevel = 0
+    lfgFilter.minMembers = 0
+    lfgFilter.maxMembers = 0
     if fp.sortButtons then
       for id, b in pairs(fp.sortButtons) do
         b:SetSelected(id == "members_desc")
@@ -3736,6 +3838,8 @@ function WGA.MountLfgPanel(parent)
     end
     if fp.minLevelBox then fp.minLevelBox:SetText("") end
     if fp.maxLevelBox then fp.maxLevelBox:SetText("") end
+    if fp.minMembersBox then fp.minMembersBox:SetText("") end
+    if fp.maxMembersBox then fp.maxMembersBox:SetText("") end
     saveLfgPicks()
     refilterLocalResults(p)
   end)

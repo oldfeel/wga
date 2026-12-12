@@ -39,6 +39,13 @@ WGA.ACTIVITY_DUNGEONS = {
   { id = "the-shapers-terrace", name = "塑造者之台", level = "58-60" },
 }
 
+-- Forever 团队副本目录（60 级团本，首批开放）
+WGA.ACTIVITY_RAIDS = {
+  { id = "barrow-deeps", name = "深穴", level = "60-60" },
+  { id = "hyjal-summit", name = "海加尔峰", level = "60-60" },
+  { id = "onyxias-lair", name = "奥妮克希亚的巢穴", level = "60-60" },
+}
+
 -- Forever 任务地图（对齐寻求组队·任务和地图；含无限新增区）
 WGA.ACTIVITY_ZONES = {
   { id = "zephyr-isle", name = "泽风岛", level = "1-12" },
@@ -217,6 +224,11 @@ end
 --- 创建页地下城列表（不用 C_LFGList，避免 Request/UPDATE 死循环）
 function WGA.VisibleActivityDungeons(showAll)
   return visibleCatalog(WGA.ACTIVITY_DUNGEONS, showAll)
+end
+
+--- 创建页团队副本列表
+function WGA.VisibleActivityRaids(showAll)
+  return visibleCatalog(WGA.ACTIVITY_RAIDS, showAll)
 end
 
 --- 创建页任务地图列表
@@ -628,8 +640,8 @@ function WGA.ActivityCreate(fields)
   if scheduleMode == "scheduled" and (payload.starts_at == nil or payload.starts_at == "") then
     return nil, "预约活动需要开始时间"
   end
-  if category == "dungeon" and #(payload.instances) == 0 then
-    return nil, "地下城活动请选择副本"
+  if (category == "dungeon" or category == "raid") and #(payload.instances) == 0 then
+    return nil, category == "raid" and "团队副本活动请选择副本" or "地下城活动请选择副本"
   end
   return WGA.ActivityEnqueue("create", payload, { activity_id = activityId, scope_key = scope })
 end
@@ -681,8 +693,9 @@ function WGA.ActivityUpdate(activityId, fields)
     host_name = fields.host_name,
     host_realm = fields.host_realm,
   }
-  if payload.category == "dungeon" and type(payload.instances) == "table" and #payload.instances == 0 then
-    return nil, "地下城活动请选择副本"
+  if (payload.category == "dungeon" or payload.category == "raid")
+      and type(payload.instances) == "table" and #payload.instances == 0 then
+    return nil, payload.category == "raid" and "团队副本活动请选择副本" or "地下城活动请选择副本"
   end
   if payload.schedule_mode == "scheduled" and (payload.starts_at == nil or payload.starts_at == "") then
     return nil, "预约活动需要开始时间"

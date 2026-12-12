@@ -42,7 +42,16 @@ export const FOREVER_DUNGEONS: readonly ForeverDungeon[] = [
   { id: "the-shapers-terrace", name: "塑造者之台", nameEn: "The Shaper's Terrace", level: "58-60" },
 ] as const;
 
-const byId = new Map(FOREVER_DUNGEONS.map((d) => [d.id, d]));
+/** Forever 团队副本目录（60 级团本，首批开放） */
+export const FOREVER_RAIDS: readonly ForeverDungeon[] = [
+  { id: "barrow-deeps", name: "深穴", nameEn: "Barrow Deeps", level: "60-60" },
+  { id: "hyjal-summit", name: "海加尔峰", nameEn: "Hyjal Summit", level: "60-60" },
+  { id: "onyxias-lair", name: "奥妮克希亚的巢穴", nameEn: "Onyxia's Lair", level: "60-60" },
+] as const;
+
+const byId = new Map(
+  [...FOREVER_DUNGEONS, ...FOREVER_RAIDS].map((d) => [d.id, d])
+);
 
 /** 旧合并 id → 展示名（历史活动兼容） */
 const LEGACY_ALIASES: Record<string, ForeverDungeon> = {

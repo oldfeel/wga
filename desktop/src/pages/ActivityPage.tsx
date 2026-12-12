@@ -38,7 +38,13 @@ import type {
 } from "../types";
 
 type SignupRole = "tank" | "healer" | "dps";
-type CategoryFilter = "all" | "dungeon" | "quest" | "battleground" | "custom";
+type CategoryFilter =
+  | "all"
+  | "dungeon"
+  | "raid"
+  | "quest"
+  | "battleground"
+  | "custom";
 type SortMode = "members_desc" | "members_asc" | "newest";
 
 type AdvFilter = {
@@ -54,6 +60,7 @@ type AdvFilter = {
 const CATEGORY_OPTS: { id: CategoryFilter; label: string }[] = [
   { id: "all", label: "全部类型" },
   { id: "dungeon", label: "地下城" },
+  { id: "raid", label: "团队副本" },
   { id: "quest", label: "任务" },
   { id: "battleground", label: "战场" },
   { id: "custom", label: "自定义" },
@@ -141,6 +148,8 @@ function activityCategoryLabel(category?: string) {
   switch (category) {
     case "dungeon":
       return "地下城";
+    case "raid":
+      return "团队副本";
     case "quest":
       return "任务";
     case "battleground":

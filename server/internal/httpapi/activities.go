@@ -59,7 +59,7 @@ func normalizeCategory(in string) (string, bool) {
 		return "custom", true
 	}
 	switch c {
-	case "dungeon", "quest", "battleground", "custom":
+	case "dungeon", "raid", "quest", "battleground", "custom":
 		return c, true
 	default:
 		return "", false
@@ -81,6 +81,13 @@ var foreverDungeonIDs = map[string]struct{}{
 	"dire-maul": {}, "blackthroat-keep": {}, "lower-blackrock-spire": {},
 	"upper-blackrock-spire": {}, "scholomance": {}, "stratholme": {},
 	"the-shapers-terrace": {},
+	// 60 级团本 id 也保留在此，兼容历史 dungeon 类别活动
+	"barrow-deeps": {}, "hyjal-summit": {}, "onyxias-lair": {},
+}
+
+// Forever raid ids (aligned with @wga/ui FOREVER_RAIDS)
+var foreverRaidIDs = map[string]struct{}{
+	"barrow-deeps": {}, "hyjal-summit": {}, "onyxias-lair": {},
 }
 
 // Forever quest map ids (aligned with @wga/ui FOREVER_ZONES)
@@ -111,6 +118,9 @@ func normalizeInstances(category string, raw []string) ([]string, error) {
 	switch category {
 	case "dungeon":
 		allow = foreverDungeonIDs
+		require = true
+	case "raid":
+		allow = foreverRaidIDs
 		require = true
 	case "quest":
 		allow = foreverZoneIDs
@@ -147,7 +157,7 @@ type simpleError string
 
 func (e simpleError) Error() string { return string(e) }
 
-const errNeedInstance simpleError = "dungeon category requires at least one instance"
+const errNeedInstance simpleError = "dungeon/raid category requires at least one instance"
 const errInvalidInstancePrefix = "unknown activity instance: "
 
 func errInvalidInstance(id string) error {
@@ -344,7 +354,7 @@ func (s *Server) handleCreateActivity(w http.ResponseWriter, r *http.Request) {
 	}
 	category, ok := normalizeCategory(req.Category)
 	if !ok {
-		writeError(w, http.StatusBadRequest, "validation_error", "category must be dungeon|quest|battleground|custom")
+		writeError(w, http.StatusBadRequest, "validation_error", "category must be dungeon|raid|quest|battleground|custom")
 		return
 	}
 	instances, errInst := normalizeInstances(category, req.Instances)
@@ -504,7 +514,7 @@ func (s *Server) handlePatchActivity(w http.ResponseWriter, r *http.Request) {
 	if req.Category != nil {
 		c, ok := normalizeCategory(*req.Category)
 		if !ok {
-			writeError(w, http.StatusBadRequest, "validation_error", "category must be dungeon|quest|battleground|custom")
+			writeError(w, http.StatusBadRequest, "validation_error", "category must be dungeon|raid|quest|battleground|custom")
 			return
 		}
 		categoryArg = c

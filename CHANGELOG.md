@@ -1,3 +1,19 @@
+1.1.23
+
+- Fixed the error spam inside battlegrounds: protected "secret" values from chat and group APIs are detected and skipped instead of being compared, concatenated, or used as table keys.
+- Fixed the guild activity list failing to load as a whole file: module constants no longer exceed the 200 top-level local limit.
+- Guild activities: rows with more than 5 members now use the same tank/healer/damage summary as LFG instead of member icons.
+- Guild activities: non-battleground activities no longer read party members while you are in a battleground.
+- Chat: channel messages received inside a battleground are no longer recorded.
+- LFG: filters now include a minimum and maximum group size.
+
+1.1.22
+
+- Added three level-60 raids to the Forever catalog: Barrow Deeps, Hyjal Summit, and Onyxia's Lair.
+- Guild activities: dungeons and raids are now separate categories, with dedicated filters, creation options, and instance pickers.
+- Raid activities require at least one selected raid, and only raids that fit the host's level are listed.
+- LFG: the category dropdown now includes raids, sorted right after dungeons.
+
 1.1.21
 
 - LFG: added an "Exact match" checkbox. When several activities are selected, only groups whose activities match all of them exactly are shown.

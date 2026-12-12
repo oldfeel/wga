@@ -88,8 +88,13 @@ export type ActivitySlots = {
   dps: number;
 };
 
-/** dungeon=地下城 quest=任务 battleground=战场 custom=自定义 */
-export type ActivityCategory = "dungeon" | "quest" | "battleground" | "custom";
+/** dungeon=地下城 raid=团队副本 quest=任务 battleground=战场 custom=自定义 */
+export type ActivityCategory =
+  | "dungeon"
+  | "raid"
+  | "quest"
+  | "battleground"
+  | "custom";
 
 /** fill=在线组满开 scheduled=预约时间 */
 export type ActivityScheduleMode = "fill" | "scheduled";
@@ -109,7 +114,7 @@ export type GuildActivity = {
   description?: string;
   slots?: ActivitySlots;
   category?: ActivityCategory | string;
-  /** Forever 地下城 id 列表（category=dungeon） */
+  /** Forever 地下城/团队副本 id 列表（category=dungeon/raid） */
   instances?: string[];
   schedule_mode?: ActivityScheduleMode | string;
   host_character_id?: string | null;

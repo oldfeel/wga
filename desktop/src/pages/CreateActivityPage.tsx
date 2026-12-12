@@ -14,6 +14,7 @@ import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
 import {
   FOREVER_BATTLEGROUNDS,
   FOREVER_DUNGEONS,
+  FOREVER_RAIDS,
   FOREVER_ZONES,
   foreverBattlegroundNames,
   foreverDungeonNames,
@@ -45,6 +46,7 @@ type HostOption = {
 const SLOT_DEFAULT: ActivitySlots = { tank: 1, healer: 1, dps: 3 };
 const CATEGORY_OPTIONS: { value: ActivityCategory; label: string }[] = [
   { value: "dungeon", label: "地下城" },
+  { value: "raid", label: "团队副本" },
   { value: "quest", label: "任务" },
   { value: "battleground", label: "战场" },
   { value: "custom", label: "自定义" },
@@ -56,6 +58,7 @@ function defaultScheduleAt(): Dayjs {
 
 function kindLabel(cat: ActivityCategory) {
   if (cat === "dungeon") return "地下城";
+  if (cat === "raid") return "团队副本";
   if (cat === "quest") return "地图";
   if (cat === "battleground") return "战场";
   return "";
@@ -225,6 +228,7 @@ export default function CreateActivityPage() {
     if (actCategory === "quest") return FOREVER_ZONES.length;
     if (actCategory === "battleground") return FOREVER_BATTLEGROUNDS.length;
     if (actCategory === "dungeon") return FOREVER_DUNGEONS.length;
+    if (actCategory === "raid") return FOREVER_RAIDS.length;
     return 0;
   }, [actCategory]);
 
@@ -253,10 +257,12 @@ export default function CreateActivityPage() {
         size: b.size,
       }));
     }
-    if (actCategory === "dungeon") {
+    if (actCategory === "dungeon" || actCategory === "raid") {
+      const source =
+        actCategory === "raid" ? FOREVER_RAIDS : FOREVER_DUNGEONS;
       const dungeons = filterLv
-        ? FOREVER_DUNGEONS.filter((d) => zoneFitsLevel(d.level, hostLevel))
-        : [...FOREVER_DUNGEONS];
+        ? source.filter((d) => zoneFitsLevel(d.level, hostLevel))
+        : [...source];
       return sortByLevelBand(dungeons).map((d) => ({
         id: d.id,
         name: d.name,
@@ -284,7 +290,7 @@ export default function CreateActivityPage() {
   const pickSummary = (() => {
     if (actCategory === "custom") return "自定义";
     if (actInstances.length === 0) {
-      if (actCategory === "dungeon") return "未选择副本";
+      if (actCategory === "dungeon" || actCategory === "raid") return "未选择副本";
       if (actCategory === "quest") return "不限地图";
       if (actCategory === "battleground") return "不限战场";
       return "";
@@ -328,8 +334,13 @@ export default function CreateActivityPage() {
       window.alert("请选择主持角色（本机该公会角色，或已同步到云端的角色）");
       return;
     }
-    if (actCategory === "dungeon" && actInstances.length === 0) {
-      window.alert("请至少选择一个地下城");
+    if (
+      (actCategory === "dungeon" || actCategory === "raid") &&
+      actInstances.length === 0
+    ) {
+      window.alert(
+        actCategory === "raid" ? "请至少选择一个团队副本" : "请至少选择一个地下城"
+      );
       return;
     }
     setBusy(true);
@@ -362,6 +373,7 @@ export default function CreateActivityPage() {
         },
         actCategory,
         actCategory === "dungeon" ||
+          actCategory === "raid" ||
           actCategory === "quest" ||
           actCategory === "battleground"
           ? actInstances
@@ -484,6 +496,7 @@ export default function CreateActivityPage() {
               </div>
 
               {actCategory === "dungeon" ||
+              actCategory === "raid" ||
               actCategory === "quest" ||
               actCategory === "battleground" ? (
                 <div className="create-pick-box">

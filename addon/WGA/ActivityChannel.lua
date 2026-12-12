@@ -14,8 +14,39 @@ local function trim(s)
   return (tostring(s or ""):match("^%s*(.-)%s*$")) or ""
 end
 
+-- WoW 11.x：战场等受保护环境下，CHAT_MSG_CHANNEL 的 author / guid 等是 secret value，
+-- 不能比较、拼接、索引或用字符函数处理（type() 仍返回 "string"），否则每条消息都抛错。
+local function isSecretValue(v)
+  if v == nil then return false end
+  if type(issecretvalue) == "function" then
+    local ok, sec = pcall(issecretvalue, v)
+    if ok and sec then return true end
+  end
+  if type(canaccessvalue) == "function" then
+    local ok, yes = pcall(canaccessvalue, v)
+    if ok and not yes then return true end
+  end
+  return false
+end
+
+--- 仅返回插件能安全使用的普通字符串；secret 值返回 nil，由调用方降级或跳过
+local function plainString(v)
+  if v == nil or isSecretValue(v) then return nil end
+  local ok, s = pcall(tostring, v)
+  if not ok or type(s) ~= "string" or s == "" or isSecretValue(s) then return nil end
+  return s
+end
+
 local function keyOf(name)
   return string.lower(trim(name))
+end
+
+--- 玩家本人是否正在战场实例里
+local function inBattlegroundInstance()
+  if type(IsInInstance) ~= "function" then return false end
+  local ok, inInstance, instanceType = pcall(IsInInstance)
+  if not ok or not inInstance then return false end
+  return instanceType == "pvp"
 end
 
 local function nowTime()
@@ -89,8 +120,14 @@ local function emit(entry)
 end
 
 local function pushHistory(channel, author, text)
+  if isSecretValue(channel) then return end
   local k = keyOf(channel)
-  if k == "" or text == nil or text == "" then return end
+  local body = plainString(text)
+  if k == "" or not body then return end
+  -- 战场里的频道消息不入库：避免战场消息写进频道历史 / 聊天页（本插件活动频道除外）
+  if k:sub(1, #PREFIX) ~= PREFIX and inBattlegroundInstance() then return end
+  -- 作者是 secret 时不参与比较/存储，降级为「?」
+  local safeAuthor = plainString(author) or "?"
   local bucket = history[k]
   if not bucket then
     bucket = {}
@@ -98,8 +135,8 @@ local function pushHistory(channel, author, text)
   end
   local entry = {
     t = (GetTime and GetTime()) or 0,
-    author = tostring(author or "?"),
-    text = tostring(text),
+    author = safeAuthor,
+    text = body,
     channel = channel,
   }
   bucket[#bucket + 1] = entry
@@ -113,7 +150,7 @@ local function pushHistory(channel, author, text)
       listening = WGA.ChatIsListening(channel) and true or false
     end
     if listening then
-      pcall(WGA.ChatAppendChannel, channel, author, text)
+      pcall(WGA.ChatAppendChannel, channel, safeAuthor, body)
     end
   end
   emit(entry)
@@ -284,22 +321,26 @@ end
 
 local function rememberAuthorClass(author, guid)
   if not WGA.ChatRememberClass then return end
-  if type(guid) ~= "string" or guid == "" then return end
+  -- secret 值不能比较/作为表键：直接跳过职业记录，不影响消息入库
+  local guidStr = plainString(guid)
+  local authorStr = plainString(author)
+  if not guidStr or not authorStr then return end
   if type(GetPlayerInfoByGUID) ~= "function" then return end
-  local ok, _, englishClass = pcall(GetPlayerInfoByGUID, guid)
+  local ok, _, englishClass = pcall(GetPlayerInfoByGUID, guidStr)
   if ok and type(englishClass) == "string" and englishClass ~= "" then
-    WGA.ChatRememberClass(author, englishClass)
+    WGA.ChatRememberClass(authorStr, englishClass)
   end
 end
 
 local function onChannelMessage(_, event, text, author, _, _, _, _, _, channelNum, channelName, _, _, guid)
   -- CHAT_MSG_CHANNEL：第 9 参常为频道名；第 12 参常为 GUID
-  local ch = channelName
-  if type(ch) ~= "string" or ch == "" then
-    ch = tostring(channelNum or "")
+  -- 受保护环境下 channelName / author / guid 可能是 secret value，只能探测后降级
+  local ch = plainString(channelName)
+  if not ch then
+    ch = plainString(channelNum) or ""
   end
   -- 去掉 "1. wgaxxxx" 前缀数字
-  ch = tostring(ch):gsub("^%d+%.%s*", "")
+  ch = ch:gsub("^%d+%.%s*", "")
   if ch == "" then return end
   rememberAuthorClass(author, guid)
   pushHistory(ch, author, text)
@@ -313,7 +354,8 @@ local function ensureEvents()
   eventFrame:RegisterEvent("CHANNEL_UI_UPDATE")
   eventFrame:SetScript("OnEvent", function(self, event, ...)
     if event == "CHAT_MSG_CHANNEL" then
-      onChannelMessage(self, event, ...)
+      -- 兜底：残余的 secret value 异常只丢当前这条消息，不逐条刷错误
+      pcall(onChannelMessage, self, event, ...)
     else
       emit({ t = (GetTime and GetTime()) or 0, kind = "notice", event = event })
     end
@@ -321,7 +363,9 @@ local function ensureEvents()
   -- 尽量不刷默认聊天框（若 API 存在）
   if type(ChatFrame_AddMessageEventFilter) == "function" then
     pcall(ChatFrame_AddMessageEventFilter, "CHAT_MSG_CHANNEL", function(_, _, _, _, _, _, _, _, _, channelName)
-      local ch = tostring(channelName or ""):gsub("^%d+%.%s*", "")
+      local ch = plainString(channelName)
+      if not ch then return false end
+      ch = ch:gsub("^%d+%.%s*", "")
       if string.lower(ch):sub(1, #PREFIX) == PREFIX then
         return true
       end

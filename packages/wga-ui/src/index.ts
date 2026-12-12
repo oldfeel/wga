@@ -25,6 +25,7 @@ export {
 } from "./rulesets";
 export {
   FOREVER_DUNGEONS,
+  FOREVER_RAIDS,
   foreverDungeonById,
   foreverDungeonNames,
   type ForeverDungeon,

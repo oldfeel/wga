@@ -25,8 +25,32 @@ local function bareName(s)
   return (s:match("^([^%-]+)")) or s
 end
 
+-- WoW 11.x：受保护环境下 author / 单位名等可能是 secret value，不能比较、拼接或作表键
+local function isSecretValue(v)
+  if v == nil then return false end
+  if type(issecretvalue) == "function" then
+    local ok, sec = pcall(issecretvalue, v)
+    if ok and sec then return true end
+  end
+  if type(canaccessvalue) == "function" then
+    local ok, yes = pcall(canaccessvalue, v)
+    if ok and not yes then return true end
+  end
+  return false
+end
+
+--- 仅返回可安全使用的普通字符串；secret 值返回 nil
+local function plainString(v)
+  if v == nil or isSecretValue(v) then return nil end
+  local ok, s = pcall(tostring, v)
+  if not ok or type(s) ~= "string" or s == "" or isSecretValue(s) then return nil end
+  return s
+end
+
 local function peerKeyOf(name)
-  return string.lower(bareName(name))
+  local s = plainString(name)
+  if not s then return "" end
+  return string.lower(bareName(s))
 end
 
 local function channelKeyOf(name)
@@ -179,7 +203,7 @@ local function appendMsg(convKey, displayName, kind, dir, text, author)
     t = t,
     dir = dir or "in",
     text = text,
-    author = author and tostring(author) or nil,
+    author = author and (plainString(author) or "?") or nil,
   }
   conv.msgs = conv.msgs or {}
   conv.msgs[#conv.msgs + 1] = entry

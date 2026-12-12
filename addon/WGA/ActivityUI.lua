@@ -4,6 +4,7 @@ WGA = WGA or {}
 
 local Theme = WGA.Theme
 local Widgets = WGA.Widgets
+local C = {}
 
 local frame
 local listHost
@@ -48,8 +49,8 @@ local createFrame
 local listActionBar
 local filterPanel
 local filterPanelOpen = false
-local FILTER_PANEL_W = 268
-local MAX_LIST_MEMBER_ICONS = 8
+C.FILTER_PANEL_W = 268
+C.MAX_LIST_MEMBER_ICONS = 8
 local guildMenu
 local guildPickerBtn
 local syncGuildPicker
@@ -57,10 +58,10 @@ local categoryMenu
 local categoryPickerBtn
 local syncCategoryPicker
 local layoutActivityToolbar
-local categoryFilter = "all" -- all | dungeon | quest | battleground | custom
+local categoryFilter = "all" -- all | dungeon | raid | quest | battleground | custom
 local partyBar
 local partyBarLines = {}
-local PARTY_BAR_H = 34
+C.PARTY_BAR_H = 34
 local refreshPartyBar
 local applyClassIcon
 local applyRoleIcon
@@ -72,9 +73,9 @@ local createGuildMenu
 local createCharMenu
 local hideCreateHostMenus
 -- 与活动详情「返回活动」顶栏对齐：上内边距 8 + 控件 26 → 行高 40
-local ACTIVITY_TOOL_PAD = 8
-local ACTIVITY_TOOL_BTN_H = 26
-local ACTIVITY_TOOL_ROW_H = 40
+C.ACTIVITY_TOOL_PAD = 8
+C.ACTIVITY_TOOL_BTN_H = 26
+C.ACTIVITY_TOOL_ROW_H = 40
 
 local function setButtonLabel(btn, text)
   if not btn then return end
@@ -289,16 +290,17 @@ local function openGuildMenu()
   menu:Show()
 end
 
-local CATEGORY_FILTER_OPTS = {
+C.CATEGORY_FILTER_OPTS = {
   { id = "all", label = "全部类型" },
   { id = "dungeon", label = "地下城" },
+  { id = "raid", label = "团队副本" },
   { id = "quest", label = "任务" },
   { id = "battleground", label = "战场" },
   { id = "custom", label = "自定义" },
 }
 
 local function categoryFilterLabel(id)
-  for _, opt in ipairs(CATEGORY_FILTER_OPTS) do
+  for _, opt in ipairs(C.CATEGORY_FILTER_OPTS) do
     if opt.id == id then return opt.label end
   end
   return "全部类型"
@@ -310,7 +312,7 @@ local function openCategoryMenu()
   local menu = ensureCategoryMenu(UIParent)
   local y = -8
   local rowH = 28
-  for i, opt in ipairs(CATEGORY_FILTER_OPTS) do
+  for i, opt in ipairs(C.CATEGORY_FILTER_OPTS) do
     local btn = menu.buttons[i]
     if not btn then
       btn = Widgets:Button(menu, opt.label, 120, 26)
@@ -332,11 +334,11 @@ local function openCategoryMenu()
     btn:Show()
     y = y - (rowH + 4)
   end
-  for i = #CATEGORY_FILTER_OPTS + 1, #menu.buttons do
+  for i = #C.CATEGORY_FILTER_OPTS + 1, #menu.buttons do
     menu.buttons[i]:Hide()
   end
   menu:SetWidth(140)
-  menu:SetHeight(math.max(40, 16 + #CATEGORY_FILTER_OPTS * (rowH + 4)))
+  menu:SetHeight(math.max(40, 16 + #C.CATEGORY_FILTER_OPTS * (rowH + 4)))
   menu:ClearAllPoints()
   menu:SetPoint("TOPLEFT", categoryPickerBtn, "BOTTOMLEFT", 0, -4)
   menu:Show()
@@ -419,11 +421,11 @@ syncCategoryPicker = function()
 end
 
 local function activityToolTop()
-  return Theme.sizes.headerHeight + ACTIVITY_TOOL_PAD
+  return Theme.sizes.headerHeight + C.ACTIVITY_TOOL_PAD
 end
 
 local function activityContentTop()
-  return activityToolTop() + ACTIVITY_TOOL_ROW_H
+  return activityToolTop() + C.ACTIVITY_TOOL_ROW_H
 end
 
 layoutActivityToolbar = function()
@@ -431,13 +433,13 @@ layoutActivityToolbar = function()
   local filterY = -activityToolTop()
   local prev = nil
   if guildPickerBtn then
-    guildPickerBtn:SetHeight(ACTIVITY_TOOL_BTN_H)
+    guildPickerBtn:SetHeight(C.ACTIVITY_TOOL_BTN_H)
     guildPickerBtn:ClearAllPoints()
     guildPickerBtn:SetPoint("TOPLEFT", Theme.sizes.inset, filterY)
     prev = guildPickerBtn
   end
   if categoryPickerBtn then
-    categoryPickerBtn:SetHeight(ACTIVITY_TOOL_BTN_H)
+    categoryPickerBtn:SetHeight(C.ACTIVITY_TOOL_BTN_H)
     categoryPickerBtn:ClearAllPoints()
     if prev then
       categoryPickerBtn:SetPoint("LEFT", prev, "RIGHT", 6, 0)
@@ -448,9 +450,9 @@ layoutActivityToolbar = function()
   end
   if searchBox then
     local box = searchBox._paper or searchBox
-    box:SetHeight(ACTIVITY_TOOL_BTN_H)
+    box:SetHeight(C.ACTIVITY_TOOL_BTN_H)
     if searchBox.SetHeight and searchBox ~= box then
-      searchBox:SetHeight(ACTIVITY_TOOL_BTN_H - 4)
+      searchBox:SetHeight(C.ACTIVITY_TOOL_BTN_H - 4)
     end
     box:ClearAllPoints()
     if prev then
@@ -465,12 +467,12 @@ layoutActivityToolbar = function()
     end
   end
   if frame.filterToggleBtn then
-    frame.filterToggleBtn:SetHeight(ACTIVITY_TOOL_BTN_H)
+    frame.filterToggleBtn:SetHeight(C.ACTIVITY_TOOL_BTN_H)
     frame.filterToggleBtn:ClearAllPoints()
     frame.filterToggleBtn:SetPoint("TOPRIGHT", -Theme.sizes.inset, filterY)
   end
   if frame.refreshBtn then
-    frame.refreshBtn:SetHeight(ACTIVITY_TOOL_BTN_H)
+    frame.refreshBtn:SetHeight(C.ACTIVITY_TOOL_BTN_H)
     frame.refreshBtn:ClearAllPoints()
     if frame.filterToggleBtn then
       frame.refreshBtn:SetPoint("RIGHT", frame.filterToggleBtn, "LEFT", -6, 0)
@@ -479,7 +481,7 @@ layoutActivityToolbar = function()
     end
   end
   if frame.createActBtn then
-    frame.createActBtn:SetHeight(ACTIVITY_TOOL_BTN_H)
+    frame.createActBtn:SetHeight(C.ACTIVITY_TOOL_BTN_H)
     frame.createActBtn:ClearAllPoints()
     if frame.refreshBtn then
       frame.createActBtn:SetPoint("RIGHT", frame.refreshBtn, "LEFT", -8, 0)
@@ -502,7 +504,7 @@ local activityFilter = {
   excludeClasses = {}, -- CLASS_FILE -> true
 }
 
-local FOREVER_FILTER_CLASSES = {
+C.FOREVER_FILTER_CLASSES = {
   { file = "WARRIOR", label = "战" },
   { file = "PALADIN", label = "骑" },
   { file = "HUNTER", label = "猎" },
@@ -514,7 +516,7 @@ local FOREVER_FILTER_CLASSES = {
   { file = "DRUID", label = "德" },
 }
 
-local CLASS_FILE_CN = {
+C.CLASS_FILE_CN = {
   ["战士"] = "WARRIOR",
   ["圣骑士"] = "PALADIN",
   ["猎人"] = "HUNTER",
@@ -533,7 +535,7 @@ local CLASS_FILE_CN = {
 }
 
 -- Forever 可能没有 CLASS_ICON_TCOORDS；自备标准 4x4 图集坐标
-local CLASS_ICON_COORDS = {
+C.CLASS_ICON_COORDS = {
   WARRIOR     = { 0, 0.25, 0, 0.25 },
   MAGE        = { 0.25, 0.49609375, 0, 0.25 },
   ROGUE       = { 0.49609375, 0.7421875, 0, 0.25 },
@@ -551,16 +553,16 @@ local CLASS_ICON_COORDS = {
 
 local function classFileToken(className)
   if type(className) ~= "string" or className == "" then return nil end
-  if CLASS_FILE_CN[className] then return CLASS_FILE_CN[className] end
+  if C.CLASS_FILE_CN[className] then return C.CLASS_FILE_CN[className] end
   local upper = className:upper()
-  if CLASS_ICON_COORDS[upper] then return upper end
+  if C.CLASS_ICON_COORDS[upper] then return upper end
   if CLASS_ICON_TCOORDS and CLASS_ICON_TCOORDS[upper] then return upper end
   return nil
 end
 
 local function classIconCoords(file)
   if not file then return nil end
-  if CLASS_ICON_COORDS[file] then return CLASS_ICON_COORDS[file] end
+  if C.CLASS_ICON_COORDS[file] then return C.CLASS_ICON_COORDS[file] end
   if CLASS_ICON_TCOORDS and CLASS_ICON_TCOORDS[file] then return CLASS_ICON_TCOORDS[file] end
   return nil
 end
@@ -587,8 +589,12 @@ local function collectGroupMembers()
       local ok, n = pcall(UnitName, unit)
       if ok then name = n end
     end
-    name = tostring(name or ""):match("^%s*(.-)%s*$") or ""
-    if name == "" then return end
+    -- 战场等受保护环境下 UnitName 可能是 secret value：无法安全转成普通字符串时跳过该单位
+    local nameOk, safeName = pcall(function()
+      return tostring(name or ""):match("^%s*(.-)%s*$") or ""
+    end)
+    if not nameOk or type(safeName) ~= "string" or safeName == "" then return end
+    name = safeName
     local className, classFile
     if type(UnitClass) == "function" then
       local ok, a, b = pcall(UnitClass, unit)
@@ -647,6 +653,22 @@ local function collectGroupMembers()
   return out
 end
 
+--- 玩家本人是否正在战场实例里
+local function playerInBattleground()
+  if type(IsInInstance) ~= "function" then return false end
+  local ok, inInstance, instanceType = pcall(IsInInstance)
+  if not ok or not inInstance then return false end
+  return instanceType == "pvp"
+end
+
+--- 非战场活动遇到人在战场：暂时不读取队伍信息，避免把战场团队当成活动队伍
+local function collectGroupForRow(row)
+  if (not row or row.category ~= "battleground") and playerInBattleground() then
+    return {}
+  end
+  return collectGroupMembers()
+end
+
 local function groupMemberMap()
   local map = {}
   for _, m in ipairs(collectGroupMembers()) do
@@ -654,6 +676,14 @@ local function groupMemberMap()
     if key ~= "" then map[key] = m end
   end
   return map
+end
+
+--- 同 collectGroupForRow：非战场活动期间身处战场时不参与队伍比对
+local function groupMemberMapForRow(row)
+  if (not row or row.category ~= "battleground") and playerInBattleground() then
+    return {}
+  end
+  return groupMemberMap()
 end
 
 local function enrichMemberFromGroup(m, gmap)
@@ -728,7 +758,7 @@ local function normalizeRoleId(role)
   return nil
 end
 
-local MAIN_TABS = {
+C.MAIN_TABS = {
   { id = "lfg", label = "寻求组队" },
   { id = "activity", label = "公会活动" },
   { id = "chat", label = "聊天" },
@@ -739,12 +769,13 @@ local MAIN_TABS = {
 
 local function categoryLabel(c)
   if c == "dungeon" then return "地下城" end
+  if c == "raid" then return "团队副本" end
   if c == "quest" then return "任务" end
   if c == "battleground" then return "战场" end
   return "自定义"
 end
 
-local LEGACY_INSTANCE_NAMES = {
+C.LEGACY_INSTANCE_NAMES = {
   ["scarlet-monastery"] = "血色修道院",
 }
 
@@ -753,13 +784,16 @@ local function catalogNameMap()
   for _, d in ipairs(WGA.ACTIVITY_DUNGEONS or {}) do
     map[d.id] = d.name
   end
+  for _, d in ipairs(WGA.ACTIVITY_RAIDS or {}) do
+    map[d.id] = d.name
+  end
   for _, z in ipairs(WGA.ACTIVITY_ZONES or {}) do
     map[z.id] = z.name
   end
   for _, b in ipairs(WGA.ACTIVITY_BATTLEGROUNDS or {}) do
     map[b.id] = b.name
   end
-  for id, name in pairs(LEGACY_INSTANCE_NAMES) do
+  for id, name in pairs(C.LEGACY_INSTANCE_NAMES) do
     map[id] = name
   end
   return map
@@ -776,10 +810,11 @@ local function instanceNames(ids)
 end
 
 local function categoryUsesPickGrid(cat)
-  return cat == "dungeon" or cat == "quest" or cat == "battleground"
+  return cat == "dungeon" or cat == "raid" or cat == "quest" or cat == "battleground"
 end
 
 local function pickKindLabel(cat)
+  if cat == "raid" then return "团队副本" end
   if cat == "quest" then return "地图" end
   if cat == "battleground" then return "战场" end
   return "地下城"
@@ -911,7 +946,7 @@ local function listSignedMembers(row)
       end
     end
   end
-  local gmap = groupMemberMap()
+  local gmap = groupMemberMapForRow(row)
   for _, m in ipairs(out) do
     enrichMemberFromGroup(m, gmap)
   end
@@ -929,7 +964,7 @@ end
 --- 列表活动项展示：当前队伍成员优先，再拼已报名（队中未报名的也显示）
 local function listMembersForActivityRow(row)
   local signed = listSignedMembers(row)
-  local party = collectGroupMembers()
+  local party = collectGroupForRow(row)
   if type(party) ~= "table" or #party == 0 then
     return signed
   end
@@ -1074,7 +1109,7 @@ local function layoutListArea()
   listHost:SetPoint("TOPLEFT", Theme.sizes.inset, -activityContentTop())
   local right = Theme.sizes.inset
   if filterPanelOpen then
-    right = Theme.sizes.inset + FILTER_PANEL_W + 8
+    right = Theme.sizes.inset + C.FILTER_PANEL_W + 8
   end
   listHost:SetPoint("BOTTOMRIGHT", -right, Theme.sizes.inset + 36)
 end
@@ -1094,7 +1129,7 @@ end
 local function ensureFilterPanel(parent)
   if filterPanel then return filterPanel end
   local p = Widgets:Panel(parent)
-  p:SetWidth(FILTER_PANEL_W)
+  p:SetWidth(C.FILTER_PANEL_W)
   p:SetPoint("TOPRIGHT", -Theme.sizes.inset, -activityContentTop())
   p:SetPoint("BOTTOMRIGHT", -Theme.sizes.inset, Theme.sizes.inset + 36)
   p:Hide()
@@ -1179,7 +1214,7 @@ local function ensureFilterPanel(parent)
   sectionLabel("排除职业")
   p.classButtons = {}
   col, rowIdx = 0, 0
-  for _, opt in ipairs(FOREVER_FILTER_CLASSES) do
+  for _, opt in ipairs(C.FOREVER_FILTER_CLASSES) do
     local btn = makeToggle(opt.label, 36, function(self)
       local on = not activityFilter.excludeClasses[opt.file]
       activityFilter.excludeClasses[opt.file] = on or nil
@@ -1211,7 +1246,7 @@ local function ensureFilterPanel(parent)
       rowIdx = rowIdx + 1
     end
   end
-  y = y - (math.ceil(#FOREVER_FILTER_CLASSES / 4) * 28) - 12
+  y = y - (math.ceil(#C.FOREVER_FILTER_CLASSES / 4) * 28) - 12
 
   local clearBtn = Widgets:Button(p, "清空", 72, 26)
   clearBtn:SetPoint("BOTTOMLEFT", 12, 12)
@@ -1245,19 +1280,20 @@ local function ensureFilterPanel(parent)
   return p
 end
 
-local CATEGORY_OPTS = {
+C.CATEGORY_OPTS = {
   { id = "dungeon", label = "地下城" },
+  { id = "raid", label = "团队副本" },
   { id = "quest", label = "任务" },
   { id = "battleground", label = "战场" },
   { id = "custom", label = "自定义" },
 }
 
-local MODE_OPTS = {
+C.MODE_OPTS = {
   { id = "fill", label = "组满开" },
   { id = "scheduled", label = "预约时间" },
 }
 
-local CHIP_W, CHIP_H, CHIP_GAP_X, CHIP_GAP_Y, CHIP_COLS = 136, 40, 8, 8, 5
+C.CHIP_W, C.CHIP_H, C.CHIP_GAP_X, C.CHIP_GAP_Y, C.CHIP_COLS = 136, 40, 8, 8, 5
 
 local function calendarNow()
   if C_DateAndTime and C_DateAndTime.GetCurrentCalendarTime then
@@ -1349,13 +1385,13 @@ local function requestRemoveActivity(row)
 end
 
 local listSignupRole = "dps"
-local LIST_ROLE_ORDER = { "tank", "healer", "dps" }
-local LIST_ROLE_SHORT = { tank = "坦", healer = "疗", dps = "伤" }
+C.LIST_ROLE_ORDER = { "tank", "healer", "dps" }
+C.LIST_ROLE_SHORT = { tank = "坦", healer = "疗", dps = "伤" }
 
 local function cycleListSignupRole()
-  for i, r in ipairs(LIST_ROLE_ORDER) do
+  for i, r in ipairs(C.LIST_ROLE_ORDER) do
     if r == listSignupRole then
-      listSignupRole = LIST_ROLE_ORDER[(i % #LIST_ROLE_ORDER) + 1]
+      listSignupRole = C.LIST_ROLE_ORDER[(i % #C.LIST_ROLE_ORDER) + 1]
       return listSignupRole
     end
   end
@@ -1364,7 +1400,7 @@ local function cycleListSignupRole()
 end
 
 local function refreshRowSignLabel(btn)
-  setButtonLabel(btn, "报·" .. (LIST_ROLE_SHORT[listSignupRole] or "伤"))
+  setButtonLabel(btn, "报·" .. (C.LIST_ROLE_SHORT[listSignupRole] or "伤"))
 end
 
 local doSignupForRow
@@ -1391,6 +1427,12 @@ local function visiblePicks(cat, showAll)
       return WGA.VisibleActivityBattlegrounds(showAll)
     end
     return WGA.ACTIVITY_BATTLEGROUNDS or {}, "all"
+  end
+  if cat == "raid" then
+    if WGA.VisibleActivityRaids then
+      return WGA.VisibleActivityRaids(showAll)
+    end
+    return WGA.ACTIVITY_RAIDS or {}, "all"
   end
   if WGA.VisibleActivityDungeons then
     return WGA.VisibleActivityDungeons(showAll)
@@ -1444,14 +1486,14 @@ local function ensureCreatePanel(parent)
   -- 顶行：公会 / 角色（对齐列表页工具条高度）
   local hostLb = Widgets:Text(p, "small", "公会", "muted")
   hostLb:SetPoint("TOPLEFT", 14, -8)
-  local createGuildBtn = Widgets:Button(p, "选择公会", 140, ACTIVITY_TOOL_BTN_H)
+  local createGuildBtn = Widgets:Button(p, "选择公会", 140, C.ACTIVITY_TOOL_BTN_H)
   createGuildBtn:SetPoint("LEFT", hostLb, "RIGHT", 8, 0)
   Widgets:AttachCaret(createGuildBtn, 12)
   p.createGuildBtn = createGuildBtn
 
   local hostCharLb = Widgets:Text(p, "small", "角色", "muted")
   hostCharLb:SetPoint("LEFT", createGuildBtn, "RIGHT", 14, 0)
-  local createCharBtn = Widgets:Button(p, "选择角色", 140, ACTIVITY_TOOL_BTN_H)
+  local createCharBtn = Widgets:Button(p, "选择角色", 140, C.ACTIVITY_TOOL_BTN_H)
   createCharBtn:SetPoint("LEFT", hostCharLb, "RIGHT", 8, 0)
   Widgets:AttachCaret(createCharBtn, 12)
   p.createCharBtn = createCharBtn
@@ -1701,7 +1743,7 @@ local function ensureCreatePanel(parent)
   catLb:SetPoint("TOPLEFT", 14, -68)
   p.catButtons = {}
   local catPrev
-  for i, opt in ipairs(CATEGORY_OPTS) do
+  for i, opt in ipairs(C.CATEGORY_OPTS) do
     local btn = Widgets:Button(p, opt.label, 72, 24)
     if i == 1 then
       btn:SetPoint("LEFT", catLb, "RIGHT", 10, 0)
@@ -1718,7 +1760,7 @@ local function ensureCreatePanel(parent)
   modeLb:SetPoint("TOPLEFT", 14, -98)
   p.modeButtons = {}
   local modePrev
-  for i, opt in ipairs(MODE_OPTS) do
+  for i, opt in ipairs(C.MODE_OPTS) do
     local btn = Widgets:Button(p, opt.label, 80, 24)
     if i == 1 then
       btn:SetPoint("LEFT", modeLb, "RIGHT", 10, 0)
@@ -1789,7 +1831,7 @@ local function ensureCreatePanel(parent)
     local kind = pickKindLabel(p.state.category)
     local names = selectedInstanceNames(p.state.instances)
     if #names == 0 then
-      if p.state.category == "dungeon" then
+      if p.state.category == "dungeon" or p.state.category == "raid" then
         summary:SetText("未选择副本")
       else
         summary:SetText("不限" .. kind)
@@ -1877,7 +1919,7 @@ local function ensureCreatePanel(parent)
 
   local function makeInstChip()
     local chip = CreateFrame("Button", nil, p.grid.child)
-    chip:SetSize(CHIP_W, CHIP_H)
+    chip:SetSize(C.CHIP_W, C.CHIP_H)
     chip:RegisterForClicks("LeftButtonUp")
     chip:EnableMouse(true)
 
@@ -1989,10 +2031,10 @@ local function ensureCreatePanel(parent)
         chip = makeInstChip()
         p.instChips[i] = chip
       end
-      local col = (i - 1) % CHIP_COLS
-      local row = math.floor((i - 1) / CHIP_COLS)
+      local col = (i - 1) % C.CHIP_COLS
+      local row = math.floor((i - 1) / C.CHIP_COLS)
       chip:ClearAllPoints()
-      chip:SetPoint("TOPLEFT", 4 + col * (CHIP_W + CHIP_GAP_X), -(4 + row * (CHIP_H + CHIP_GAP_Y)))
+      chip:SetPoint("TOPLEFT", 4 + col * (C.CHIP_W + C.CHIP_GAP_X), -(4 + row * (C.CHIP_H + C.CHIP_GAP_Y)))
       chip._instId = d.id
       chip._selected = selected[d.id] and true or false
       chip._hovered = false
@@ -2005,9 +2047,9 @@ local function ensureCreatePanel(parent)
       paintInstChip(chip)
       chip:Show()
     end
-    local rows = math.max(1, math.ceil(math.max(#list, 1) / CHIP_COLS))
+    local rows = math.max(1, math.ceil(math.max(#list, 1) / C.CHIP_COLS))
     if #list == 0 then rows = 1 end
-    p.grid:SetContentHeight(math.max(1, rows * (CHIP_H + CHIP_GAP_Y) + 8))
+    p.grid:SetContentHeight(math.max(1, rows * (C.CHIP_H + C.CHIP_GAP_Y) + 8))
     refreshSummary()
     maybeAutofillTitle()
     if p.layoutForm then p.layoutForm() end
@@ -2390,17 +2432,17 @@ local function roleIdForIcon(role)
 end
 
 -- Forever 优先 atlas（与寻求组队/SeekerLFG 一致）；勿把 SmallCircle 坐标套到 ROLES 大图上
-local ROLE_ATLAS_LARGE = {
+C.ROLE_ATLAS_LARGE = {
   tank = "groupfinder-icon-role-large-tank",
   healer = "groupfinder-icon-role-large-heal",
   dps = "groupfinder-icon-role-large-dps",
 }
-local ROLE_ATLAS_TINY = {
+C.ROLE_ATLAS_TINY = {
   tank = "roleicon-tiny-tank",
   healer = "roleicon-tiny-healer",
   dps = "roleicon-tiny-dps",
 }
-local ROLE_BLIZZ = { tank = "TANK", healer = "HEALER", dps = "DAMAGER" }
+C.ROLE_BLIZZ = { tank = "TANK", healer = "HEALER", dps = "DAMAGER" }
 
 local function atlasExists(name)
   if type(name) ~= "string" or name == "" then return false end
@@ -2413,7 +2455,7 @@ end
 
 --- 与系统 GetTexCoordsForRole 一致：256×256 / 67×67 格
 local function roleSheetCoords(roleId)
-  local blizz = ROLE_BLIZZ[roleId]
+  local blizz = C.ROLE_BLIZZ[roleId]
   if not blizz then return nil end
   if type(GetTexCoordsForRole) == "function" then
     local ok, l, r, t, b = pcall(GetTexCoordsForRole, blizz)
@@ -2439,7 +2481,7 @@ end
 applyRoleIcon = function(tex, roleId)
   if not tex then return end
   roleId = normalizeRoleId(roleId) or roleId
-  if not roleId or not ROLE_BLIZZ[roleId] then
+  if not roleId or not C.ROLE_BLIZZ[roleId] then
     tex:Hide()
     return
   end
@@ -2448,12 +2490,12 @@ applyRoleIcon = function(tex, roleId)
   if tex.SetTexCoord then tex:SetTexCoord(0, 1, 0, 1) end
   -- Forever：优先寻求组队 atlas（与系统一致）
   if tex.SetAtlas then
-    local large = ROLE_ATLAS_LARGE[roleId]
+    local large = C.ROLE_ATLAS_LARGE[roleId]
     if large and atlasExists(large) then
       local ok = pcall(tex.SetAtlas, tex, large)
       if ok then return end
     end
-    local tiny = ROLE_ATLAS_TINY[roleId]
+    local tiny = C.ROLE_ATLAS_TINY[roleId]
     if tiny and atlasExists(tiny) then
       local ok = pcall(tex.SetAtlas, tex, tiny)
       if ok then return end
@@ -2466,7 +2508,7 @@ applyRoleIcon = function(tex, roleId)
     return
   end
   -- 小圆标兜底（PortraitRoles + SmallCircle）
-  local blizz = ROLE_BLIZZ[roleId]
+  local blizz = C.ROLE_BLIZZ[roleId]
   if blizz and type(GetTexCoordsForRoleSmallCircle) == "function" then
     local ok, a, b2, c, d = pcall(GetTexCoordsForRoleSmallCircle, blizz)
     if ok and type(a) == "number" then
@@ -2522,11 +2564,11 @@ local function resolveRosterRoleId(m)
 end
 
 -- 职业 / 职责图标统一边长
-local MEMBER_ICON_SIZE = 22
+C.MEMBER_ICON_SIZE = 22
 
 local function ensureRosterRowIcons(line)
   if not line then return line end
-  local sz = MEMBER_ICON_SIZE
+  local sz = C.MEMBER_ICON_SIZE
   if not line.classTex then
     local classTex = line:CreateTexture(nil, "ARTWORK")
     classTex:SetSize(sz, sz)
@@ -2646,7 +2688,7 @@ end
 
 local function layoutListMemberSlot(slot)
   if not slot then return end
-  local sz = MEMBER_ICON_SIZE
+  local sz = C.MEMBER_ICON_SIZE
   -- 加宽单行：等级 · 装等完整显示，不换行
   slot:SetSize(72, 52)
   if slot.classTex then
@@ -2683,7 +2725,7 @@ local function ensureListMemberIcons(rowBtn)
     return rowBtn.memberIcons
   end
   rowBtn.memberIcons = {}
-  for i = 1, MAX_LIST_MEMBER_ICONS do
+  for i = 1, C.MAX_LIST_MEMBER_ICONS do
     -- Button：可点击进角色详情，且不触发整行选中
     local slot = CreateFrame("Button", nil, rowBtn)
     slot:EnableMouse(true)
@@ -2801,12 +2843,25 @@ doMessageForRow = function(row)
   print("|cff33ff99WGA|r 已密语 → " .. target)
 end
 
+local function reserveRowText(rowBtn, reserve)
+  if rowBtn.title then
+    rowBtn.title:ClearAllPoints()
+    rowBtn.title:SetPoint("TOPLEFT", 12, -5)
+    rowBtn.title:SetPoint("TOPRIGHT", -reserve, -5)
+  end
+  if rowBtn.sub then
+    rowBtn.sub:ClearAllPoints()
+    rowBtn.sub:SetPoint("BOTTOMLEFT", 12, 5)
+    rowBtn.sub:SetPoint("BOTTOMRIGHT", -reserve, 5)
+  end
+end
+
 local function paintListMemberIcons(rowBtn, row)
   local icons = ensureListMemberIcons(rowBtn)
   local members = listMembersForActivityRow(row)
   local slotW, gap = 72, 8
   local total = #members
-  local showN = math.min(total, MAX_LIST_MEMBER_ICONS)
+  local showN = math.min(total, C.MAX_LIST_MEMBER_ICONS)
   -- 右侧：进入箭头贴图 + 报名 / 发消息 / 编辑（从右往左排）
   local x = 8
   if not rowBtn.enterArrow then
@@ -2865,7 +2920,28 @@ local function paintListMemberIcons(rowBtn, row)
     end
   end
   local rightPad = x
-  for i = 1, MAX_LIST_MEMBER_ICONS do
+  -- 队伍人数超过 5：与「寻求组队」一致，改为坦/疗/伤数量汇总
+  if total > 5 and WGA.MemberPaint and WGA.MemberPaint.paintRowMembers then
+    for i = 1, C.MAX_LIST_MEMBER_ICONS do
+      icons[i]._member = nil
+      icons[i]:Hide()
+    end
+    if rowBtn.memberMore then rowBtn.memberMore:Hide() end
+    local host = rowBtn.memberSummaryHost
+    if not host then
+      host = CreateFrame("Frame", nil, rowBtn)
+      host:SetAllPoints(rowBtn)
+      host:SetFrameLevel((rowBtn:GetFrameLevel() or 1) + 8)
+      host:EnableMouse(false)
+      rowBtn.memberSummaryHost = host
+    end
+    host:Show()
+    local summaryPad = WGA.MemberPaint.paintRowMembers(host, members, rightPad, { alignTop = true })
+    reserveRowText(rowBtn, summaryPad or rightPad)
+    return
+  end
+  if rowBtn.memberSummaryHost then rowBtn.memberSummaryHost:Hide() end
+  for i = 1, C.MAX_LIST_MEMBER_ICONS do
     local slot = icons[i]
     if i <= showN then
       local m = members[i]
@@ -2876,7 +2952,7 @@ local function paintListMemberIcons(rowBtn, row)
       MemberPaint.slotBg(slot, m)
       applyClassIcon(slot.classTex, m.class, m.class_file)
       local rid = resolveRosterRoleId(m)
-      if rid and ROLE_BLIZZ[rid] then
+      if rid and C.ROLE_BLIZZ[rid] then
         applyRoleIcon(slot.roleTex, rid)
         slot.roleTex:Show()
       else
@@ -2915,26 +2991,16 @@ local function paintListMemberIcons(rowBtn, row)
     end
   end
   if rowBtn.memberMore then
-    if total > MAX_LIST_MEMBER_ICONS then
+    if total > C.MAX_LIST_MEMBER_ICONS then
       rowBtn.memberMore:ClearAllPoints()
       rowBtn.memberMore:SetPoint("RIGHT", icons[1], "LEFT", -4, 0)
-      rowBtn.memberMore:SetText("+" .. tostring(total - MAX_LIST_MEMBER_ICONS))
+      rowBtn.memberMore:SetText("+" .. tostring(total - C.MAX_LIST_MEMBER_ICONS))
       rowBtn.memberMore:Show()
     else
       rowBtn.memberMore:Hide()
     end
   end
-  local reserve = rightPad + showN * (slotW + gap) + 8
-  if rowBtn.title then
-    rowBtn.title:ClearAllPoints()
-    rowBtn.title:SetPoint("TOPLEFT", 12, -5)
-    rowBtn.title:SetPoint("TOPRIGHT", -reserve, -5)
-  end
-  if rowBtn.sub then
-    rowBtn.sub:ClearAllPoints()
-    rowBtn.sub:SetPoint("BOTTOMLEFT", 12, 5)
-    rowBtn.sub:SetPoint("BOTTOMRIGHT", -reserve, 5)
-  end
+  reserveRowText(rowBtn, rightPad + showN * (slotW + gap) + 8)
 end
 
 local function sameCharName(a, b)
@@ -3106,9 +3172,9 @@ local function collectActivityChars(row)
   return list
 end
 
-local DETAIL_LEFT_W = 280
-local DETAIL_RIGHT_W = 280
-local DETAIL_CHAT_MAX_LINES = 80
+C.DETAIL_LEFT_W = 280
+C.DETAIL_RIGHT_W = 280
+C.DETAIL_CHAT_MAX_LINES = 80
 
 local function paintSoftRowBg(frame, colorName)
   if not frame then return end
@@ -3174,7 +3240,7 @@ local function refreshDetailChat(p)
     listW = p.chatList.child:GetWidth() or 360
   end
   local textW = math.max(40, listW - 8)
-  local start = math.max(1, #hist - DETAIL_CHAT_MAX_LINES + 1)
+  local start = math.max(1, #hist - C.DETAIL_CHAT_MAX_LINES + 1)
   local yi = 0
   local y = 0
   for i = start, #hist do
@@ -3610,14 +3676,14 @@ local function refreshRosterList(p, mode)
         line.addBtn:Show()
         if line.title then
           line.title:ClearAllPoints()
-          local sz = MEMBER_ICON_SIZE or 22
+          local sz = C.MEMBER_ICON_SIZE or 22
           local textLeft = 8 + sz + 4 + sz + 8
           line.title:SetPoint("TOPLEFT", textLeft, -5)
           line.title:SetPoint("TOPRIGHT", -58, -5)
         end
         if line.sub then
           line.sub:ClearAllPoints()
-          local sz = MEMBER_ICON_SIZE or 22
+          local sz = C.MEMBER_ICON_SIZE or 22
           local textLeft = 8 + sz + 4 + sz + 8
           line.sub:SetPoint("BOTTOMLEFT", textLeft, 5)
           line.sub:SetPoint("BOTTOMRIGHT", -58, 5)
@@ -3765,7 +3831,7 @@ local function composeActivityShareText(row)
     signedByName[bareName(m.name):lower()] = m
   end
 
-  local party = collectGroupMembers()
+  local party = collectGroupForRow(row)
   local mates = {}
   if #party > 0 then
     for _, g in ipairs(party) do
@@ -4088,7 +4154,7 @@ local function paintDetailLeft(p, row)
   local members = listSignedMembers(row)
   parts[#parts + 1] = ""
   parts[#parts + 1] = string.format("已报名 %d 人（右侧可查看）", #members)
-  local party = collectGroupMembers()
+  local party = collectGroupForRow(row)
   if #party > 0 then
     local names = {}
     local inAct = 0
@@ -4129,16 +4195,16 @@ local function ensureDetail(parent)
   p.signupRole = "dps"
   p.roleBtns = {}
 
-  local back = Widgets:Button(p, "← 返回列表", 110, ACTIVITY_TOOL_BTN_H)
-  back:SetPoint("TOPLEFT", 10, -ACTIVITY_TOOL_PAD)
+  local back = Widgets:Button(p, "← 返回列表", 110, C.ACTIVITY_TOOL_BTN_H)
+  back:SetPoint("TOPLEFT", 10, -C.ACTIVITY_TOOL_PAD)
   back:SetScript("OnClick", function()
     activityDetailOpen = false
     if WGA.ShowActivityList then WGA.ShowActivityList() end
   end)
   p.backBtn = back
 
-  p.editBtn = Widgets:Button(p, "编辑", 48, ACTIVITY_TOOL_BTN_H)
-  p.editBtn:SetPoint("TOPRIGHT", -10, -ACTIVITY_TOOL_PAD)
+  p.editBtn = Widgets:Button(p, "编辑", 48, C.ACTIVITY_TOOL_BTN_H)
+  p.editBtn:SetPoint("TOPRIGHT", -10, -C.ACTIVITY_TOOL_PAD)
   p.editBtn:SetScript("OnClick", function()
     local row = detailPanel and detailPanel._row
     if not canEditActivity(row) then
@@ -4148,7 +4214,7 @@ local function ensureDetail(parent)
     WGA.ShowActivityEdit(row, true)
   end)
 
-  p.shareBtn = Widgets:Button(p, "喊人", 64, ACTIVITY_TOOL_BTN_H)
+  p.shareBtn = Widgets:Button(p, "喊人", 64, C.ACTIVITY_TOOL_BTN_H)
   p.shareBtn:SetPoint("RIGHT", p.editBtn, "LEFT", -6, 0)
   Widgets:AttachCaret(p.shareBtn, 10)
   if p.shareBtn.label then
@@ -4168,14 +4234,14 @@ local function ensureDetail(parent)
   p.headTitle:SetPoint("RIGHT", p.shareBtn, "LEFT", -8, 0)
   p.headTitle:SetJustifyH("LEFT")
 
-  local bodyTop = -ACTIVITY_TOOL_ROW_H
+  local bodyTop = -C.ACTIVITY_TOOL_ROW_H
   local gap = 8
 
   -- 左：活动详情
   local left = Widgets:Panel(p)
   left:SetPoint("TOPLEFT", 8, bodyTop)
   left:SetPoint("BOTTOMLEFT", 8, 8)
-  left:SetWidth(DETAIL_LEFT_W)
+  left:SetWidth(C.DETAIL_LEFT_W)
   p.leftHost = left
 
   local leftHead = Widgets:Text(left, "heading", "详情", "text")
@@ -4212,13 +4278,13 @@ local function ensureDetail(parent)
     requestRemoveActivity(detailPanel and detailPanel._row)
   end)
 
-  local leftScroll = Widgets:ScrollArea(left, DETAIL_LEFT_W - 16, 400)
+  local leftScroll = Widgets:ScrollArea(left, C.DETAIL_LEFT_W - 16, 400)
   leftScroll:SetPoint("TOPLEFT", 8, -36)
   leftScroll:SetPoint("BOTTOMRIGHT", -8, 44)
   p.leftScroll = leftScroll
   p.leftBody = Widgets:Text(leftScroll.child, "small", "", "muted")
   p.leftBody:SetPoint("TOPLEFT", 4, -4)
-  p.leftBody:SetWidth(DETAIL_LEFT_W - 36)
+  p.leftBody:SetWidth(C.DETAIL_LEFT_W - 36)
   p.leftBody:SetJustifyH("LEFT")
   p.leftBody:SetJustifyV("TOP")
   if p.leftBody.SetWordWrap then p.leftBody:SetWordWrap(true) end
@@ -4227,7 +4293,7 @@ local function ensureDetail(parent)
   local right = Widgets:Panel(p)
   right:SetPoint("TOPRIGHT", -8, bodyTop)
   right:SetPoint("BOTTOMRIGHT", -8, 8)
-  right:SetWidth(DETAIL_RIGHT_W)
+  right:SetWidth(C.DETAIL_RIGHT_W)
   p.rightHost = right
   p.rosterLines = {}
   p._rightMode = "members"
@@ -4243,7 +4309,7 @@ local function ensureDetail(parent)
   paintSoftRowBg(tabBar, "background")
   p.tabBar = tabBar
 
-  local tabInnerW = DETAIL_RIGHT_W - 16
+  local tabInnerW = C.DETAIL_RIGHT_W - 16
   local tabW = math.floor(tabInnerW / 2)
   local tabRest = tabInnerW - tabW
 
@@ -4345,7 +4411,7 @@ local function ensureDetail(parent)
     { id = "dps", tip = "伤害" },
   }
   p.roleFilterBtns = {}
-  local filterIconSize, filterGap = MEMBER_ICON_SIZE, 4
+  local filterIconSize, filterGap = C.MEMBER_ICON_SIZE, 4
   local prevRole = nil
   for i, opt in ipairs(roleOpts) do
     local b = makeIconFilterBtn(roleRow, opt.tip, filterIconSize)
@@ -4392,7 +4458,7 @@ local function ensureDetail(parent)
   }
   p.classFilterBtns = {}
   local classIconSize, classGap = filterIconSize, 2
-  local classAvail = DETAIL_RIGHT_W - 16 - classRow.contentPad - 4
+  local classAvail = C.DETAIL_RIGHT_W - 16 - classRow.contentPad - 4
   local classPerRow = math.max(1, math.floor((classAvail + classGap) / (classIconSize + classGap)))
   for i, opt in ipairs(classOpts) do
     local b = makeIconFilterBtn(classRow, opt.tip, classIconSize)
@@ -4429,7 +4495,7 @@ local function ensureDetail(parent)
   rosterBar:SetHeight(toolbarH)
   local rosterListTop = -(40 + toolbarH + 6)
 
-  p.rosterList = Widgets:ScrollArea(right, DETAIL_RIGHT_W - 16, 400)
+  p.rosterList = Widgets:ScrollArea(right, C.DETAIL_RIGHT_W - 16, 400)
   p.rosterList:SetPoint("TOPLEFT", 8, rosterListTop)
   p.rosterList:SetPoint("BOTTOMRIGHT", -8, 8)
   p._rosterListTop = rosterListTop
@@ -4620,7 +4686,7 @@ openActivityDetail = function(row, rowBtn)
     if hostTools then
       p.editBtn:Show()
       p.editBtn:ClearAllPoints()
-      p.editBtn:SetPoint("TOPRIGHT", -10, -ACTIVITY_TOOL_PAD)
+      p.editBtn:SetPoint("TOPRIGHT", -10, -C.ACTIVITY_TOOL_PAD)
       if p.shareBtn then
         p.shareBtn:ClearAllPoints()
         p.shareBtn:SetPoint("RIGHT", p.editBtn, "LEFT", -6, 0)
@@ -4634,7 +4700,7 @@ openActivityDetail = function(row, rowBtn)
       p.editBtn:Hide()
       if p.shareBtn then
         p.shareBtn:ClearAllPoints()
-        p.shareBtn:SetPoint("TOPRIGHT", -10, -ACTIVITY_TOOL_PAD)
+        p.shareBtn:SetPoint("TOPRIGHT", -10, -C.ACTIVITY_TOOL_PAD)
       end
       if p.headTitle then
         p.headTitle:ClearAllPoints()
@@ -4769,7 +4835,7 @@ function WGA.RefreshActivityUI()
   end
   local listW = Theme.sizes.frameWidth - Theme.sizes.inset * 2
   if filterPanelOpen then
-    listW = listW - FILTER_PANEL_W - 8
+    listW = listW - C.FILTER_PANEL_W - 8
   end
   local y = -2
   local rowH = math.max(Theme.sizes.rowHeight, 64)
@@ -4857,7 +4923,7 @@ function WGA.RefreshActivityUI()
       subParts[#subParts + 1] = "主持 " .. tostring(row.host.name)
     end
     do
-      local party = collectGroupMembers()
+      local party = collectGroupForRow(row)
       if type(party) == "table" and #party > 0 then
         local signedIn = 0
         local byKey = {}
@@ -5135,7 +5201,7 @@ createFrame = function()
   end
 
   -- 顶栏 MUI Tabs（连续条 + 底指示线，非独立按钮）
-  mainTabBar = Widgets:TabBar(f.header, MAIN_TABS)
+  mainTabBar = Widgets:TabBar(f.header, C.MAIN_TABS)
   mainTabBar:SetFrameLevel((f.header:GetFrameLevel() or 1) + 6)
   mainTabBar:OnChange(function(id)
     hideActivityMenus()
@@ -5144,7 +5210,7 @@ createFrame = function()
     WGA._charsFocusRealm = nil
     WGA.SetMainTab(id)
   end)
-  for _, opt in ipairs(MAIN_TABS) do
+  for _, opt in ipairs(C.MAIN_TABS) do
     mainTabButtons[opt.id] = mainTabBar:GetTab(opt.id)
   end
   -- 须在 frame 全局赋值前用本地 f 布局，否则 Tab 不锚点
@@ -5159,7 +5225,7 @@ createFrame = function()
   -- 活动工具行：公会 | 类型 | 搜索（自适应拉伸） | 创建公会活动 | 刷新 | 筛选（高度对齐详情「返回活动」行）
   local filterY = -activityToolTop()
 
-  guildPickerBtn = Widgets:Button(f, "选择公会", 110, ACTIVITY_TOOL_BTN_H)
+  guildPickerBtn = Widgets:Button(f, "选择公会", 110, C.ACTIVITY_TOOL_BTN_H)
   guildPickerBtn:SetFrameLevel((f:GetFrameLevel() or 1) + 5)
   Widgets:AttachCaret(guildPickerBtn, 12)
   guildPickerBtn:SetScript("OnClick", function()
@@ -5170,7 +5236,7 @@ createFrame = function()
     end
   end)
 
-  categoryPickerBtn = Widgets:Button(f, "全部类型", 100, ACTIVITY_TOOL_BTN_H)
+  categoryPickerBtn = Widgets:Button(f, "全部类型", 100, C.ACTIVITY_TOOL_BTN_H)
   categoryPickerBtn:SetFrameLevel((f:GetFrameLevel() or 1) + 5)
   Widgets:AttachCaret(categoryPickerBtn, 12)
   categoryPickerBtn:SetScript("OnClick", function()
@@ -5181,7 +5247,7 @@ createFrame = function()
     end
   end)
 
-  searchBox = Widgets:Input(f, 180, ACTIVITY_TOOL_BTN_H)
+  searchBox = Widgets:Input(f, 180, C.ACTIVITY_TOOL_BTN_H)
   searchBox._hint = searchBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   searchBox._hint:SetPoint("LEFT", 0, 0)
   searchBox._hint:SetPoint("RIGHT", -2, 0)
@@ -5207,7 +5273,7 @@ createFrame = function()
   end)
   f.searchBox = searchBox
 
-  local createActBtn = Widgets:Button(f, "创建公会活动", 112, ACTIVITY_TOOL_BTN_H)
+  local createActBtn = Widgets:Button(f, "创建公会活动", 112, C.ACTIVITY_TOOL_BTN_H)
   createActBtn:SetContained(true)
   createActBtn:SetFrameLevel((f:GetFrameLevel() or 1) + 5)
   createActBtn:SetScript("OnClick", function()
@@ -5226,7 +5292,7 @@ createFrame = function()
   end)
   f.createActBtn = createActBtn
 
-  local filterToggle = Widgets:Button(f, "筛选", 64, ACTIVITY_TOOL_BTN_H)
+  local filterToggle = Widgets:Button(f, "筛选", 64, C.ACTIVITY_TOOL_BTN_H)
   filterToggle:SetPoint("TOPRIGHT", -Theme.sizes.inset, filterY)
   filterToggle:SetScript("OnClick", function()
     hideActivityMenus()
@@ -5236,7 +5302,7 @@ createFrame = function()
   f.filterToggleBtn = filterToggle
   filterToggle:SetSelected(false)
 
-  local refreshBtn = Widgets:Button(f, "刷新", 64, ACTIVITY_TOOL_BTN_H)
+  local refreshBtn = Widgets:Button(f, "刷新", 64, C.ACTIVITY_TOOL_BTN_H)
   refreshBtn:SetContained(true)
   refreshBtn:SetPoint("RIGHT", filterToggle, "LEFT", -6, 0)
   refreshBtn:SetScript("OnClick", function()
