@@ -144,9 +144,11 @@ function WGA.CreateArmorySlot(parent, slot, side)
   icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
   row.icon = icon
 
+  -- 装备行只显示装备名字：部位由装备位本身表达，副行（子类型 · 装备位）不再显示
   local slotFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   slotFs:SetText(SLOT_LABEL[slot] or slot)
   Theme:ApplyText(slotFs, "muted")
+  slotFs:Hide()
   row.slotFs = slotFs
 
   local nameFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -158,15 +160,25 @@ function WGA.CreateArmorySlot(parent, slot, side)
   descFs:SetJustifyH(side == "left" and "RIGHT" or "LEFT")
   descFs:SetWordWrap(false)
   Theme:ApplyText(descFs, "muted")
+  descFs:Hide()
   row.descFs = descFs
 
-  if side == "left" then
+  if side == "weapon" then
+    -- 武器排：图标贴格位左侧，名称紧随其后；两者作为一组由 LayoutWeapon 在格位内居中
+    border:SetPoint("LEFT", 0, 0)
+    iconBg:SetPoint("CENTER", border, "CENTER")
+    icon:SetPoint("CENTER", border, "CENTER")
+    slotFs:SetPoint("TOPLEFT", border, "TOPRIGHT", 6, 0)
+    nameFs:SetPoint("LEFT", border, "RIGHT", 6, 0)
+    nameFs:SetWidth(80)
+    descFs:SetPoint("TOPLEFT", nameFs, "BOTTOMLEFT", 0, -1)
+  elseif side == "left" then
     border:SetPoint("RIGHT", 0, 0)
     iconBg:SetPoint("CENTER", border, "CENTER")
     icon:SetPoint("CENTER", border, "CENTER")
     slotFs:SetPoint("TOPRIGHT", border, "TOPLEFT", -6, 0)
-    nameFs:SetPoint("RIGHT", border, "LEFT", -6, 2)
-    nameFs:SetPoint("LEFT", row, "LEFT", 0, 2)
+    nameFs:SetPoint("RIGHT", border, "LEFT", -6, 0)
+    nameFs:SetPoint("LEFT", row, "LEFT", 0, 0)
     descFs:SetPoint("TOPRIGHT", nameFs, "BOTTOMRIGHT", 0, -1)
     descFs:SetPoint("LEFT", row, "LEFT", 0, 0)
   else
@@ -174,8 +186,8 @@ function WGA.CreateArmorySlot(parent, slot, side)
     iconBg:SetPoint("CENTER", border, "CENTER")
     icon:SetPoint("CENTER", border, "CENTER")
     slotFs:SetPoint("TOPLEFT", border, "TOPRIGHT", 6, 0)
-    nameFs:SetPoint("LEFT", border, "RIGHT", 6, 2)
-    nameFs:SetPoint("RIGHT", row, "RIGHT", 0, 2)
+    nameFs:SetPoint("LEFT", border, "RIGHT", 6, 0)
+    nameFs:SetPoint("RIGHT", row, "RIGHT", 0, 0)
     descFs:SetPoint("TOPLEFT", nameFs, "BOTTOMLEFT", 0, -1)
     descFs:SetPoint("RIGHT", row, "RIGHT", 0, 0)
   end
@@ -186,6 +198,29 @@ function WGA.CreateArmorySlot(parent, slot, side)
   row:SetScript("OnLeave", function()
     if GameTooltip then GameTooltip:Hide() end
   end)
+
+  --- 武器排：图标 + 名称作为一组在当前格位内水平居中（格位宽度变化时重排）
+  function row:LayoutWeapon()
+    if self._side ~= "weapon" then return end
+    local rowW = self:GetWidth() or 0
+    if rowW <= 0 then return end
+    local nameW = 0
+    if self.nameFs and self.nameFs.GetStringWidth then
+      local ok, w = pcall(self.nameFs.GetStringWidth, self.nameFs)
+      nameW = ok and tonumber(w) or 0
+    end
+    local maxName = math.max(0, rowW - 38 - 6 - 12)
+    if nameW > maxName then nameW = maxName end
+    local groupW = 38 + (nameW > 0 and (6 + nameW) or 0)
+    local x = math.max(0, (rowW - groupW) / 2)
+    self.border:ClearAllPoints()
+    self.border:SetPoint("LEFT", self, "LEFT", x, 0)
+    if self.nameFs then
+      self.nameFs:ClearAllPoints()
+      self.nameFs:SetPoint("LEFT", self.border, "RIGHT", 6, 0)
+      self.nameFs:SetWidth(math.max(1, nameW))
+    end
+  end
 
   function row:SetItem(item)
     self._item = item
@@ -198,6 +233,7 @@ function WGA.CreateArmorySlot(parent, slot, side)
       Theme:ApplyText(self.nameFs, "muted")
       self.descFs:SetText("")
       self:SetAlpha(0.55)
+      self:LayoutWeapon()
       return
     end
     self:SetAlpha(1)
@@ -216,12 +252,14 @@ function WGA.CreateArmorySlot(parent, slot, side)
     end
     self.nameFs:SetText(label)
     self.nameFs:SetTextColor(qc[1], qc[2], qc[3], 1)
-    local desc = item.desc or ""
-    if type(item.transmog) == "table" and item.transmog.name and item.transmog.name ~= "" then
-      desc = (desc ~= "" and (desc .. " · ") or "") .. "→ " .. tostring(item.transmog.name)
-    end
-    self.descFs:SetText(desc)
-    Theme:ApplyText(self.descFs, "muted")
+    -- 副行（皮甲 · 胸部 等）不再显示；幻化等详情在悬停提示里
+    self.descFs:SetText("")
+    self.descFs:Hide()
+    self:LayoutWeapon()
+  end
+
+  if side == "weapon" then
+    row:SetScript("OnSizeChanged", function(self) self:LayoutWeapon() end)
   end
 
   row:SetItem(nil)
@@ -282,20 +320,32 @@ function WGA.BuildArmoryDoll(parent)
   weaponRow:SetPoint("TOPLEFT", leftCol, "BOTTOMLEFT", 0, -8)
   weaponRow:SetPoint("TOPRIGHT", rightCol, "BOTTOMRIGHT", 0, -8)
   weaponRow:SetHeight(44)
-  local prev
-  for i, slot in ipairs(WGA.ARMORY_WEAPONS) do
+  -- 武器 / 副手 / 远程：整排居中并平分宽度（父级宽度确定后再排，避免固定宽度偏左）
+  local weaponGap = 8
+  local weaponRows = {}
+  for _, slot in ipairs(WGA.ARMORY_WEAPONS) do
     local row = WGA.CreateArmorySlot(weaponRow, slot, "weapon")
-    row:SetWidth(170)
-    if i == 1 then
-      row:SetPoint("LEFT", 0, 0)
-    else
-      row:SetPoint("LEFT", prev, "RIGHT", 8, 0)
-    end
     doll.slots[slot] = row
-    prev = row
+    weaponRows[#weaponRows + 1] = row
   end
+  local function layoutWeaponRow()
+    local width = weaponRow:GetWidth() or 0
+    if width <= 0 or #weaponRows == 0 then return end
+    local unit = (width - weaponGap * (#weaponRows - 1)) / #weaponRows
+    if unit <= 0 then unit = width / #weaponRows end
+    local x = 0
+    for _, row in ipairs(weaponRows) do
+      row:ClearAllPoints()
+      row:SetPoint("TOPLEFT", weaponRow, "TOPLEFT", x, 0)
+      row:SetWidth(unit)
+      row:SetHeight(40)
+      x = x + unit + weaponGap
+    end
+  end
+  weaponRow:SetScript("OnSizeChanged", layoutWeaponRow)
+  layoutWeaponRow()
 
-  doll:SetHeight(leftCol:GetHeight() + 60)
+  doll:SetHeight((leftCol:GetHeight() or 0) + 90)
 
   function doll:SetEquipment(equipment, character)
     local map = {}
@@ -325,6 +375,10 @@ function WGA.BuildArmoryDoll(parent)
       self.centerLv:SetText(string.format("Lv%s · ilvl %s", tostring(c.level or "?"), tostring(c.item_level or "?")))
     else
       self.centerLv:SetText("")
+    end
+    -- 附魔标记：仅在查看本角色时由附魔模块贴上（见 EnchantCharUI.lua）
+    if WGA.UpdateEnchantMarkers then
+      pcall(WGA.UpdateEnchantMarkers, self, c)
     end
     return n
   end

@@ -1177,8 +1177,8 @@ local function classifyRulesetBlob(blob)
   return nil
 end
 
-local function detectRegionKey(flavor)
-  -- 无限服：尝试从 realm / GetRealmInfo 推断；读不出则用玩家自选（与桌面 forever_region_key 对齐）
+--- 只读客户端能提供的服务器信息推断规则集；读不出返回 nil
+local function detectClientRegionKey()
   local realm = (GetRealmName and GetRealmName()) or ""
   local hit = classifyRulesetBlob(realm)
   if hit then return hit end
@@ -1196,21 +1196,53 @@ local function detectRegionKey(flavor)
       if hit then return hit end
     end
   end
-  -- 用户在插件/桌面自选的规则集
+  return nil
+end
+
+local function detectRegionKey(flavor)
+  -- 无限服：客户端信息优先；读不出沿用旧存档手动值（兼容旧版本）；再没有默认 PvP
+  local hit = detectClientRegionKey()
+  if hit then return hit end
   WGADB = WGADB or {}
   local preferred = WGADB.forever_region_key
   if type(preferred) == "string" and preferred ~= "" and preferred ~= "UNKNOWN" then
     hit = classifyRulesetBlob(preferred) or preferred
     if hit and hit ~= "UNKNOWN" then return hit end
   end
-  -- 读不出官方规则集时默认 PvP（与角色页下拉一致）
   return "PVP"
+end
+
+--- 自动识别结果写回存档（旧的手动值迁移成识别值；识别不到时保留旧值）
+local function migrateRegionKey(hit)
+  if type(hit) ~= "string" or hit == "" then return end
+  WGADB = WGADB or {}
+  if WGADB.forever_region_key == hit then return end
+  WGADB.forever_region_key = hit
+  local function patchGuild(snap)
+    if type(snap) == "table" and type(snap.guild) == "table" then
+      snap.guild.region_key = hit
+    end
+  end
+  patchGuild(WGADB.last)
+  if type(WGADB.chars) == "table" then
+    for _, snap in pairs(WGADB.chars) do
+      patchGuild(snap)
+    end
+  end
 end
 
 function WGA.GetForeverRegionKey()
   WGADB = WGADB or {}
+  -- 关闭手动选择后：客户端识别优先，识别成功即迁移旧存档
+  local detected = detectClientRegionKey()
+  if detected then
+    migrateRegionKey(detected)
+    return detected
+  end
   local k = WGADB.forever_region_key
-  if type(k) == "string" and k ~= "" and k ~= "UNKNOWN" then return k end
+  if type(k) == "string" and k ~= "" and k ~= "UNKNOWN" then
+    return classifyRulesetBlob(k) or k
+  end
   return "PVP"
 end
 

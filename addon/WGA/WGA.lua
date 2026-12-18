@@ -22,6 +22,32 @@ local function now()
   return (GetTime and GetTime()) or 0
 end
 
+--- 沙盒没有 os 库：统一时间入口（优先 time()，其次服务器时间/运行秒数）
+function WGA.NowEpoch()
+  if type(time) == "function" then
+    local ok, t = pcall(time)
+    if ok and tonumber(t) then return tonumber(t) end
+  end
+  if type(GetServerTime) == "function" then
+    local ok, t = pcall(GetServerTime)
+    if ok and tonumber(t) then return tonumber(t) end
+  end
+  if type(GetTime) == "function" then
+    local ok, t = pcall(GetTime)
+    if ok and tonumber(t) then return tonumber(t) end
+  end
+  return 0
+end
+
+--- 沙盒没有 os.date：统一日期格式化（date 全局由客户端提供）
+function WGA.FormatTime(fmt, t)
+  if type(date) == "function" then
+    local ok, s = pcall(date, fmt, t)
+    if ok and type(s) == "string" then return s end
+  end
+  return tostring(t or "")
+end
+
 local function defaults()
   WGADB = WGADB or {}
   WGADB.snapshots = nil
@@ -435,6 +461,7 @@ frame:SetScript("OnEvent", function(_, event, arg1)
     if WGA.InitGuildScope then pcall(WGA.InitGuildScope) end
     if WGA.InitActivity then pcall(WGA.InitActivity) end
     if WGA.InitChatStore then pcall(WGA.InitChatStore) end
+    if WGA.InitEnchantOrders then pcall(WGA.InitEnchantOrders) end
     if WGA.InitLfgUI then pcall(WGA.InitLfgUI) end
     if WGA.InitActivityUI then pcall(WGA.InitActivityUI) end
     markDirty("login")
@@ -507,6 +534,8 @@ SlashCmdList["WGA"] = function(msg)
     print("|cff33ff99WGA|r /wga alts — 同版本其它角色（本地 chars）")
     print("|cff33ff99WGA|r /wga activity — 打开本会活动")
     print("|cff33ff99WGA|r /wga chat — 打开聊天会话中心")
+    print("|cff33ff99WGA|r /wga orders — 打开附魔订单")
+    print("|cff33ff99WGA|r /wga enchant — 切到「角色」页签的装备格附魔标记（help 查看调试与测试模式）")
     print("|cff33ff99WGA|r /wga minimap — 重置并显示小地图按钮")
     print("|cff33ff99WGA|r /wga export — 打印最近 JSON")
     return
@@ -516,6 +545,22 @@ SlashCmdList["WGA"] = function(msg)
       WGA.SetMainTab("chat")
     else
       print("|cffff6666WGA|r 聊天界面未加载")
+    end
+    return
+  end
+  if msg == "orders" then
+    if WGA.SetMainTab then
+      WGA.SetMainTab("orders")
+    else
+      print("|cffff6666WGA|r 订单界面未加载")
+    end
+    return
+  end
+  if msg == "enchant" or msg:match("^enchant%s") then
+    if WGA.EnchantCommand then
+      WGA.EnchantCommand(msg:match("^enchant%s*(.*)$"))
+    else
+      print("|cffff6666WGA|r 附魔订单模块未加载")
     end
     return
   end

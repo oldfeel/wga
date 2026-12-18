@@ -112,7 +112,7 @@ end
 
 local function loadLastMainTab()
   local t = type(WGADB) == "table" and type(WGADB.ui) == "table" and WGADB.ui.last_main_tab
-  if t == "activity" or t == "lfg" or t == "chat" or t == "chars" or t == "guild" or t == "settings" then
+  if t == "activity" or t == "lfg" or t == "orders" or t == "chat" or t == "chars" or t == "guild" or t == "settings" then
     return t
   end
   return "lfg"
@@ -457,6 +457,18 @@ function WGA.RefreshChatTabBadge()
     mainTabBar:SetTabLabel("chat", label)
   elseif mainTabButtons.chat then
     setButtonLabel(mainTabButtons.chat, label)
+  end
+  layoutHeaderTabs(frame)
+  if syncMainTabs then syncMainTabs() end
+end
+
+--- 通用页签文案（角标）：其它面板（订单等）改标签用，不新增本文件顶层 local
+function WGA.SetMainTabLabel(id, label)
+  if type(id) ~= "string" or label == nil then return end
+  if mainTabBar and mainTabBar.SetTabLabel then
+    mainTabBar:SetTabLabel(id, label)
+  elseif mainTabButtons[id] then
+    setButtonLabel(mainTabButtons[id], label)
   end
   layoutHeaderTabs(frame)
   if syncMainTabs then syncMainTabs() end
@@ -843,8 +855,9 @@ end
 C.MAIN_TABS = {
   { id = "lfg", label = "寻求组队" },
   { id = "activity", label = "公会活动" },
-  { id = "chat", label = "聊天" },
   { id = "chars", label = "角色" },
+  { id = "orders", label = "订单" },
+  { id = "chat", label = "聊天" },
   { id = "guild", label = "公会" },
   { id = "settings", label = "设置" },
 }
@@ -5084,6 +5097,7 @@ local function hideAllContent()
   if charsPanel then charsPanel:Hide() end
   if guildPanel then guildPanel:Hide() end
   if WGA.HideSettingsPanel then WGA.HideSettingsPanel() end
+  if WGA.HideEnchantOrdersPanel then WGA.HideEnchantOrdersPanel() end
   if chatPanel then chatPanel:Hide() end
   if WGA.HideLfgPanel then WGA.HideLfgPanel() end
   if listHost then listHost:Hide() end
@@ -5119,10 +5133,17 @@ end
 function WGA.SetMainTab(tabId)
   local f = createFrame()
   if not f then return end
-  if tabId ~= "activity" and tabId ~= "lfg" and tabId ~= "chat" and tabId ~= "chars" and tabId ~= "guild" and tabId ~= "settings" then
+  if tabId ~= "activity" and tabId ~= "lfg" and tabId ~= "orders" and tabId ~= "chat" and tabId ~= "chars" and tabId ~= "guild" and tabId ~= "settings" then
     tabId = "lfg"
   end
-  -- 小窗口只有寻求组队内容
+  -- 订单/角色（附魔标记）只在大窗存在：小窗下先切回大窗，再进页签
+  if compactWindow and (tabId == "orders" or tabId == "chars") then
+    rememberWindowSize(f)
+    compactWindow = false
+    rememberCompactWindow(false)
+    applyCompactLayout(f)
+  end
+  -- 其余非寻求组队页签在小窗仍回落寻求组队
   if compactWindow and tabId ~= "lfg" then
     tabId = "lfg"
   end
@@ -5147,6 +5168,8 @@ function WGA.SetMainTab(tabId)
       if p then p:Show() end
     end
     if WGA.RefreshLfgPanel then WGA.RefreshLfgPanel() end
+  elseif tabId == "orders" then
+    if WGA.ShowEnchantOrdersPanel then WGA.ShowEnchantOrdersPanel(f) end
   elseif tabId == "chat" then
     if not chatPanel and WGA.MountChatHubPanel then
       chatPanel = WGA.MountChatHubPanel(f)
@@ -5157,6 +5180,8 @@ function WGA.SetMainTab(tabId)
     end
     if WGA.RefreshChatTabBadge then WGA.RefreshChatTabBadge() end
   elseif tabId == "chars" then
+    -- 每次从其它页签进入/重开窗口都回到当前登录角色；就地刷新不调用这个
+    if WGA.SelectCharsSelfNext then WGA.SelectCharsSelfNext() end
     if not charsPanel and WGA.MountCharsPanel then
       charsPanel = WGA.MountCharsPanel(f)
     end
@@ -5487,6 +5512,7 @@ createFrame = function()
   -- 须在 frame 全局赋值前用本地 f 布局，否则 Tab 不锚点
   layoutHeaderTabs(f)
   syncMainTabs()
+  if WGA.RefreshEnchantTabBadge then pcall(WGA.RefreshEnchantTabBadge) end
 
   if f.close then
     f.close:ClearAllPoints()

@@ -42,6 +42,7 @@ build/
 
 # Local tooling / temp
 scripts/tools/
+scripts/data/
 scripts/_*.ps1
 scripts/_*.txt
 scripts/peek-sv-*.py

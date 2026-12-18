@@ -211,7 +211,7 @@
 | `addon_version` | 是 | 插件版本 |
 | `captured_at` | 是 | ISO-8601 |
 | `character.*` | 是 | 角色主键逻辑为 `(realm, name)` |
-| `guild` | 否 | 未入会为 `null`；常规快照含 `name`/`is_leader`/`flavor`/`region_key`/`realm_name`/`num_members`/`num_online`。完整 `ranks`/`members` **仅** `/wga roster save` 手动写入（千人公会避免每次快照卡顿）；另见 `WGADB.guild_roster` |
+| `guild` | 否 | 未入会为 `null`；常规快照含 `name`/`is_leader`/`flavor`/`region_key`/`realm_name`/`num_members`/`num_online`。完整 `ranks`/`members` **仅** `/wga roster save` 手动写入（千人公会避免每次快照卡顿）；另见 `WGADB.guild_roster`。`region_key` 自动识别：优先 `GetRealmName` / `GetNormalizedRealmName` / `GetRealmInfo` 的规则集关键字，识别成功会迁移并覆盖 `WGADB.forever_region_key`；识别不到时沿用旧存档手动值，再回退 `PVP`。角色页不再提供手动下拉。 |
 | `equipment` | 是 | 全槽位数组（空槽 `name` 为空）；含 `quality`/`icon`/`icon_file_id`/`desc`/`transmog` |
 | `equipment_sets` | 否 | 装备配置方案（`C_EquipmentSet`，数量不限）；桌面端每个方案一个 tab |
 | `talents` | 是 | 可空串；`groups` 为双天赋（最多 2） |

@@ -526,8 +526,30 @@ function WGA.MountSettingsPanel(parent)
     refreshConfig()
   end
 
-  -- 寻求组队：密语文本在筛选浮层里编辑，这里暂无独立设置
-  emptyPage("lfg", "寻求组队")
+  -- 寻求组队：密语文本在筛选浮层里编辑；这里放角色附魔面板入口
+  local lfgPage = makePage("lfg")
+  pageTitle(lfgPage, "寻求组队")
+  pageSection(lfgPage, "附魔订单（公会频道）", -30)
+  local enchantIntro = Widgets:Text(lfgPage, "small",
+    "附魔标记贴在「角色」页签的装备格旁（仅查看自己时显示）：点击标记选择附魔并生成草稿订单；订单只通过公会频道广播，单机验证可用测试模式（SAY）。", "muted")
+  enchantIntro:SetPoint("TOPLEFT", 0, -46)
+  enchantIntro:SetPoint("TOPRIGHT", 0, -46)
+  enchantIntro:SetJustifyH("LEFT")
+  local enchantBtn = Widgets:Button(lfgPage, "打开角色附魔标记", 156, 30)
+  enchantBtn:SetContained(true)
+  enchantBtn:SetPoint("TOPLEFT", 0, -84)
+  enchantBtn:SetScript("OnClick", function()
+    if WGA.OpenEnchantMarks then
+      WGA.OpenEnchantMarks()
+    else
+      print("|cffff6666WGA|r 附魔标记未加载")
+    end
+  end)
+  local enchantHint = Widgets:Text(lfgPage, "small",
+    "/wga enchant 也能打开；/wga enchant test 切换测试模式；/wga orders 打开订单页。", "muted")
+  enchantHint:SetPoint("TOPLEFT", 0, -124)
+  enchantHint:SetPoint("TOPRIGHT", 0, -124)
+  enchantHint:SetJustifyH("LEFT")
 
   -- 公会活动 / 聊天 / 公会：暂无设置项
   emptyPage("activity", "公会活动")
@@ -661,7 +683,7 @@ end
 
 local charsPanel
 local selectChar
-local applyRulesetChoice
+local pendingSelfSelect = false
 local selectSnapTab
 local rebuildSnapTabs
 
@@ -912,29 +934,12 @@ local function normalizeRulesetId(region)
   return "PVP"
 end
 
-local function syncRulesetDropdown(region)
+--- 规则集改为自动识别，只同步只读文本
+local function syncRulesetLabel(region)
   local p = charsPanel
-  if not p or not p.rulesetDrop then return end
+  if not p or not p.rulesetText then return end
   local id = normalizeRulesetId(region)
-  if p.rulesetDrop.SetValue then
-    p.rulesetDrop:SetValue(id)
-  end
-end
-
-applyRulesetChoice = function(id)
-  if type(id) ~= "string" or id == "" then return end
-  if WGA.SetForeverRegionKey then
-    WGA.SetForeverRegionKey(id)
-  end
-  syncRulesetDropdown(id)
-  local p = charsPanel
-  if not p or not p.selectedKey then return end
-  for _, line in ipairs(p.lines or {}) do
-    if line.data and line.data.key == p.selectedKey then
-      selectChar(line.data)
-      return
-    end
-  end
+  p.rulesetText:SetText(string.format("规则集 %s（自动）", rulesetLabel(id)))
 end
 
 
@@ -1184,10 +1189,25 @@ rebuildSnapTabs = function(snap, summary)
 end
 
 
+--- 当前查看的是否为登录中的自己（决定是否显示附魔标记）
+local function isSelfSummary(summary)
+  if type(summary) ~= "table" then return false end
+  local name = UnitName and UnitName("player")
+  if not name or name == "" or not summary.name then return false end
+  local function norm(v) return tostring(v or ""):gsub("%s+", ""):lower() end
+  if norm(summary.name) ~= norm(name) then return false end
+  local realm = GetRealmName and GetRealmName()
+  if summary.realm and summary.realm ~= "" and realm and realm ~= "" then
+    return norm(summary.realm) == norm(realm)
+  end
+  return true
+end
+
 selectChar = function(summary)
   local p = charsPanel
   if not p then return end
   p.selectedKey = summary and summary.key or nil
+  p.hasSelection = summary ~= nil
   for _, line in ipairs(p.lines or {}) do
     line:SetSelected(line.data and line.data.key == p.selectedKey)
   end
@@ -1261,7 +1281,7 @@ selectChar = function(summary)
       p.metaRight:SetText("")
       p.metaRight:Hide()
     end
-    syncRulesetDropdown("PVP")
+    syncRulesetLabel("PVP")
     return
   end
 
@@ -1296,6 +1316,7 @@ selectChar = function(summary)
   p._charInfo = {
     name = name, realm = realm, race = race, class = class, spec = spec,
     level = level, item_level = ilvl,
+    is_self = isSelfSummary(summary),
   }
   local wornN = 0
   if type(equipment) == "table" then
@@ -1312,7 +1333,7 @@ selectChar = function(summary)
       wornN, setN, talN
     ))
   end
-  syncRulesetDropdown(region)
+  syncRulesetLabel(region)
   rebuildSnapTabs(snap, summary)
 
   local profLines = {}
@@ -1420,9 +1441,11 @@ local function refreshCharsPanel()
   local keep = p.selectedKey
   local first = nil
   local picked = nil
+  local selfPick = nil
   for i, a in ipairs(list) do
     if i == 1 then first = a end
     if keep and a.key == keep then picked = a end
+    if not selfPick and isSelfSummary(a) then selfPick = a end
     local line = p.lines[i]
     if not line then
       line = Widgets:Row(p.sideList.child, listW, 48)
@@ -1448,6 +1471,13 @@ local function refreshCharsPanel()
     line:Show()
   end
   if p.sideList then p.sideList:SetContentHeight(math.max(48, #list * 52)) end
+  -- 进入页签/重开窗口：默认落在当前登录角色；就地刷新（未请求）保持原选择
+  if pendingSelfSelect then
+    picked = selfPick
+    pendingSelfSelect = false
+  elseif not p.hasSelection then
+    picked = selfPick
+  end
   selectChar(picked or first)
 end
 
@@ -1488,6 +1518,9 @@ function WGA.MountCharsPanel(parent)
   p:Hide()
   p.lines = {}
   p:SetScript("OnShow", refreshCharsPanel)
+  p:HookScript("OnHide", function()
+    if WGA.CloseEnchantPicker then WGA.CloseEnchantPicker() end
+  end)
 
 
 
@@ -1648,7 +1681,7 @@ function WGA.MountCharsPanel(parent)
 
 
 
-  -- 副行：版本 · 规则集下拉 · 职业/公会
+  -- 副行：版本 · 规则集（自动识别，只读） · 职业/公会
   p.headLine = CreateFrame("Frame", nil, detail)
   p.headLine:SetPoint("TOPLEFT", 12, -34)
   p.headLine:SetPoint("TOPRIGHT", -12, -34)
@@ -1660,16 +1693,12 @@ function WGA.MountCharsPanel(parent)
   local sep1 = Widgets:Text(p.headLine, "small", "·", "muted")
   sep1:SetPoint("LEFT", p.headFlavor, "RIGHT", 6, 0)
 
-  p.rulesetDrop = Widgets:Dropdown(p.headLine, 108, 22)
-  p.rulesetDrop:SetPoint("LEFT", sep1, "RIGHT", 8, 0)
-  p.rulesetDrop:SetOptions(RULESET_OPTS)
-  p.rulesetDrop:SetValue("PVP")
-  p.rulesetDrop:SetOnChange(function(id)
-    applyRulesetChoice(id)
-  end)
+  p.rulesetText = Widgets:Text(p.headLine, "small", "", "muted")
+  p.rulesetText:SetPoint("LEFT", sep1, "RIGHT", 8, 0)
+  p.rulesetText:SetText("规则集 PvP（自动）")
 
   local sep2 = Widgets:Text(p.headLine, "small", "·", "muted")
-  sep2:SetPoint("LEFT", p.rulesetDrop, "RIGHT", 8, 0)
+  sep2:SetPoint("LEFT", p.rulesetText, "RIGHT", 8, 0)
 
   p.headClass = Widgets:Text(p.headLine, "small", "", "muted")
   p.headClass:SetPoint("LEFT", sep2, "RIGHT", 6, 0)
@@ -1841,6 +1870,11 @@ function WGA.OpenCharacterFromActivity(name, realm, meta)
   if WGA.SetMainTab then
     WGA.SetMainTab("chars")
   end
+end
+
+--- 下一次刷新角色页时默认选中当前登录角色（切页/重开窗口用；就地刷新不要调用）
+function WGA.SelectCharsSelfNext()
+  pendingSelfSelect = true
 end
 
 function WGA.RefreshCharsPanel()

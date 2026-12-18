@@ -23,6 +23,11 @@ ChatStore.lua
 Theme.lua
 Widgets.lua
 ArmoryUI.lua
+EnchantData.lua
+EnchantOrders.lua
+EnchantUI.lua
+EnchantCharUI.lua
+EnchantPrices.lua
 TalentUI.lua
 ChatHubUI.lua
 MemberPaint.lua
