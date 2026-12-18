@@ -291,11 +291,8 @@ local function makeListRow(parent, width)
   return row
 end
 
-local COL_TINT = {
-  { 0.22, 0.16, 0.12, 0.55 },
-  { 0.12, 0.18, 0.22, 0.55 },
-  { 0.14, 0.20, 0.14, 0.55 },
-}
+-- 系列底色 / 画布底色：角色名，实际色值随皮肤从 Theme 取
+local COL_TINT_ROLE = { "artTint1", "artTint2", "artTint3" }
 
 --- 构建可复用天赋面板；panel:SetGroup(group)
 function WGA.BuildTalentPanel(parent)
@@ -362,7 +359,7 @@ function WGA.BuildTalentPanel(parent)
     canvas:SetSize(canvasW, data.height)
     local bg = canvas:CreateTexture(nil, "BACKGROUND")
     bg:SetAllPoints()
-    bg:SetColorTexture(0.05, 0.06, 0.08, 0.6)
+    Theme:SetColorTexture(bg, "artWell")
     for _, cell in ipairs(data.cells) do
       local nodeBtn = makeTalentNode(canvas)
       nodeBtn:SetPoint("TOPLEFT", cell.left, -cell.top)
@@ -416,10 +413,10 @@ function WGA.BuildTalentPanel(parent)
       col:SetWidth(colW)
       col:SetPoint("TOPLEFT", x, -2)
 
-      local tint = COL_TINT[((ti - 1) % #COL_TINT) + 1]
+      local tintRole = COL_TINT_ROLE[((ti - 1) % #COL_TINT_ROLE) + 1]
       local colBg = col:CreateTexture(nil, "BACKGROUND")
       colBg:SetAllPoints()
-      colBg:SetColorTexture(tint[1], tint[2], tint[3], tint[4])
+      Theme:SetColorTexture(colBg, tintRole)
 
       local h = CreateFrame("Frame", nil, col)
       h:SetPoint("TOPLEFT", 0, 0)

@@ -26,30 +26,34 @@ local function lfgLog(msg)
   end
 end
 local filterOpen = false
+-- 窗口化小窗：只留 LFG 工具栏与列表
+local compactMode = false
 local lfgFilter = {
   sort = "members_desc",
-  needTank = false,
-  needHealer = false,
-  needDps = false,
-  hasTank = false,
-  hasHealer = false,
-  excludeClasses = {},
+  -- 职责：0=不限；>0 时「缺 X」要求至少缺 N 个、「有 X」要求至少有 N 个
+  needTank = 0,
+  needHealer = 0,
+  needDps = 0,
+  hasTank = 0,
+  hasHealer = 0,
+  excludeClasses = {}, -- CLASS_FILE -> 人数达到该值即排除（0/缺省不排除）
   minMemberLevel = 0, -- 0=不限；>0 时踢掉含更低等级队员的队伍
   maxMemberLevel = 0, -- 0=不限；>0 时踢掉含更高等级队员的队伍
   minMembers = 0, -- 0=不限；>0 时踢掉人数不足的队伍
   maxMembers = 0, -- 0=不限；>0 时踢掉人数超出的队伍
   exactMatch = false, -- 只保留活动与已选活动完全一致的队伍（不多不少）
+  localMembers = false, -- 只保留队长在副本内 / 副本所在地图的队伍
 }
 local FOREVER_FILTER_CLASSES = {
-  { file = "WARRIOR", label = "战" },
-  { file = "PALADIN", label = "骑" },
-  { file = "HUNTER", label = "猎" },
-  { file = "ROGUE", label = "贼" },
-  { file = "PRIEST", label = "牧" },
-  { file = "SHAMAN", label = "萨" },
-  { file = "MAGE", label = "法" },
-  { file = "WARLOCK", label = "术" },
-  { file = "DRUID", label = "德" },
+  { file = "WARRIOR", label = "战", name = "战士" },
+  { file = "PALADIN", label = "骑", name = "圣骑士" },
+  { file = "HUNTER", label = "猎", name = "猎人" },
+  { file = "ROGUE", label = "贼", name = "潜行者" },
+  { file = "PRIEST", label = "牧", name = "牧师" },
+  { file = "SHAMAN", label = "萨", name = "萨满" },
+  { file = "MAGE", label = "法", name = "法师" },
+  { file = "WARLOCK", label = "术", name = "术士" },
+  { file = "DRUID", label = "德", name = "德鲁伊" },
 }
 local CLASS_FILE_CN = {
   ["战士"] = "WARRIOR",
@@ -91,6 +95,19 @@ local TOOL_ROW = 40
 local FILTER_W = 268
 local ACTIVITY_MENU_ROW_H = 28
 local ACTIVITY_MENU_VISIBLE = 12 -- 默认一次能看见 12 个地下城（50+ 共 12 本）
+-- 搜索等待状态：searching 只表示「还在等服务器返回」。
+-- 高峰期服务器返回很慢、客户端节流时事件可能迟迟不来，必须能超时提示并允许重新刷新，
+-- 同时把「等待中」和「确实没有结果」在界面上区分开。
+local searchWait = {
+  timeout = 8, -- 秒：等这么久还没事件就先解锁刷新按钮，允许再点
+  retryGap = 3, -- 秒：搜索中重复点刷新的最小间隔（超过则允许重发）
+  window = 20, -- 秒：搜索后多久内仍把逐条结果当作本轮返回
+  seq = 0,
+  startedAt = 0,
+  stalled = false,
+  finished = false,
+}
+local slowResultPaint = { gap = 0.8, queued = false, at = 0 } -- gap：逐条结果重绘的节流间隔
 -- 前向声明：collectResults / 绘制会用到
 local isQuestOrZoneCategory
 local levelBandText
@@ -98,6 +115,7 @@ local collectListingMembers
 local currentCategory
 local listingStats
 local rowPassesAdvancedFilter
+local rowMatchesLocalLeader
 local rowShownText
 local paintResults
 local doSearch
@@ -105,6 +123,19 @@ local cancelPaintBatch
 
 cancelPaintBatch = function()
   paintBatchToken = paintBatchToken + 1
+end
+
+local function nowSeconds()
+  if type(GetTime) == "function" then return tonumber(GetTime()) or 0 end
+  return 0
+end
+
+--- 等待中 / 超时等待 的文案；两者都要和「确实没结果」区分开
+local function searchStatusText()
+  if searchWait.stalled then
+    return "等待服务器返回…（可再次刷新）"
+  end
+  return "搜索中…"
 end
 
 local PLAYSTYLE = {
@@ -131,12 +162,14 @@ local function bareName(name)
   return (name:match("^([^%-]+)") or name):gsub("%s+", "")
 end
 
--- 无个人职责时的可编辑模板；有职责时走「(本地)职业 职责 等级级.」
-local DEFAULT_WHISPER_TEMPLATE = "{class} {level}级."
+-- 密语文本：唯一来源就是输入框里的模板；{duty} 由「个人职责」多选填进来
+local DEFAULT_WHISPER_TEMPLATE = "{class} {duty} {level}级."
 -- 旧版默认句，启动时强制迁到新模板
 local LEGACY_WHISPER_TEMPLATES = {
   ["你好，我是 {class} {level} 级，能打 {role}，想加入你们的 {activity}"] = true,
   ["你好，我是 {class} {level}级，能打 {role}，想加入你们的 {activity}"] = true,
+  -- 旧默认（不含 {duty}）：用户没改过时，迁到带职责的新默认
+  ["{class} {level}级."] = true,
 }
 
 local function stripLocalPrefix(text)
@@ -222,6 +255,12 @@ local function ensureDb()
     end
   end
   WGADB.lfg.blacklist = type(WGADB.lfg.blacklist) == "table" and WGADB.lfg.blacklist or {}
+  -- 自动刷新已移除，清掉旧存档残留
+  WGADB.lfg.auto_refresh = nil
+  WGADB.lfg.auto_refresh_minutes = nil
+  if WGADB.lfg.filter_tab == "settings" then
+    WGADB.lfg.filter_tab = "filter"
+  end
   return WGADB.lfg
 end
 
@@ -476,25 +515,34 @@ local function saveLfgPicks()
   end
   db.activities = acts
   db.activity_names = names
+  local function countOf(v)
+    if type(v) == "boolean" then return v and 1 or 0 end
+    local n = math.floor(tonumber(v) or 0)
+    if n < 0 then n = 0 end
+    if n > 99 then n = 99 end
+    return n
+  end
   local excl = {}
   if type(lfgFilter.excludeClasses) == "table" then
     for file, on in pairs(lfgFilter.excludeClasses) do
-      if on then excl[tostring(file)] = true end
+      local n = countOf(on)
+      if n > 0 then excl[tostring(file)] = n end
     end
   end
   db.filter = {
     sort = lfgFilter.sort or "members_desc",
-    needTank = lfgFilter.needTank and true or false,
-    needHealer = lfgFilter.needHealer and true or false,
-    needDps = lfgFilter.needDps and true or false,
-    hasTank = lfgFilter.hasTank and true or false,
-    hasHealer = lfgFilter.hasHealer and true or false,
+    needTank = countOf(lfgFilter.needTank),
+    needHealer = countOf(lfgFilter.needHealer),
+    needDps = countOf(lfgFilter.needDps),
+    hasTank = countOf(lfgFilter.hasTank),
+    hasHealer = countOf(lfgFilter.hasHealer),
     excludeClasses = excl,
     minMemberLevel = tonumber(lfgFilter.minMemberLevel) or 0,
     maxMemberLevel = tonumber(lfgFilter.maxMemberLevel) or 0,
     minMembers = tonumber(lfgFilter.minMembers) or 0,
     maxMembers = tonumber(lfgFilter.maxMembers) or 0,
     exactMatch = lfgFilter.exactMatch and true or false,
+    localMembers = lfgFilter.localMembers and true or false,
   }
   -- 广告过滤 / 黑名单（账号级）
   db.block_ads = db.block_ads and true or false
@@ -560,19 +608,28 @@ local function loadLfgPicks()
   end
   local f = db.filter
   -- 仅当确有保存过的筛选项时才覆盖内存默认值
-  if type(f) == "table" and (f.sort ~= nil or f.needTank ~= nil or f.excludeClasses ~= nil or f.minMemberLevel ~= nil or f.minMembers ~= nil or f.exactMatch ~= nil) then
+  if type(f) == "table" and (f.sort ~= nil or f.needTank ~= nil or f.excludeClasses ~= nil or f.minMemberLevel ~= nil or f.minMembers ~= nil or f.exactMatch ~= nil or f.localMembers ~= nil) then
     if type(f.sort) == "string" and f.sort ~= "" then
       lfgFilter.sort = f.sort
     end
-    if f.needTank ~= nil then lfgFilter.needTank = f.needTank and true or false end
-    if f.needHealer ~= nil then lfgFilter.needHealer = f.needHealer and true or false end
-    if f.needDps ~= nil then lfgFilter.needDps = f.needDps and true or false end
-    if f.hasTank ~= nil then lfgFilter.hasTank = f.hasTank and true or false end
-    if f.hasHealer ~= nil then lfgFilter.hasHealer = f.hasHealer and true or false end
+    -- 旧存档里的 true/false 也按 1/0 读，兼容职责人数阈值
+    local function countOf(v)
+      if type(v) == "boolean" then return v and 1 or 0 end
+      local n = math.floor(tonumber(v) or 0)
+      if n < 0 then n = 0 end
+      if n > 99 then n = 99 end
+      return n
+    end
+    if f.needTank ~= nil then lfgFilter.needTank = countOf(f.needTank) end
+    if f.needHealer ~= nil then lfgFilter.needHealer = countOf(f.needHealer) end
+    if f.needDps ~= nil then lfgFilter.needDps = countOf(f.needDps) end
+    if f.hasTank ~= nil then lfgFilter.hasTank = countOf(f.hasTank) end
+    if f.hasHealer ~= nil then lfgFilter.hasHealer = countOf(f.hasHealer) end
     if type(f.excludeClasses) == "table" then
       lfgFilter.excludeClasses = {}
       for file, on in pairs(f.excludeClasses) do
-        if on then lfgFilter.excludeClasses[tostring(file)] = true end
+        local n = countOf(on)
+        if n > 0 then lfgFilter.excludeClasses[tostring(file)] = n end
       end
     end
     if f.minMemberLevel ~= nil then
@@ -590,6 +647,9 @@ local function loadLfgPicks()
     if f.exactMatch ~= nil then
       lfgFilter.exactMatch = f.exactMatch and true or false
     end
+    if f.localMembers ~= nil then
+      lfgFilter.localMembers = f.localMembers and true or false
+    end
   end
   ensureWhisperDb()
 end
@@ -601,17 +661,10 @@ local function syncFilterPanelUI(fp)
       if b.SetSelected then b:SetSelected(id == lfgFilter.sort) end
     end
   end
-  if fp.roleButtons then
-    for key, b in pairs(fp.roleButtons) do
-      if b.SetSelected then b:SetSelected(lfgFilter[key] and true or false) end
-    end
-  end
-  if fp.classButtons then
-    for file, b in pairs(fp.classButtons) do
-      if b.SetSelected then
-        b:SetSelected(lfgFilter.excludeClasses[file] and true or false)
-      end
-    end
+  if fp.roleDropdown and fp.roleDropdown.Refresh then fp.roleDropdown:Refresh() end
+  if fp.classDropdown and fp.classDropdown.Refresh then fp.classDropdown:Refresh() end
+  if fp.localLeaderCheck and fp.localLeaderCheck.SetChecked then
+    fp.localLeaderCheck:SetChecked(lfgFilter.localMembers and true or false)
   end
   if fp.dutyButtons then
     local duties = ensureWhisperDb().whisper_duties
@@ -1269,22 +1322,9 @@ local function buildWhisper(result)
   local class, role, level = myClassRoleLevel()
   level = tonumber(level) or 0
   class = tostring(class or "")
+  -- 密语文本始终以输入框模板为准；个人职责只通过 {duty} 占位符代入，
+  -- 不再像旧版那样「有职责就整段覆盖用户文本」
   local duties = selectedWhisperDuties()
-  -- 有职责：本地法师 冰法 46级.  /  法师 冰法 46级.
-  if #duties > 0 then
-    local parts = {}
-    if wdb.whisper_local then
-      parts[#parts + 1] = "本地" .. class
-    else
-      parts[#parts + 1] = class
-    end
-    for _, d in ipairs(duties) do
-      parts[#parts + 1] = d
-    end
-    parts[#parts + 1] = tostring(level) .. "级."
-    return table.concat(parts, " ")
-  end
-  -- 无职责：用输入框模板（勾选本地时模板前已带「本地」）
   local tpl = wdb.whisper_template
   if type(tpl) ~= "string" or tpl == "" then
     tpl = DEFAULT_WHISPER_TEMPLATE
@@ -1293,6 +1333,7 @@ local function buildWhisper(result)
   local activity = activityLabel(result and result.activityIDs)
   local map = {
     class = class,
+    duty = table.concat(duties, " "),
     role = role,
     level = tostring(level),
     activity = activity,
@@ -1301,6 +1342,13 @@ local function buildWhisper(result)
   local msg = tpl:gsub("{(%w+)}", function(k)
     return map[k] or ""
   end)
+  -- 空占位符会留下连续空格；只压缩空格/制表符和行首行尾，保留用户自己敲的换行
+  msg = msg:gsub("[ \t]+", " ")
+  msg = msg:gsub("[ \t]*\n[ \t]*", "\n")
+  msg = msg:gsub("^%s+", ""):gsub("%s+$", "")
+  if msg == "" then
+    msg = class ~= "" and (class .. " " .. tostring(level) .. "级.") or (tostring(level) .. "级.")
+  end
   return msg
 end
 
@@ -1311,6 +1359,25 @@ local function nameKey(v)
     s = (ok and t) or ""
   end
   return bareName(s):lower()
+end
+
+-- 本次登录内密语过的队长（只记内存，不落库），用于列表行换色
+local whisperedLeaders = {}
+
+-- 队长名可能是 secret value：只取 publicString 的成功结果做键，读不到就不记不染色
+local function whisperedKey(leaderName)
+  return bareName(publicString(leaderName)):lower()
+end
+
+local function isWhispered(leaderName)
+  local key = whisperedKey(leaderName)
+  return key ~= "" and whisperedLeaders[key] == true
+end
+
+local function markWhispered(leaderName)
+  local key = whisperedKey(leaderName)
+  if key == "" then return end
+  whisperedLeaders[key] = true
 end
 
 local function isSelfListing(info, rid)
@@ -1619,15 +1686,11 @@ local function classFileToken(className, classFile)
   return nil
 end
 
-local function classIconCoords(file)
-  return file and CLASS_ICON_COORDS[file] or nil
-end
-
 listingStats = function(row)
   if row._stats then return row._stats end
   local members = collectListingMembers and collectListingMembers(row.id, row.info) or {}
   local tank, healer, dps = 0, 0, 0
-  local classes = {}
+  local classes, classCount = {}, {}
   local minLv, maxLv
   for _, m in ipairs(members) do
     local role = tostring(m.role or "")
@@ -1639,7 +1702,10 @@ listingStats = function(row)
       dps = dps + 1
     end
     local cf = classFileToken(m.class, m.class_file)
-    if cf then classes[cf] = true end
+    if cf then
+      classes[cf] = true
+      classCount[cf] = (classCount[cf] or 0) + 1
+    end
     local lv = tonumber(m.level)
     if lv then
       if not minLv or lv < minLv then minLv = lv end
@@ -1663,6 +1729,7 @@ listingStats = function(row)
     -- 队伍人数：读到的成员数与挂牌声明人数取大
     memberCount = math.max(#members, tonumber(row.info and row.info.numMembers) or 0),
     classes = classes,
+    classCount = classCount,
     remTank = remTank,
     remHeal = remHeal,
     remDps = remDps,
@@ -1737,6 +1804,185 @@ local function rowActivitySet(row)
   return set
 end
 
+--- 地图/区域名归一：去空白、忽略大小写、去掉括注与撇号，便于和队长 areaName 比对
+local function areaKey(v)
+  local s = publicString(v)
+  if s == "" then return nil end
+  s = s:gsub("%s+", ""):lower()
+  s = s:gsub("'", ""):gsub("’", "") -- 撇号：Zul'Farrak / Onyxia's Lair
+  s = s:gsub("[（(].-[）)]", "")
+  if s == "" then return nil end
+  return s
+end
+
+-- 活动 ID → 地图名集合（副本自身 + 副本所在地图）；按活动缓存，读不到时为 false
+local activityAreaCache = {}
+
+-- 一个副本对应多张地图的例外表（match 为归一后的活动名片段，areas 为归一后的地图名）
+-- 归一规则见 areaKey：去空白、转小写、去掉括注，因此英文 key 就是地图名去空格小写。
+-- 副本自身的名字 / mapID 地图名已由 activityMapNames 自动收入，这里只补「副本入口所在地图」：
+-- 队长站在副本外、但在这张地图里，同样算「本地队长」。中英文各一条，兼容两种客户端。
+local EXTRA_ACTIVITY_AREAS = {
+  -- 怒焰裂谷：入口在奥格瑞玛城内
+  { match = "怒焰裂谷", areas = { "奥格瑞玛" } },
+  { match = "ragefirechasm", areas = { "orgrimmar" } },
+  -- 哀嚎洞穴位于贫瘠之地
+  { match = "哀嚎洞穴", areas = { "贫瘠之地" } },
+  { match = "wailingcaverns", areas = { "thebarrens" } },
+  -- 死亡矿井位于西部荒野
+  { match = "死亡矿井", areas = { "西部荒野" } },
+  { match = "thedeadmines", areas = { "westfall" } },
+  -- 影牙城堡位于银松森林
+  { match = "影牙城堡", areas = { "银松森林" } },
+  { match = "shadowfangkeep", areas = { "silverpineforest" } },
+  -- 黑暗深渊位于灰谷
+  { match = "黑暗深渊", areas = { "灰谷" } },
+  { match = "blackfathomdeeps", areas = { "ashenvale" } },
+  -- 暴风城监狱：入口在暴风城内
+  { match = "暴风城监狱", areas = { "暴风城" } },
+  { match = "thestockade", areas = { "stormwindcity" } },
+  -- 挖掘场：入口在湿地
+  { match = "挖掘场", areas = { "湿地" } },
+  { match = "wetlandsexcavation", areas = { "wetlands" } },
+  -- 血色修道院四翼位于提瑞斯法林地
+  { match = "血色修道院", areas = { "提瑞斯法林地" } },
+  { match = "scarletmonastery", areas = { "tirisfalglades" } },
+  -- 洛丹伦废墟位于提瑞斯法林地
+  { match = "洛丹伦废墟", areas = { "提瑞斯法林地" } },
+  { match = "ruinsoflordaeron", areas = { "tirisfalglades" } },
+  -- 达拉然城：入口在奥特兰克山脉
+  { match = "达拉然城", areas = { "奥特兰克山脉" } },
+  { match = "cityofdalaran", areas = { "alteracmountains" } },
+  -- 诺莫瑞根位于丹莫罗
+  { match = "诺莫瑞根", areas = { "丹莫罗" } },
+  { match = "gnomeregan", areas = { "dunmorogh" } },
+  -- 剃刀沼泽位于贫瘠之地
+  { match = "剃刀沼泽", areas = { "贫瘠之地" } },
+  { match = "razorfenkraul", areas = { "thebarrens" } },
+  -- 剃刀高地位于贫瘠之地
+  { match = "剃刀高地", areas = { "贫瘠之地" } },
+  { match = "razorfendowns", areas = { "thebarrens" } },
+  -- 奥达曼位于荒芜之地
+  { match = "奥达曼", areas = { "荒芜之地" } },
+  { match = "uldaman", areas = { "badlands" } },
+  -- 祖尔法拉克位于塔纳利斯
+  { match = "祖尔法拉克", areas = { "塔纳利斯" } },
+  { match = "zulfarrak", areas = { "tanaris" } },
+  -- 玛拉顿位于凄凉之地
+  { match = "玛拉顿", areas = { "凄凉之地" } },
+  { match = "maraudon", areas = { "desolace" } },
+  -- 奥卡兹监狱：奥卡兹岛在尘泥沼泽
+  { match = "奥卡兹监狱", areas = { "尘泥沼泽" } },
+  { match = "alcazislandprison", areas = { "dustwallowmarsh" } },
+  -- 沉没的神庙位于悲伤沼泽
+  { match = "沉没的神庙", areas = { "悲伤沼泽" } },
+  { match = "sunkentemple", areas = { "swampofsorrows" } },
+  -- 黑石塔（上下层）横跨两张地图：队长在燃烧平原或灼热峡谷都算「在副本所在地图」
+  { match = "黑石塔", areas = { "燃烧平原", "灼热峡谷" } },
+  { match = "blackrockspire", areas = { "burningsteppes", "searinggorge" } },
+  -- 黑石深渊同样横跨燃烧平原与灼热峡谷
+  { match = "黑石深渊", areas = { "燃烧平原", "灼热峡谷" } },
+  { match = "blackrockdepths", areas = { "burningsteppes", "searinggorge" } },
+  -- 厄运之槌位于菲拉斯
+  { match = "厄运之槌", areas = { "菲拉斯" } },
+  { match = "diremaul", areas = { "feralas" } },
+  -- 通灵学院位于西瘟疫之地
+  { match = "通灵学院", areas = { "西瘟疫之地" } },
+  { match = "scholomance", areas = { "westernplaguelands" } },
+  -- 斯坦索姆位于东瘟疫之地
+  { match = "斯坦索姆", areas = { "东瘟疫之地" } },
+  { match = "stratholme", areas = { "easternplaguelands" } },
+  -- 黑喉要塞位于艾萨拉；须排在深穴规则之前，否则会被深穴收进来的「黑喉要塞」区域名误命中
+  { match = "黑喉要塞", areas = { "艾萨拉" } },
+  { match = "blackthroatkeep", areas = { "azshara" } },
+  -- 深穴（团本）：入口在冬泉谷，副本群另覆盖海加尔山、黑喉要塞
+  { match = "深穴", areas = { "冬泉谷", "海加尔山", "黑喉要塞" } },
+  { match = "barrowdeeps", areas = { "winterspring", "mounthyal", "blackthroatkeep" } },
+  -- 海加尔峰位于海加尔山
+  { match = "海加尔峰", areas = { "海加尔山" } },
+  { match = "hyjalsummit", areas = { "mounthyal" } },
+  -- 奥妮克希亚的巢穴位于尘泥沼泽
+  { match = "奥妮克希亚的巢穴", areas = { "尘泥沼泽" } },
+  { match = "onyxiaslair", areas = { "dustwallowmarsh" } },
+  -- 领主大厅：入口在铁炉堡城内
+  { match = "领主大厅", areas = { "铁炉堡" } },
+  { match = "hallsofthane", areas = { "ironforge" } },
+  -- 沉没之城位于荆棘谷
+  { match = "沉没之城", areas = { "荆棘谷" } },
+  { match = "thesunkencity", areas = { "stranglethornvale" } },
+  -- 克罗多克要塞位于河林
+  { match = "克罗多克要塞", areas = { "河林" } },
+  { match = "crodokhold", areas = { "riverglades" } },
+  -- 塑造者之台位于安戈洛环形山
+  { match = "塑造者之台", areas = { "安戈洛环形山" } },
+  { match = "theshapersterrace", areas = { "ungorocrater" } },
+}
+
+local function addExtraActivityAreas(names)
+  for _, rule in ipairs(EXTRA_ACTIVITY_AREAS) do
+    local hit = false
+    for name in pairs(names) do
+      if name:find(rule.match, 1, true) then
+        hit = true
+        break
+      end
+    end
+    if hit then
+      for _, area in ipairs(rule.areas) do
+        local key = areaKey(area)
+        if key then names[key] = true end
+      end
+    end
+  end
+end
+
+--- 把 mapID 自身及其上级地图名收进集合：最多上溯 3 层，跳过世界 / 大陆地图，
+--- 避免「整块大陆都算本地」；客户端不给 mapType 时只按原来的「一层上级」处理。
+local function addMapAreaNames(names, mapID)
+  if type(C_Map) ~= "table" or type(C_Map.GetMapInfo) ~= "function" then return end
+  local id = tonumber(mapID)
+  local depth = 0
+  local seen = {}
+  while id and id > 0 and depth < 3 and not seen[id] do
+    seen[id] = true
+    local ok, info = pcall(C_Map.GetMapInfo, id)
+    if not ok or type(info) ~= "table" then return end
+    local mapType = tonumber(info.mapType)
+    if mapType == 1 or mapType == 2 then return end -- 世界 / 大陆：不收，也不再上溯
+    local key = areaKey(info.name)
+    if key then names[key] = true end
+    if not mapType then return end
+    id = tonumber(info.parentMapID)
+    depth = depth + 1
+  end
+end
+
+local function activityMapNames(activityID)
+  local key = normalizeActivityId(activityID)
+  if not key then return nil end
+  local cached = activityAreaCache[key]
+  if cached == false then return nil end
+  if cached then return cached end
+  local names = {}
+  if type(C_LFGList) == "table" and type(C_LFGList.GetActivityInfoTable) == "function" then
+    local ok, ainfo = pcall(C_LFGList.GetActivityInfoTable, activityID)
+    if ok and type(ainfo) == "table" then
+      local fs = areaKey(ainfo.fullName)
+      if fs then names[fs] = true end
+      local ss = areaKey(ainfo.shortName)
+      if ss then names[ss] = true end
+      addMapAreaNames(names, ainfo.mapID)
+    end
+  end
+  addExtraActivityAreas(names)
+  if next(names) == nil then
+    activityAreaCache[key] = false
+    return nil
+  end
+  activityAreaCache[key] = names
+  return names
+end
+
 --- 精确匹配：挂牌活动必须与勾选活动完全一致，不多不少
 local function rowMatchesExactActivities(row)
   if not lfgFilter.exactMatch then return true end
@@ -1755,28 +2001,33 @@ rowPassesAdvancedFilter = function(row)
   local f = lfgFilter
   local st = listingStats(row)
   local wantT, wantH, wantD, maxP = expectedRoleSlots(row)
-  local needTank, needHeal, needDps
-  -- 10 人本按编制 2/2/6；5 人本优先 API 剩余槽，否则按 1/1/3
-  if maxP >= 10 then
-    needTank = st.tank < wantT
-    needHeal = st.healer < wantH
-    needDps = st.dps < wantD
-  elseif st.remTank ~= nil or st.remHeal ~= nil or st.remDps ~= nil then
-    needTank = (st.remTank ~= nil and st.remTank > 0) or (st.remTank == nil and st.tank < wantT)
-    needHeal = (st.remHeal ~= nil and st.remHeal > 0) or (st.remHeal == nil and st.healer < wantH)
-    needDps = (st.remDps ~= nil and st.remDps > 0) or (st.remDps == nil and st.dps < wantD)
-  else
-    needTank = st.tank < wantT
-    needHeal = st.healer < wantH
-    needDps = st.dps < wantD
+  local function countOf(v)
+    if type(v) == "boolean" then return v and 1 or 0 end
+    local n = math.floor(tonumber(v) or 0)
+    if n < 0 then n = 0 end
+    if n > 99 then n = 99 end
+    return n
   end
-  if f.needTank and not needTank then return false end
-  if f.needHealer and not needHeal then return false end
-  if f.needDps and not needDps then return false end
-  if f.hasTank and st.tank < 1 then return false end
-  if f.hasHealer and st.healer < 1 then return false end
-  for file, on in pairs(f.excludeClasses) do
-    if on and st.classes[file] then return false end
+  -- 缺 X：还需多少个（10 人本按编制；5 人本优先 API 剩余槽，否则按 1/1/3）
+  local missTank, missHeal, missDps = wantT - st.tank, wantH - st.healer, wantD - st.dps
+  if maxP < 10 and (st.remTank ~= nil or st.remHeal ~= nil or st.remDps ~= nil) then
+    if st.remTank ~= nil then missTank = st.remTank end
+    if st.remHeal ~= nil then missHeal = st.remHeal end
+    if st.remDps ~= nil then missDps = st.remDps end
+  end
+  local reqTank = countOf(f.needTank)
+  if reqTank > 0 and missTank < reqTank then return false end
+  local reqHeal = countOf(f.needHealer)
+  if reqHeal > 0 and missHeal < reqHeal then return false end
+  local reqDps = countOf(f.needDps)
+  if reqDps > 0 and missDps < reqDps then return false end
+  local hasTankReq = countOf(f.hasTank)
+  if hasTankReq > 0 and st.tank < hasTankReq then return false end
+  local hasHealReq = countOf(f.hasHealer)
+  if hasHealReq > 0 and st.healer < hasHealReq then return false end
+  for file, v in pairs(f.excludeClasses) do
+    local req = countOf(v)
+    if req > 0 and (st.classCount[file] or 0) >= req then return false end
   end
   local minNeed = tonumber(f.minMemberLevel) or 0
   local maxNeed = tonumber(f.maxMemberLevel) or 0
@@ -1796,6 +2047,7 @@ rowPassesAdvancedFilter = function(row)
     if maxMembers > 0 and memberCount > maxMembers then return false end
   end
   if not rowMatchesExactActivities(row) then return false end
+  if not rowMatchesLocalLeader(row) then return false end
   return true
 end
 
@@ -1879,6 +2131,7 @@ local function memberFromPlayerInfo(pi, fallbackLeader)
   if not level and not isSecret(pi.level) then
     level = tonumber(publicString(pi.level))
   end
+  local area = publicString(pi.areaName)
   return {
     name = rawName,
     namePlain = namePlain,
@@ -1886,6 +2139,7 @@ local function memberFromPlayerInfo(pi, fallbackLeader)
     classPlain = classPlain,
     class_file = classFile,
     level = level,
+    area = area,
     role = role,
     isHost = pi.isLeader and true or false,
     inParty = true,
@@ -1964,6 +2218,52 @@ collectListingMembers = function(searchResultID, info)
   return out
 end
 
+--- 队长的所在地图名。来自 GetSearchResultPlayerInfo 的 areaName（服务端随挂牌下发，
+--- 队长不在本队也能读到）；读不到时返回空串，不臆造。
+local function leaderAreaOf(members)
+  for _, m in ipairs(members or {}) do
+    if m.isHost then
+      local area = publicString(m.area)
+      return area or ""
+    end
+  end
+  return ""
+end
+
+--- 本地队长：只保留队长在副本内 / 副本所在地图（副本的上级地图）的挂牌。
+--- 队长位置读不到、或副本地图读不到时放行，避免误杀。
+rowMatchesLocalLeader = function(row)
+  if not lfgFilter.localMembers then return true end
+  if type(row) ~= "table" or not row.id then return true end
+  local members = collectListingMembers and collectListingMembers(row.id, row.info) or {}
+  local area = areaKey(leaderAreaOf(members))
+  if not area then return true end
+  local info = row.info
+  local ids = type(info) == "table" and info.activityIDs or nil
+  local names
+  if type(ids) == "table" then
+    names = {}
+    for i = 1, #ids do
+      local set = activityMapNames(ids[i])
+      if set then
+        for k in pairs(set) do names[k] = true end
+      end
+    end
+    if next(names) == nil then names = nil end
+  elseif type(info) == "table" and info.activityID then
+    names = activityMapNames(info.activityID)
+  end
+  if not names then return true end
+  if names[area] then return true end
+  -- 名称带括注/上下层后缀时也认（如 黑石塔 ⊂ 黑石塔上层）
+  for name in pairs(names) do
+    local short, long = area, name
+    if #short > #long then short, long = long, short end
+    if #short >= 3 and long:find(short, 1, true) then return true end
+  end
+  return false
+end
+
 local function selectedActivityIdList()
   local visible = {}
   for _, a in ipairs(listSelectableActivities()) do
@@ -2015,8 +2315,81 @@ local function attachLfgTooltip(frame, title, text)
   end)
 end
 
+local function lfgToolbarWidth(p)
+  local w = (p.GetWidth and p:GetWidth()) or 0
+  if w < 1 then
+    local host = p.GetParent and p:GetParent()
+    w = ((host and host.GetWidth and host:GetWidth()) or Theme.sizes.frameWidth)
+      - Theme.sizes.inset * 2
+  end
+  return w
+end
+
+--- 勾选框实际需要的宽度：方框 + 间距 + 文字 + 右侧留白（小窗行内更紧凑）
+local function lfgCheckWidth(check, minW)
+  if not check then return minW end
+  local w = ((check.box and check.box:GetWidth()) or 26) + 6
+  if check.label and check.label.GetStringWidth then
+    w = w + (check.label:GetStringWidth() or 0)
+  end
+  w = math.ceil(w + 6)
+  if w < minW then w = minW end
+  return w
+end
+
 local function layoutLfgToolbar(p)
   if not p or not p.catBtn then return end
+  local compact = compactMode and true or false
+  -- 小窗一行要同时放两枚勾选框 + 活动按钮 + 刷新/筛选，勾选框按文字收紧、间距也收小
+  local checkGap = compact and 6 or 8
+  if p.exactMatchCheck then
+    p.exactMatchCheck:SetWidth(compact and lfgCheckWidth(p.exactMatchCheck, 74) or 96)
+  end
+  local exactW = (p.exactMatchCheck and p.exactMatchCheck:GetWidth()) or 0
+  -- 窄窗：先压缩「活动」按钮，给搜索框留最小宽度，避免左右两组控件重叠
+  if p.actBtn and p.actBtn:IsShown() then
+    if not p.actBtn._baseW then
+      p.actBtn._baseW = p.actBtn:GetWidth() or 160
+    end
+    if not p.catBtn._baseW then
+      p.catBtn._baseW = p.catBtn:GetWidth() or 120
+    end
+    local avail = lfgToolbarWidth(p)
+    local catW = p.catBtn._baseW or 120
+    local fixed = 6
+    if p.exactMatchCheck and p.exactMatchCheck:IsShown() then fixed = fixed + exactW + checkGap end
+    local rightW = 0
+    if p.filterBtn and p.filterBtn:IsShown() then
+      rightW = rightW + (p.filterBtn:GetWidth() or 64)
+    end
+    if p.refreshBtn and p.refreshBtn:IsShown() then
+      rightW = rightW + 6 + (p.refreshBtn:GetWidth() or 64)
+    end
+    if p.createBtn and p.createBtn:IsShown() then
+      rightW = rightW + 8 + (p.createBtn:GetWidth() or 112)
+    end
+    local box = p.searchBox and (p.searchBox._paper or p.searchBox)
+    local reserve = (box and box:IsShown()) and (140 + 8) or 8
+    -- 小窗没有搜索框可以让，活动按钮的最小宽度更小；大窗保持原下限
+    local actMin = compact and 88 or 120
+    local maxAct = avail - catW - fixed - rightW - reserve
+    if maxAct < actMin then
+      maxAct = actMin
+      -- 仍放不下时继续收类别按钮，保证不压到右侧的刷新/筛选
+      if compact then
+        local over = catW + fixed + maxAct + rightW + reserve - avail
+        if over > 0 then catW = math.max(88, catW - over) end
+      end
+    end
+    if math.abs((p.catBtn:GetWidth() or 0) - catW) > 0.5 then
+      p.catBtn:SetWidth(catW)
+    end
+    -- 窗口再放大时要能长回来，所以按基准宽度重算，而不是只缩不放
+    local want = math.min(p.actBtn._baseW or 160, maxAct)
+    if math.abs((p.actBtn:GetWidth() or 0) - want) > 0.5 then
+      p.actBtn:SetWidth(want)
+    end
+  end
   p.catBtn:SetHeight(TOOL_H)
   p.catBtn:ClearAllPoints()
   p.catBtn:SetPoint("TOPLEFT", 0, 0)
@@ -2032,8 +2405,10 @@ local function layoutLfgToolbar(p)
   if p.exactMatchCheck then
     p.exactMatchCheck:SetHeight(TOOL_H)
     p.exactMatchCheck:ClearAllPoints()
-    p.exactMatchCheck:SetPoint("LEFT", prev, "RIGHT", 8, 0)
-    prev = p.exactMatchCheck
+    if p.exactMatchCheck:IsShown() then
+      p.exactMatchCheck:SetPoint("LEFT", prev, "RIGHT", checkGap, 0)
+      prev = p.exactMatchCheck
+    end
   end
   if p.filterBtn then
     p.filterBtn:SetHeight(TOOL_H)
@@ -2043,7 +2418,7 @@ local function layoutLfgToolbar(p)
   if p.refreshBtn then
     p.refreshBtn:SetHeight(TOOL_H)
     p.refreshBtn:ClearAllPoints()
-    if p.filterBtn then
+    if p.filterBtn and p.filterBtn:IsShown() then
       p.refreshBtn:SetPoint("RIGHT", p.filterBtn, "LEFT", -6, 0)
     else
       p.refreshBtn:SetPoint("TOPRIGHT", 0, 0)
@@ -2052,7 +2427,7 @@ local function layoutLfgToolbar(p)
   if p.createBtn then
     p.createBtn:SetHeight(TOOL_H)
     p.createBtn:ClearAllPoints()
-    if p.refreshBtn then
+    if p.refreshBtn and p.refreshBtn:IsShown() then
       p.createBtn:SetPoint("RIGHT", p.refreshBtn, "LEFT", -8, 0)
     else
       p.createBtn:SetPoint("TOPRIGHT", 0, 0)
@@ -2066,25 +2441,90 @@ local function layoutLfgToolbar(p)
     end
     box:ClearAllPoints()
     box:SetPoint("LEFT", prev, "RIGHT", 8, 0)
-    local rightAnchor = p.createBtn or p.refreshBtn
+    local rightAnchor = nil
+    if p.createBtn and p.createBtn:IsShown() then
+      rightAnchor = p.createBtn
+    elseif p.refreshBtn and p.refreshBtn:IsShown() then
+      rightAnchor = p.refreshBtn
+    end
     if rightAnchor then
       box:SetPoint("RIGHT", rightAnchor, "LEFT", -8, 0)
     end
   end
 end
 
-local function layoutLfgBody(p)
-  if not p or not p.list then return end
-  local right = filterOpen and (FILTER_W + 8) or 0
-  p.list:ClearAllPoints()
-  p.list:SetPoint("TOPLEFT", 0, -TOOL_ROW)
-  p.list:SetPoint("BOTTOMRIGHT", -right, 0)
+-- 筛选面板摆放：大窗嵌入列表右侧；小窗脱离主窗口，浮在主窗口右侧外部
+local function placeFilterPanel(p)
+  local fp = p and p.filterPanel
+  if not fp then return end
+  local floating = compactMode and true or false
+  local hostFrame = p:GetParent() or p
+  local host = floating and UIParent or p
+  if fp:GetParent() ~= host then
+    fp:SetParent(host)
+  end
+  fp:ClearAllPoints()
+  fp:SetWidth(FILTER_W)
+  if floating then
+    fp:SetFrameStrata("FULLSCREEN_DIALOG")
+    fp:SetFrameLevel((hostFrame:GetFrameLevel() or 1) + 20)
+    -- 默认贴主窗口右侧；右侧放不下（窗口靠屏幕右边 / 缩放变宽后）就翻到左侧
+    local uiW = (UIParent and UIParent.GetWidth and UIParent:GetWidth()) or 0
+    local hostRight = hostFrame.GetRight and hostFrame:GetRight()
+    local hostLeft = hostFrame.GetLeft and hostFrame:GetLeft()
+    local roomRight = (uiW > 0 and hostRight) and (uiW - hostRight) or (FILTER_W + 8)
+    local roomLeft = (uiW > 0 and hostLeft) and hostLeft or (FILTER_W + 8)
+    local onRight = roomRight >= (FILTER_W + 8) or roomRight >= roomLeft
+    if onRight then
+      fp:SetPoint("TOPLEFT", hostFrame, "TOPRIGHT", 8, 0)
+      fp:SetPoint("BOTTOMLEFT", hostFrame, "BOTTOMRIGHT", 8, 0)
+    else
+      fp:SetPoint("TOPRIGHT", hostFrame, "TOPLEFT", -8, 0)
+      fp:SetPoint("BOTTOMRIGHT", hostFrame, "BOTTOMLEFT", -8, 0)
+    end
+  else
+    fp:SetFrameStrata(hostFrame:GetFrameStrata() or "MEDIUM")
+    fp:SetFrameLevel((p:GetFrameLevel() or 1) + 10)
+    fp:SetPoint("TOPRIGHT", p, "TOPRIGHT", 0, -TOOL_ROW)
+    fp:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", 0, 0)
+  end
+end
+
+-- 筛选浮层显隐与「筛选」按钮按下态的唯一依据都是 filterOpen，两者必须一起同步：
+-- 只要在面板隐藏时同步过一次（挂载、布局、切页签都会发生），按钮就会被置为按下，
+-- 所以每一次显示 / 隐藏 / 切换都必须再同步一次，不能只依赖某一个入口
+local function syncFilterVisibility(p)
+  if not p then return end
   if p.filterPanel then
-    if filterOpen then p.filterPanel:Show() else p.filterPanel:Hide() end
+    -- 大窗时浮层是面板自己的子级，显隐直接跟随 filterOpen（面板隐藏时它自己也看不见，
+    -- 面板再显示时会自动复原，不需要在隐藏期间把它 Hide 掉）。
+    -- 小窗浮层挂在 UIParent 下，不随面板显隐，只能在面板可见时手动显示。
+    if filterOpen and (not compactMode or p:IsShown()) then
+      p.filterPanel:Show()
+    else
+      p.filterPanel:Hide()
+    end
   end
   if p.filterBtn and p.filterBtn.SetSelected then
     p.filterBtn:SetSelected(filterOpen)
   end
+end
+
+-- 摆放 + 显隐一起做：重开窗口 / 切换大小窗 / 切换页签后都按 filterOpen 复原一次
+local function refreshFilterOverlay(p)
+  if not p then return end
+  placeFilterPanel(p)
+  syncFilterVisibility(p)
+end
+
+local function layoutLfgBody(p)
+  if not p or not p.list then return end
+  -- 小窗筛选是独立浮层，不挤占列表宽度
+  local right = (filterOpen and not compactMode) and (FILTER_W + 8) or 0
+  p.list:ClearAllPoints()
+  p.list:SetPoint("TOPLEFT", 0, -TOOL_ROW)
+  p.list:SetPoint("BOTTOMRIGHT", -right, 0)
+  refreshFilterOverlay(p)
   -- 筛选显隐后立刻同步内容宽度并重画行，否则列表会停在旧宽度
   if p.list.SyncChildWidth then
     p.list:SyncChildWidth()
@@ -2145,6 +2585,37 @@ local function syncLfgPickers(p)
     end
   end
   layoutLfgToolbar(p)
+end
+
+-- 小窗：保留「类型 / 类型子菜单 / 精确匹配 / 刷新 / 筛选」和队伍列表；筛选面板浮在窗口外
+local function applyLfgCompact()
+  local p = lfgPanel
+  if not p then return end
+  local compact = compactMode and true or false
+  if compact and activityMenu and activityMenu:IsShown() then activityMenu:Hide() end
+  if compact and categoryMenu and categoryMenu:IsShown() then categoryMenu:Hide() end
+  -- 精确匹配小窗也显示
+  if p.exactMatchCheck then p.exactMatchCheck:SetShown(true) end
+  if p.searchBox then
+    local box = p.searchBox._paper or p.searchBox
+    if box ~= p.searchBox then p.searchBox:SetShown(not compact) end
+    box:SetShown(not compact)
+  end
+  if p.createBtn then p.createBtn:SetShown(not compact) end
+  -- 筛选按钮大小窗都显示：小窗点开后是窗口右侧的独立浮层
+  if p.filterBtn then p.filterBtn:SetShown(true) end
+  -- 切换模式先复位类别按钮宽度，再由 layoutLfgToolbar 按当前模式重新收紧
+  if p.catBtn then
+    p.catBtn._baseW = p.catBtn._baseW or p.catBtn:GetWidth() or 120
+    p.catBtn:SetWidth(p.catBtn._baseW)
+  end
+  syncLfgPickers(p)
+  layoutLfgBody(p)
+end
+
+function WGA.SetLfgCompactMode(on)
+  compactMode = on and true or false
+  applyLfgCompact()
 end
 
 local function ensureCategoryMenu()
@@ -2435,7 +2906,10 @@ local function setLfgLoading(p, on)
       overlay.spinAnim:Stop()
       overlay.spinAnim:Play()
     end
-    if p.status then p.status:SetText("搜索中…") end
+    if overlay.tip then
+      overlay.tip:SetText(searchWait.stalled and "服务器响应较慢，仍在等待…" or "正在搜索队伍…")
+    end
+    if p.status then p.status:SetText(searchStatusText()) end
   else
     if overlay.spinAnim then overlay.spinAnim:Stop() end
     overlay:Hide()
@@ -2488,6 +2962,10 @@ local function showLfgRowTooltip(owner, row)
   local req = tonumber(info and info.requiredItemLevel) or 0
   if req > 0 then
     preLines[#preLines + 1] = { text = "装等≥" .. tostring(math.floor(req)), r = 0.75, g = 0.8, b = 0.85 }
+  end
+  local leaderArea = leaderAreaOf(members)
+  if leaderArea ~= "" then
+    preLines[#preLines + 1] = { text = leaderArea, r = 0.75, g = 0.8, b = 0.85 }
   end
   local note = fullComment(info, row.id)
   local rawNote = info and info.comment
@@ -2547,6 +3025,7 @@ local function ensureResultLine(p, i, listW)
     if type(SendChatMessage) == "function" then
       pcall(SendChatMessage, msg, "WHISPER", nil, r.leader)
       markContacted(r.leader)
+      markWhispered(r.leader)
       print("|cff33ff99WGA|r 已密语 " .. tostring(r.leader))
       paintResults(p, { immediate = true })
     end
@@ -2640,6 +3119,7 @@ local function paintOneResultRow(p, row, i, listW, yTop)
   line:ClearAllPoints()
   line:SetPoint("TOPLEFT", 0, yTop)
   line:SetWidth(listW)
+  if line.SetWhispered then line:SetWhispered(isWhispered(row.leader)) end
   local info = row.info
   local title = activityLabel(info.activityIDs)
   if type(info.activityIDs) == "table" and info.activityIDs[1] and type(C_LFGList.GetActivityInfoTable) == "function" then
@@ -2649,9 +3129,10 @@ local function paintOneResultRow(p, row, i, listW, yTop)
       title = title .. "（" .. band .. "）"
     end
   end
+  local members = collectListingMembers(row.id, info)
   local bits = {}
-  local ps = playstyleLabel(info)
-  if ps ~= "" then bits[#bits + 1] = ps end
+  local leaderArea = leaderAreaOf(members)
+  if leaderArea ~= "" then bits[#bits + 1] = leaderArea end
   local req = tonumber(info.requiredItemLevel) or 0
   if req > 0 then bits[#bits + 1] = "装等≥" .. tostring(math.floor(req)) end
   if row.selfParty == 1 then bits[#bits + 1] = "自己" end
@@ -2661,7 +3142,6 @@ local function paintOneResultRow(p, row, i, listW, yTop)
   else
     line.title:SetText(tostring(title))
   end
-  local members = collectListingMembers(row.id, info)
   local nMembers = tonumber(info and info.numMembers)
   if not nMembers or nMembers < 1 then nMembers = #members end
   local showWhisper = row.leader ~= ""
@@ -2767,7 +3247,7 @@ end
 local function updateResultStatus(p, rows, totalFound, shown)
   if not p or not p.status then return end
   if searching then
-    p.status:SetText("搜索中…")
+    p.status:SetText(searchStatusText())
     return
   end
   local more = ""
@@ -2779,6 +3259,22 @@ local function updateResultStatus(p, rows, totalFound, shown)
   else
     p.status:SetText(string.format("显示 %d%s · 类别 %s", #rows, more, tostring(selectedCategoryId or "-")))
   end
+end
+
+-- 列表滚动位置：刷新（手动刷新 / 搜索结果返回）后回到顶部；
+-- 其余就地重画（选中行、标已联系等）沿用当前滚动位置
+local function listScrollOf(p)
+  local scroll = p and p.list and p.list.scroll
+  if not scroll or not scroll.GetVerticalScroll then return nil end
+  return scroll:GetVerticalScroll() or 0
+end
+
+local function restoreListScroll(p, want)
+  local scroll = p and p.list and p.list.scroll
+  if not scroll or want == nil or not scroll.SetVerticalScroll then return end
+  if scroll.UpdateScrollChildRect then scroll:UpdateScrollChildRect() end
+  local maxY = (scroll.GetVerticalScrollRange and scroll:GetVerticalScrollRange()) or 0
+  scroll:SetVerticalScroll(math.max(0, math.min(maxY, want)))
 end
 
 local function paintResultBatches(p, rows, totalFound, startIdx, token)
@@ -2795,6 +3291,8 @@ local function paintResultBatches(p, rows, totalFound, startIdx, token)
   end
   p._paintYTop = yTop
   p.list:SetContentHeight(math.max(RESULT_ROW_H_SINGLE, -yTop))
+  -- 分批绘制期间沿用同一个目标位置（刷新后为 0：顶部），避免中途位置跳动
+  restoreListScroll(p, p._keepScroll)
   updateResultStatus(p, rows, totalFound, stop)
   -- 第一批出来就关转圈，后面几批后台继续补
   if startIdx == 1 then
@@ -2826,6 +3324,20 @@ paintResults = function(p, opts)
   opts = opts or {}
   cancelPaintBatch()
   local token = paintBatchToken
+  -- 刷新（手动刷新 / 搜索结果返回）由 doSearch 标记回到顶部；
+  -- 其余就地重画沿用当前位置，避免点选行时列表跳回顶部
+  local scrollTop = opts.scrollTop
+  if scrollTop == nil then scrollTop = p._scrollTopNextPaint end
+  -- 搜索中只是抬遮罩、不画行，标记留到结果返回那次重画再用
+  if not searching then p._scrollTopNextPaint = nil end
+  local keepScroll
+  if scrollTop then
+    keepScroll = 0
+  else
+    keepScroll = opts.keepScroll
+    if keepScroll == nil then keepScroll = listScrollOf(p) end
+  end
+  p._keepScroll = keepScroll
   for _, line in ipairs(resultLines) do line:Hide() end
   local rows, totalFound = collectResults()
   local listW = (p.list.child and p.list.child:GetWidth()) or 700
@@ -2835,11 +3347,19 @@ paintResults = function(p, opts)
       if not apiReady() then
         tip = "当前客户端未开放寻求组队 API"
       elseif searching then
-        tip = "正在搜索…"
+        if searchWait.stalled then
+          tip = "服务器还没返回结果，仍在等待…\n可以再点一次「刷新」重试。"
+        else
+          tip = "正在搜索…"
+        end
       else
         local q = tostring(searchQuery or ""):match("^%s*(.-)%s*$") or ""
         if q ~= "" then
           tip = "无匹配「" .. q .. "」\n可以搜索活动名/队长/职业，说明搜不到。"
+        elseif searchWait.finished then
+          tip = "本次搜索没有符合条件的队伍\n可以放宽筛选条件后重新刷新。"
+        elseif searchWait.stalled then
+          tip = "上次搜索没等到服务器返回结果\n可以再点一次「刷新」重试。"
         else
           tip = "选好类别和活动后点右侧「刷新」\n可以搜索活动名/队长/职业，说明搜不到。"
         end
@@ -2848,7 +3368,18 @@ paintResults = function(p, opts)
       p.empty:Show()
     end
     p.list:SetContentHeight(40)
-    if p.status then p.status:SetText(searching and "搜索中…" or "0 条结果") end
+    restoreListScroll(p, keepScroll)
+    if p.status then
+      if searching then
+        p.status:SetText(searchStatusText())
+      elseif searchWait.finished then
+        p.status:SetText("0 条结果")
+      elseif searchWait.stalled then
+        p.status:SetText("未收到服务器结果")
+      else
+        p.status:SetText("尚未搜索")
+      end
+    end
     if not searching then setLfgLoading(p, false) end
     return
   end
@@ -2867,6 +3398,7 @@ paintResults = function(p, opts)
     end
     for i = #rows + 1, #resultLines do resultLines[i]:Hide() end
     p.list:SetContentHeight(math.max(RESULT_ROW_H_SINGLE, -yTop))
+    restoreListScroll(p, keepScroll)
     updateResultStatus(p, rows, totalFound, #rows)
     setLfgLoading(p, false)
     return
@@ -2875,11 +3407,46 @@ paintResults = function(p, opts)
   paintResultBatches(p, rows, totalFound, 1, token)
 end
 
+local function setRefreshEnabled(on)
+  if lfgPanel and lfgPanel.refreshBtn and lfgPanel.refreshBtn.SetEnabled then
+    lfgPanel.refreshBtn:SetEnabled(on and true or false)
+  end
+end
+
+--- 等待超时：不再死等事件。解锁刷新按钮并给用户「仍在等待」的提示，
+--- 结果真回来时 event 仍会照常结束等待并绘制。
+local function armSearchTimeout(p, seq)
+  if not (C_Timer and C_Timer.After) then return end
+  C_Timer.After(searchWait.timeout, function()
+    if seq ~= searchWait.seq or not searching then return end
+    searchWait.stalled = true
+    setRefreshEnabled(true)
+    if not lfgPanel or not lfgPanel:IsShown() then return end
+    if lfgPanel.status then lfgPanel.status:SetText(searchStatusText()) end
+    if lfgPanel.loading and lfgPanel.loading.tip then
+      lfgPanel.loading.tip:SetText("服务器响应较慢，仍在等待…")
+    end
+    if lfgPanel.empty and lfgPanel.empty:IsShown() then
+      lfgPanel.empty:SetText("服务器还没返回结果，仍在等待…\n可以再点一次「刷新」重试。")
+    end
+  end)
+end
+
 doSearch = function(p)
-  -- 上一次刷新结果出来前，重复刷新/完成/回车一律忽略，避免叠搜把界面卡死
-  if searching or paintPending then
+  -- 上一次刷新结果出来前，重复刷新/完成/回车一律忽略，避免叠搜把界面卡死；
+  -- 但等太久（可能被客户端节流 / 事件丢失）时必须允许重新发起，否则会一直「点刷新没反应」
+  local startedNow = nowSeconds()
+  if searching then
+    local waited = startedNow - (searchWait.startedAt or 0)
+    if not searchWait.stalled and waited < searchWait.retryGap then
+      return
+    end
+  end
+  if paintPending then
     return
   end
+  -- 刷新（手动刷新 / 回车搜索）后列表回到顶部
+  if p then p._scrollTopNextPaint = true end
   if not apiReady() then
     print("|cffff6666WGA|r 寻求组队 API 不可用")
     paintResults(p, { immediate = true })
@@ -2891,41 +3458,49 @@ doSearch = function(p)
   end
   if not selectedCategoryId then
     print("|cffff6666WGA|r 无可用类别")
+    if p then p._scrollTopNextPaint = nil end
     return
   end
   cancelPaintBatch()
   paintPending = false
   searching = true
+  searchWait.seq = searchWait.seq + 1
+  searchWait.startedAt = startedNow
+  searchWait.stalled = false
+  searchWait.finished = false
+  local seq = searchWait.seq
   setLfgLoading(p, true)
-  if p and p.status then p.status:SetText("搜索中…") end
-  if p and p.refreshBtn and p.refreshBtn.SetEnabled then
-    p.refreshBtn:SetEnabled(false)
-  end
+  if p and p.status then p.status:SetText(searchStatusText()) end
+  setRefreshEnabled(false)
   -- 搜索前不重绘旧列表（否则转圈会先被全量绘制卡死几秒）
   local actIds = selectedActivityIdList()
   -- 必须在硬件事件（按钮点击）内调用；禁止定时器搜
-  local ok, err = pcall(function()
+  local ok, canSearch = pcall(function()
     if #actIds > 0 then
-      C_LFGList.Search(selectedCategoryId, 0, 0, nil, false, nil, actIds)
-    else
-      C_LFGList.Search(selectedCategoryId)
+      return C_LFGList.Search(selectedCategoryId, 0, 0, nil, false, nil, actIds)
     end
+    return C_LFGList.Search(selectedCategoryId)
   end)
   if not ok then
     searching = false
     setLfgLoading(p, false)
-    if p and p.refreshBtn and p.refreshBtn.SetEnabled then
-      p.refreshBtn:SetEnabled(true)
-    end
-    print("|cffff6666WGA|r 搜索失败：" .. tostring(err))
+    setRefreshEnabled(true)
+    print("|cffff6666WGA|r 搜索失败：" .. tostring(canSearch))
     paintResults(p, { immediate = true })
+    return
   end
-end
-
-local function setRefreshEnabled(on)
-  if lfgPanel and lfgPanel.refreshBtn and lfgPanel.refreshBtn.SetEnabled then
-    lfgPanel.refreshBtn:SetEnabled(on and true or false)
+  -- 有些客户端在搜索被节流时直接返回 false，且不发任何事件：
+  -- 不能一直挂着「搜索中」，否则后续刷新永远被忽略
+  if canSearch == false then
+    searching = false
+    searchWait.finished = true
+    setLfgLoading(p, false)
+    setRefreshEnabled(true)
+    if p and p.status then p.status:SetText("客户端限制了搜索频率，请稍后再试") end
+    print("|cffff6666WGA|r 搜索被客户端限制，请稍后再点「刷新」")
+    return
   end
+  armSearchTimeout(p, seq)
 end
 
 local function schedulePaint()
@@ -2935,6 +3510,8 @@ local function schedulePaint()
   local function run()
     paintPending = false
     searching = false
+    searchWait.stalled = false
+    searchWait.finished = true
     setRefreshEnabled(true)
     if lfgPanel and lfgPanel:IsShown() then
       -- 分批绘制：第 1 批 10 条画完再关转圈，其余 3 批随后补上
@@ -2952,19 +3529,56 @@ local function schedulePaint()
   end
 end
 
+-- 高峰期服务器会逐条慢慢回结果（不等到整轮结束）。自带界面此时已经能看到队伍，
+-- 所以收到逐条结果就结束「等待中」状态，并按节流重绘，不再一直转圈。
+local function onSearchResultUpdated()
+  local now = nowSeconds()
+  if searching then
+    searching = false
+    searchWait.stalled = false
+    searchWait.finished = true
+    setRefreshEnabled(true)
+    if lfgPanel and lfgPanel:IsShown() then setLfgLoading(lfgPanel, false) end
+  end
+  -- 只在本轮搜索附近重绘，避免系统自带界面刷新时也连带重画
+  if now - (searchWait.startedAt or 0) > searchWait.window then return end
+  if paintPending or slowResultPaint.queued then return end
+  slowResultPaint.queued = true
+  local wait = slowResultPaint.gap - (now - (slowResultPaint.at or 0))
+  if wait < 0 then wait = 0 end
+  local function run()
+    slowResultPaint.queued = false
+    slowResultPaint.at = nowSeconds()
+    if paintPending then return end
+    if not lfgPanel or not lfgPanel:IsShown() then return end
+    paintResults(lfgPanel)
+  end
+  if C_Timer and C_Timer.After then
+    C_Timer.After(wait, run)
+  else
+    run()
+  end
+end
+
 local function bindEvents()
   if eventFrame then return end
   eventFrame = CreateFrame("Frame")
-  -- 不监听 LFG_LIST_SEARCH_RESULT_UPDATED：每条结果都会触发，全量重绘会脚本超时
   eventFrame:RegisterEvent("LFG_LIST_SEARCH_RESULTS_RECEIVED")
+  -- 逐条结果事件：只做节流重绘（见 onSearchResultUpdated），避免每条都全量重绘把客户端卡死；
+  -- 老客户端没有这个事件，注册失败就跳过（其余路径仍靠 RESULTS_RECEIVED）
+  pcall(eventFrame.RegisterEvent, eventFrame, "LFG_LIST_SEARCH_RESULT_UPDATED")
   eventFrame:RegisterEvent("LFG_LIST_SEARCH_FAILED")
   eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
   eventFrame:SetScript("OnEvent", function(_, event)
     if event == "LFG_LIST_SEARCH_RESULTS_RECEIVED" then
       schedulePaint()
+    elseif event == "LFG_LIST_SEARCH_RESULT_UPDATED" then
+      onSearchResultUpdated()
     elseif event == "LFG_LIST_SEARCH_FAILED" then
       searching = false
       paintPending = false
+      searchWait.stalled = false
+      searchWait.finished = true
       setRefreshEnabled(true)
       if lfgPanel and lfgPanel:IsShown() then
         setLfgLoading(lfgPanel, false)
@@ -2981,6 +3595,7 @@ end
 function WGA.HideLfgPanel()
   paintPending = false
   searching = false
+  -- 保留 searchWait.finished / stalled：重开后空列表的提示要能说清「确实没结果」还是「上次没等到返回」
   cancelPaintBatch()
   hideLfgMenus()
   if WGA.MemberPaint and WGA.MemberPaint.hideMemberTooltip then
@@ -3005,6 +3620,12 @@ function WGA.RefreshLfgPanel()
   paintResults(lfgPanel)
 end
 
+--- 窗口移动 / 缩放 / 关窗重开后重摆筛选浮层，并按 filterOpen 同步浮层与按钮状态
+function WGA.RefreshLfgFilterPosition()
+  if not lfgPanel then return end
+  refreshFilterOverlay(lfgPanel)
+end
+
 function WGA.MountLfgPanel(parent)
   if lfgPanel then return lfgPanel end
   if not Widgets or not Theme then return nil end
@@ -3020,6 +3641,19 @@ function WGA.MountLfgPanel(parent)
   p:HookScript("OnHide", function()
     if WGA.MemberPaint and WGA.MemberPaint.hideMemberTooltip then
       WGA.MemberPaint.hideMemberTooltip()
+    end
+    -- 只有小窗浮层（挂在 UIParent 下）需要手动收起；大窗浮层是 p 的子级，
+    -- 会随面板一起隐藏并保留自身显示状态，重开时自动复原
+    if compactMode and p.filterPanel then p.filterPanel:Hide() end
+  end)
+  -- 面板的显示入口不止一处（切页签、切大小窗、关窗重开、父框重新显示），
+  -- 显示后统一按 filterOpen 复原浮层，避免「按钮按下但浮层不显示」
+  p:HookScript("OnShow", function()
+    refreshFilterOverlay(p)
+    if C_Timer and C_Timer.After then
+      C_Timer.After(0, function()
+        if p:IsShown() then refreshFilterOverlay(p) end
+      end)
     end
   end)
 
@@ -3088,10 +3722,7 @@ function WGA.MountLfgPanel(parent)
   p.searchBox._hint:SetJustifyH("LEFT")
   p.searchBox._hint:SetWordWrap(false)
   p.searchBox._hint:SetText("可以搜索活动名/队长/职业，说明搜不到。")
-  do
-    local mc = Theme:Color("muted")
-    p.searchBox._hint:SetTextColor(mc[1], mc[2], mc[3], 0.9)
-  end
+  Theme:ApplyText(p.searchBox._hint, "muted")
   p.searchBox:SetScript("OnTextChanged", function(self, userInput)
     local okT, text = pcall(self.GetText, self)
     searchQuery = okT and tostring(text or "") or ""
@@ -3189,7 +3820,11 @@ function WGA.MountLfgPanel(parent)
     function st:sep()
       self.y = self.y - 6
       local sep = body:CreateTexture(nil, "ARTWORK")
-      sep:SetColorTexture(0.45, 0.45, 0.48, 0.45)
+      if Theme and Theme.SetColorTexture then
+        Theme:SetColorTexture(sep, "border")
+      else
+        sep:SetColorTexture(0.45, 0.45, 0.48, 0.45)
+      end
       sep:SetHeight(1)
       sep:SetPoint("TOPLEFT", 8, self.y)
       sep:SetPoint("TOPRIGHT", -8, self.y)
@@ -3254,69 +3889,224 @@ function WGA.MountLfgPanel(parent)
     end
     st.y = st.y - (24 + CONTENT_PAD)
 
-    sectionLabel("职责与成员")
     local roleOpts = {
-      { key = "needTank", label = "缺坦克" },
-      { key = "needHealer", label = "缺治疗" },
-      { key = "needDps", label = "缺伤害" },
-      { key = "hasTank", label = "有坦克" },
-      { key = "hasHealer", label = "有治疗" },
+      { key = "needTank", label = "缺坦克", role = "tank" },
+      { key = "needHealer", label = "缺治疗", role = "healer" },
+      { key = "needDps", label = "缺伤害", role = "dps" },
+      { key = "hasTank", label = "有坦克", role = "tank" },
+      { key = "hasHealer", label = "有治疗", role = "healer" },
     }
-    fp.roleButtons = {}
-    local col, rowIdx = 0, 0
-    for _, opt in ipairs(roleOpts) do
-      local btn = makeToggle(opt.label, 78, function(self)
-        lfgFilter[opt.key] = not lfgFilter[opt.key]
-        self:SetSelected(lfgFilter[opt.key])
-        saveLfgPicks()
-        paintResults(p)
-      end)
-      btn:SetPoint("TOPLEFT", 8 + col * 84, st.y - rowIdx * 28)
-      btn:SetSelected(lfgFilter[opt.key])
-      fp.roleButtons[opt.key] = btn
-      col = col + 1
-      if col >= 3 then
-        col = 0
-        rowIdx = rowIdx + 1
+    local filterDropdowns = {}
+    local function applyRoleFilterIcon(tex, role)
+      local mp = WGA.MemberPaint
+      if mp and mp.applyRoleIcon then mp.applyRoleIcon(tex, role) end
+    end
+    local function applyClassFilterIcon(tex, file)
+      local mp = WGA.MemberPaint
+      if mp and mp.applyClassIcon then mp.applyClassIcon(tex, nil, file) end
+    end
+    local function dropdownCountOf(v)
+      if type(v) == "boolean" then return v and 1 or 0 end
+      local n = math.floor(tonumber(v) or 0)
+      if n < 0 then n = 0 end
+      if n > 99 then n = 99 end
+      return n
+    end
+    local function closeAllFilterDropdowns()
+      for _, dd in ipairs(filterDropdowns) do
+        if dd.CloseMenu then dd:CloseMenu() end
       end
     end
-    st.y = st.y - (math.ceil(#roleOpts / 3) * 28 + CONTENT_PAD)
+    -- 下拉筛选：按钮 + 弹出列表；每行 = 勾选框 + 数字输入框
+    local function makeFilterDropdown(title, width, defs)
+      local holder = CreateFrame("Frame", nil, body)
+      holder:SetSize(bodyW - 16, 26)
+      local lab = Widgets:Text(holder, "small", title, "muted")
+      lab:SetPoint("LEFT", 0, 0)
+      local btn = Widgets:Button(holder, "不限", width, 24)
+      Widgets:AttachCaret(btn, 11)
+      btn:SetPoint("RIGHT", 0, 0)
 
-    sectionLabel("排除职业")
-    fp.classButtons = {}
-    col, rowIdx = 0, 0
-    for _, opt in ipairs(FOREVER_FILTER_CLASSES) do
-      local btn = makeToggle(opt.label, 36, function(self)
-        local on = not lfgFilter.excludeClasses[opt.file]
-        lfgFilter.excludeClasses[opt.file] = on or nil
-        self:SetSelected(on)
-        saveLfgPicks()
-        paintResults(p)
-      end)
-      local coords = classIconCoords(opt.file)
-      if coords then
-        local tex = btn:CreateTexture(nil, "ARTWORK")
-        tex:SetSize(16, 16)
-        tex:SetPoint("LEFT", 6, 0)
-        tex:SetTexture("Interface\\GLUES\\CHARACTERCREATE\\UI-CHARACTERCREATE-CLASSES")
-        tex:SetTexCoord(coords[1], coords[2], coords[3], coords[4])
-        if btn.label then
-          btn.label:ClearAllPoints()
-          btn.label:SetPoint("LEFT", tex, "RIGHT", 4, 0)
-          btn.label:SetPoint("RIGHT", -4, 0)
+      local menuW = 214
+      local menu = Widgets:Panel(UIParent)
+      menu:SetFrameStrata("TOOLTIP")
+      menu:SetClampedToScreen(true)
+      menu:SetWidth(menuW)
+      menu:EnableMouse(true)
+      menu:Hide()
+
+      local catcher = CreateFrame("Button", nil, UIParent)
+      catcher:SetAllPoints(UIParent)
+      catcher:SetFrameStrata("FULLSCREEN_DIALOG")
+      catcher:EnableMouse(true)
+      catcher:Hide()
+
+      local rowH = 28
+      local rows = {}
+      local refreshSummary
+      for i, def in ipairs(defs) do
+        local row = CreateFrame("Frame", nil, menu)
+        row:SetSize(menuW - 12, 26)
+        row:SetPoint("TOPLEFT", 6, -4 - (i - 1) * rowH)
+        local chk = Widgets:Check(row, def.label)
+        chk:SetSize(menuW - 12 - 56, 26)
+        chk:SetPoint("LEFT", 0, 0)
+        if def.applyIcon then
+          local icon = row:CreateTexture(nil, "ARTWORK")
+          icon:SetSize(16, 16)
+          icon:SetPoint("LEFT", chk.box, "RIGHT", 5, 0)
+          if chk.label then
+            chk.label:ClearAllPoints()
+            chk.label:SetPoint("LEFT", icon, "RIGHT", 4, 0)
+          end
+          def.applyIcon(icon)
         end
-        btn:SetWidth(52)
+        local box = Widgets:Input(row, 40, 20)
+        box:SetPoint("TOPRIGHT", 2, 0)
+        if box.SetNumeric then box:SetNumeric(true) end
+        if box.SetMaxLetters then box:SetMaxLetters(2) end
+        rows[i] = { def = def, chk = chk, box = box }
+
+        chk:SetOnClick(function(self)
+          local on = self:GetChecked() and true or false
+          def.setOn(on)
+          if on and def.getCount() <= 0 then def.setCount(1) end
+          box:SetText(on and tostring(def.getCount()) or "")
+          saveLfgPicks()
+          paintResults(p)
+          if refreshSummary then refreshSummary() end
+        end)
+        local function applyBox()
+          local t = tostring(box:GetText() or ""):match("^%s*(.-)%s*$") or ""
+          local n = dropdownCountOf(t)
+          def.setCount(n)
+          def.setOn(n > 0)
+          chk:SetChecked(n > 0)
+          box:SetText(n > 0 and tostring(n) or "")
+          saveLfgPicks()
+          paintResults(p)
+          if refreshSummary then refreshSummary() end
+        end
+        box:SetScript("OnEnterPressed", function(self)
+          self:ClearFocus()
+          applyBox()
+        end)
+        box:SetScript("OnEditFocusLost", applyBox)
       end
-      btn:SetPoint("TOPLEFT", 8 + col * 56, st.y - rowIdx * 28)
-      btn:SetSelected(lfgFilter.excludeClasses[opt.file] and true or false)
-      fp.classButtons[opt.file] = btn
-      col = col + 1
-      if col >= 4 then
-        col = 0
-        rowIdx = rowIdx + 1
+
+      refreshSummary = function()
+        local n = 0
+        for _, r in ipairs(rows) do
+          if r.def.getCount() > 0 then n = n + 1 end
+        end
+        btn:SetLabel(n > 0 and string.format("已选 %d 项", n) or "不限")
       end
+      local function refreshRows()
+        for _, r in ipairs(rows) do
+          local n = r.def.getCount()
+          r.chk:SetChecked(n > 0)
+          r.box:SetText(n > 0 and tostring(n) or "")
+        end
+        refreshSummary()
+      end
+
+      local function closeMenu()
+        menu:Hide()
+        catcher:Hide()
+      end
+      local function openMenu()
+        if menu:IsShown() then
+          closeMenu()
+          return
+        end
+        for _, dd in ipairs(filterDropdowns) do
+          if dd ~= holder and dd.CloseMenu then dd:CloseMenu() end
+        end
+        refreshRows()
+        menu:SetHeight(#defs * rowH + 8)
+        menu:ClearAllPoints()
+        menu:SetPoint("TOPRIGHT", btn, "BOTTOMRIGHT", 0, -2)
+        menu:SetFrameLevel((UIParent:GetFrameLevel() or 1) + 50)
+        catcher:SetFrameLevel(menu:GetFrameLevel() - 1)
+        catcher:Show()
+        menu:Show()
+      end
+      catcher:SetScript("OnMouseDown", closeMenu)
+      btn:SetScript("OnClick", openMenu)
+
+      holder.Refresh = refreshRows
+      holder.CloseMenu = closeMenu
+      filterDropdowns[#filterDropdowns + 1] = holder
+      return holder
     end
-    st.y = st.y - (math.ceil(#FOREVER_FILTER_CLASSES / 4) * 28 + CONTENT_PAD)
+
+    local roleDefs = {}
+    for _, opt in ipairs(roleOpts) do
+      local role = opt.role
+      roleDefs[#roleDefs + 1] = {
+        label = opt.label,
+        applyIcon = function(tex) applyRoleFilterIcon(tex, role) end,
+        getCount = function() return dropdownCountOf(lfgFilter[opt.key]) end,
+        setOn = function(on)
+          if on then
+            if dropdownCountOf(lfgFilter[opt.key]) <= 0 then lfgFilter[opt.key] = 1 end
+          else
+            lfgFilter[opt.key] = 0
+          end
+        end,
+        setCount = function(n) lfgFilter[opt.key] = dropdownCountOf(n) end,
+      }
+    end
+    local roleDD = makeFilterDropdown("职责与成员", 150, roleDefs)
+    roleDD:SetPoint("TOPLEFT", 8, st.y)
+    fp.roleDropdown = roleDD
+    st.y = st.y - (26 + CONTENT_PAD)
+
+    local classDefs = {}
+    for _, opt in ipairs(FOREVER_FILTER_CLASSES) do
+      local classFile = opt.file
+      classDefs[#classDefs + 1] = {
+        label = opt.name or opt.label,
+        applyIcon = function(tex) applyClassFilterIcon(tex, classFile) end,
+        getCount = function() return dropdownCountOf(lfgFilter.excludeClasses[opt.file]) end,
+        setOn = function(on)
+          if on then
+            if dropdownCountOf(lfgFilter.excludeClasses[opt.file]) <= 0 then
+              lfgFilter.excludeClasses[opt.file] = 1
+            end
+          else
+            lfgFilter.excludeClasses[opt.file] = nil
+          end
+        end,
+        setCount = function(n)
+          n = dropdownCountOf(n)
+          lfgFilter.excludeClasses[opt.file] = n > 0 and n or nil
+        end,
+      }
+    end
+    local classDD = makeFilterDropdown("排除职业", 150, classDefs)
+    classDD:SetPoint("TOPLEFT", 8, st.y)
+    fp.classDropdown = classDD
+    st.y = st.y - (26 + CONTENT_PAD)
+
+    local localLeaderCheck = Widgets:Check(body, "本地队长")
+    localLeaderCheck:SetSize(bodyW - 16, 26)
+    localLeaderCheck:SetPoint("TOPLEFT", 8, st.y)
+    localLeaderCheck:SetChecked(lfgFilter.localMembers and true or false)
+    localLeaderCheck:SetOnClick(function(self)
+      lfgFilter.localMembers = self:GetChecked() and true or false
+      saveLfgPicks()
+      paintResults(p, { immediate = true })
+    end)
+    local localLeaderTip = "仅列出「队长在副本内、或队长在副本所在地图」的挂牌。\n读不到队长位置时不过滤，避免误杀。"
+    attachLfgTooltip(localLeaderCheck, "本地队长", localLeaderTip)
+    attachLfgTooltip(localLeaderCheck.box, "本地队长", localLeaderTip)
+    fp.localLeaderCheck = localLeaderCheck
+    st.y = st.y - (26 + CONTENT_PAD)
+
+    -- 下拉菜单挂在 UIParent 下，页面或面板隐藏时要手动收起
+    pageFilter.page:HookScript("OnHide", closeAllFilterDropdowns)
+    fp:HookScript("OnHide", closeAllFilterDropdowns)
 
     sectionLabel("成员等级")
     local function clampFilterLevel(n)
@@ -3447,7 +4237,7 @@ function WGA.MountLfgPanel(parent)
     end
     st.y = st.y - (INPUT_ROW + CONTENT_PAD)
 
-    sectionLabel("密语")
+    local whisperLabel = sectionLabel("密语")
     local whisperBoxH = 44
     local whisperBox = Widgets:Input(body, bodyW - 16, whisperBoxH)
     whisperBox:SetPoint("TOPLEFT", 8, st.y)
@@ -3487,9 +4277,18 @@ function WGA.MountLfgPanel(parent)
     whisperBox:SetScript("OnTextChanged", function(self, userInput)
       if userInput == false then return end
       local wdb = ensureWhisperDb()
-      wdb.whisper_template = tostring(self:GetText() or "")
+      local text = tostring(self:GetText() or ""):match("^%s*(.-)%s*$") or ""
+      -- 改完即存：输入时就把文本写进存档，不等失焦；空内容回落默认模板
+      wdb.whisper_template = text ~= "" and text or DEFAULT_WHISPER_TEMPLATE
+      saveLfgPicks()
     end)
-    st.y = st.y - (whisperBoxH + INPUT_PAPER_EXTRA + CONTENT_PAD)
+    do
+      local tip1 = Widgets:Text(body, "small", "占位符：{class} {duty} {level}", "muted")
+      tip1:SetPoint("TOPLEFT", 8, st.y - (whisperBoxH + INPUT_PAPER_EXTRA))
+      local tip2 = Widgets:Text(body, "small", "{role} {activity} {ilvl}", "muted")
+      tip2:SetPoint("TOPLEFT", 8, st.y - (whisperBoxH + INPUT_PAPER_EXTRA + LABEL_LINE))
+    end
+    st.y = st.y - (whisperBoxH + INPUT_PAPER_EXTRA + LABEL_LINE * 2 + CONTENT_PAD)
 
     sectionLabel("个人职责")
     local dutyOpts = whisperDutyOptions()
@@ -3517,8 +4316,8 @@ function WGA.MountLfgPanel(parent)
     st.y = st.y - (dutyRows * 28 + CONTENT_PAD)
 
     local localRow = Widgets:Check(body, "本地")
-    localRow:SetSize(bodyW - 16, 28)
-    localRow:SetPoint("TOPLEFT", 8, st.y)
+    localRow:SetSize(96, 24)
+    localRow:SetPoint("LEFT", whisperLabel, "RIGHT", 8, 0)
     localRow:SetChecked(ensureWhisperDb().whisper_local)
     localRow:SetOnClick(function(self)
       local on = self:GetChecked() and true or false
@@ -3534,7 +4333,6 @@ function WGA.MountLfgPanel(parent)
       saveLfgPicks()
     end)
     fp.localCheck = localRow
-    st.y = st.y - (28 + CONTENT_PAD)
     st:finish()
   end
 
@@ -3811,11 +4609,11 @@ function WGA.MountLfgPanel(parent)
       return
     end
     lfgFilter.sort = "members_desc"
-    lfgFilter.needTank = false
-    lfgFilter.needHealer = false
-    lfgFilter.needDps = false
-    lfgFilter.hasTank = false
-    lfgFilter.hasHealer = false
+    lfgFilter.needTank = 0
+    lfgFilter.needHealer = 0
+    lfgFilter.needDps = 0
+    lfgFilter.hasTank = 0
+    lfgFilter.hasHealer = 0
     lfgFilter.excludeClasses = {}
     lfgFilter.minMemberLevel = 0
     lfgFilter.maxMemberLevel = 0
@@ -3826,16 +4624,8 @@ function WGA.MountLfgPanel(parent)
         b:SetSelected(id == "members_desc")
       end
     end
-    if fp.roleButtons then
-      for _, b in pairs(fp.roleButtons) do
-        b:SetSelected(false)
-      end
-    end
-    if fp.classButtons then
-      for _, b in pairs(fp.classButtons) do
-        b:SetSelected(false)
-      end
-    end
+    if fp.roleDropdown and fp.roleDropdown.Refresh then fp.roleDropdown:Refresh() end
+    if fp.classDropdown and fp.classDropdown.Refresh then fp.classDropdown:Refresh() end
     if fp.minLevelBox then fp.minLevelBox:SetText("") end
     if fp.maxLevelBox then fp.maxLevelBox:SetText("") end
     if fp.minMembersBox then fp.minMembersBox:SetText("") end
@@ -3869,6 +4659,7 @@ function WGA.MountLfgPanel(parent)
   paintResults(p)
 
   lfgPanel = p
+  applyLfgCompact()
   return p
 end
 

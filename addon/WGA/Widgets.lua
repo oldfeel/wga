@@ -20,8 +20,6 @@ local function setTex(tex, color)
 end
 
 local function applyPaper(frame, bgName)
-  local bg = Theme:Color(bgName or "panel")
-  local border = Theme:Color("border")
   if not ensureBackdrop(frame) then return end
   pcall(function()
     frame:SetBackdrop({
@@ -30,9 +28,9 @@ local function applyPaper(frame, bgName)
       edgeSize = 1,
       insets = { left = 0, right = 0, top = 0, bottom = 0 },
     })
-    frame:SetBackdropColor(bg[1], bg[2], bg[3], bg[4] or 1)
-    frame:SetBackdropBorderColor(border[1], border[2], border[3], 1)
   end)
+  -- 登记到主题，切换皮肤时统一重刷底色与描边
+  Theme:RegisterPaper(frame, bgName or "panel")
 end
 
 --- MUI Paper
@@ -121,6 +119,7 @@ function Widgets:Button(parent, text, width, height)
     paint()
   end)
   btn:SetSelected(false)
+  Theme:AddPaint(btn, paint)
   return btn
 end
 
@@ -159,6 +158,7 @@ function Widgets:Row(parent, width, height)
 
   local function paint()
     local border = Theme:Color("border")
+    if row.leftBar then setTex(row.leftBar, Theme:Color("accent")) end
     if row.selected then
       local bg = Theme:Color("rowSelected")
       if row.SetBackdropColor then
@@ -166,6 +166,14 @@ function Widgets:Row(parent, width, height)
         row:SetBackdropBorderColor(border[1], border[2], border[3], 1)
       end
       row.leftBar:Show()
+    elseif row.whispered then
+      -- 已密语：整行换底色，悬停也不丢，便于区分联系过的队伍
+      local bg = Theme:Color("rowWhispered")
+      if row.SetBackdropColor then
+        row:SetBackdropColor(bg[1], bg[2], bg[3], 1)
+        row:SetBackdropBorderColor(border[1], border[2], border[3], 1)
+      end
+      row.leftBar:Hide()
     elseif row.hovered then
       local bg = Theme:Color("rowHover")
       if row.SetBackdropColor then
@@ -188,6 +196,11 @@ function Widgets:Row(parent, width, height)
     paint()
   end
 
+  function row:SetWhispered(on)
+    self.whispered = on and true or false
+    paint()
+  end
+
   row:SetScript("OnEnter", function(self)
     self.hovered = true
     paint()
@@ -197,6 +210,7 @@ function Widgets:Row(parent, width, height)
     paint()
   end)
   row:SetSelected(false)
+  Theme:AddPaint(row, paint)
   return row
 end
 
@@ -213,8 +227,7 @@ function Widgets:Input(parent, width, height)
   box:SetAutoFocus(false)
   box:SetFontObject(Theme.fonts.body)
   box:SetTextInsets(0, 0, 0, 0)
-  local c = Theme:Color("text")
-  box:SetTextColor(c[1], c[2], c[3], 1)
+  Theme:ApplyText(box, "text")
   box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
   -- Tab 由 LinkTabOrder 接线；未接线时 Tab 仅失焦
   box:SetScript("OnTabPressed", function(self)
@@ -373,11 +386,16 @@ function Widgets:Chip(parent, text, colorName)
   local chip = CreateFrame("Frame", nil, parent, "BackdropTemplate")
   chip:SetHeight(20)
   applyPaper(chip, "chip")
-  local acc = Theme:Color(colorName or "accent")
-  if chip.SetBackdropColor then
-    chip:SetBackdropColor(acc[1], acc[2], acc[3], 0.2)
-    chip:SetBackdropBorderColor(acc[1], acc[2], acc[3], 0.55)
+  local function paint()
+    local role = chip.colorRole or "accent"
+    local acc = Theme:Color(role)
+    if chip.SetBackdropColor then
+      chip:SetBackdropColor(acc[1], acc[2], acc[3], 0.2)
+      chip:SetBackdropBorderColor(acc[1], acc[2], acc[3], 0.55)
+    end
   end
+  chip.colorRole = colorName or "accent"
+  paint()
   local fs = self:Text(chip, "small", text or "", colorName or "accent")
   if colorName == "accent" or colorName == "success" then
     Theme:ApplyText(fs, "accent")
@@ -391,10 +409,13 @@ function Widgets:Chip(parent, text, colorName)
   chip.label = fs
   function chip:SetChipText(t, cname)
     self.label:SetText(t or "")
+    self.colorRole = cname or "accent"
     Theme:ApplyText(self.label, cname or "accent")
+    paint()
     local nw = (self.label:GetStringWidth() or 40) + 16
     self:SetWidth(math.max(48, nw))
   end
+  Theme:AddPaint(chip, paint)
   return chip
 end
 
@@ -415,15 +436,14 @@ function Widgets:CloseButton(parent, size)
   local path = icon.GetTexture and icon:GetTexture() or nil
   if not path or path == "" then
     icon:Hide()
-    local muted = Theme:Color("muted")
     local arm = math.max(10, size - 12)
     local h = btn:CreateTexture(nil, "OVERLAY")
-    h:SetColorTexture(muted[1], muted[2], muted[3], 1)
+    Theme:SetColorTexture(h, "muted")
     h:SetSize(arm, 1.5)
     h:SetPoint("CENTER")
     if h.SetRotation then h:SetRotation(math.pi / 4) end
     local v = btn:CreateTexture(nil, "OVERLAY")
-    v:SetColorTexture(muted[1], muted[2], muted[3], 1)
+    Theme:SetColorTexture(v, "muted")
     v:SetSize(arm, 1.5)
     v:SetPoint("CENTER")
     if v.SetRotation then v:SetRotation(-math.pi / 4) end
@@ -450,10 +470,12 @@ function Widgets:CloseButton(parent, size)
         btn:SetBackdropBorderColor(border[1], border[2], border[3], 1)
       end
       if btn.icon and btn.icon.SetVertexColor then
-        btn.icon:SetVertexColor(0.85, 0.9, 0.95, 0.9)
+        local muted = Theme:Color("muted")
+        btn.icon:SetVertexColor(muted[1], muted[2], muted[3], 0.95)
       end
     end
   end
+  Theme:AddPaint(btn, function() paint(btn.hovered) end)
   btn:SetScript("OnEnter", function()
     paint(true)
     if GameTooltip then
@@ -481,10 +503,14 @@ function Widgets:AttachCaret(btn, size)
   tex:SetSize(size, size)
   tex:SetPoint("RIGHT", -6, -1)
   tex:SetTexture(CARET_TEX)
-  local muted = Theme:Color("muted")
-  if muted then
-    tex:SetVertexColor(muted[1], muted[2], muted[3], muted[4] or 0.95)
+  local function paintCaret()
+    local muted = Theme:Color("muted")
+    if muted then
+      tex:SetVertexColor(muted[1], muted[2], muted[3], muted[4] or 0.95)
+    end
   end
+  paintCaret()
+  Theme:AddPaint(btn, paintCaret)
   btn.caretIcon = tex
   if btn.label then
     btn.label:ClearAllPoints()
@@ -732,6 +758,12 @@ function Widgets:TabBar(parent, items)
     end
   end
 
+  Theme:AddPaint(bar, function()
+    for tid, tab in pairs(bar.tabs) do
+      paintTab(tab, bar.selected == tid, false)
+    end
+  end)
+
   bar:Layout()
   if #bar.order > 0 then
     bar:SetSelected(bar.order[1])
@@ -842,6 +874,156 @@ function Widgets:Confirm(opts)
   return host
 end
 
+--- 主窗口缩放：显式拖拽条。四边 + 四角，自己算尺寸，不依赖 StartSizing/SetResizable
+-- 旧实现把尺寸交给客户端 StartSizing：它既要求 SetMovable + SetResizable 同时生效，
+-- 结束又依赖拖拽条自身的 OnMouseUp（鼠标一离开 6px 细条就收不到），
+-- 在 1.12/1.16 这类客户端上表现不稳定，所以改为显式计算。
+local resizeState
+
+-- 拖拽条横跨窗口边缘：向外 OUT，向内 IN。
+-- 只贴在窗口内侧时会被窗口里的内容（列表、滚动区、面板背景）盖住：横向那几条 6px 细条
+-- 被压住后一次鼠标事件都收不到，只剩上/下两条能拖，表现就是"只能改高度"。
+-- 所以让每条拖拽条有一半露在窗口外面，四角再放大一点、后建压住边条。
+local GRIP_OUT, GRIP_IN, GRIP_CORNER = 4, 6, 14
+
+-- 1.16 有 GetEffectiveScale，1.12 只有 GetScale；优先按主窗口自己的缩放换算光标位移
+local function uiScale(frame)
+  local scale
+  if frame and frame.GetEffectiveScale then
+    local ok, v = pcall(frame.GetEffectiveScale, frame)
+    if ok then scale = v end
+  end
+  if not scale and UIParent then
+    if UIParent.GetEffectiveScale then
+      local ok, v = pcall(UIParent.GetEffectiveScale, UIParent)
+      if ok then scale = v end
+    end
+    if not scale and UIParent.GetScale then scale = UIParent:GetScale() end
+  end
+  if not scale or scale <= 0 then scale = 1 end
+  return scale
+end
+
+-- 尺寸上下限：大小窗切换 / 存档可能把上限压到当前尺寸，那样宽度就再也拖不动了；
+-- 这里保证当前尺寸一定可缩，并且还能继续放大。
+local function sizeLimits(f, width, height)
+  local minW = f._minW or 320
+  local minH = f._minH or 240
+  local maxW = f._maxW or 4096
+  local maxH = f._maxH or 4096
+  local uiW = (UIParent and UIParent.GetWidth and UIParent:GetWidth()) or 0
+  local uiH = (UIParent and UIParent.GetHeight and UIParent:GetHeight()) or 0
+  if uiW > 0 then maxW = math.max(maxW, uiW) end
+  if uiH > 0 then maxH = math.max(maxH, uiH) end
+  if maxW <= width then maxW = width + 480 end
+  if maxH <= height then maxH = height + 480 end
+  if minW > width then minW = width end
+  if minH > height then minH = height end
+  return minW, minH, maxW, maxH
+end
+
+local function stopResize(frame)
+  local st = resizeState
+  if not st then return end
+  if frame and st.frame ~= frame then return end
+  resizeState = nil
+  if st.ticker then st.ticker:Hide() end
+  local f = st.frame
+  if f._onResizeDone then pcall(f._onResizeDone) end
+end
+
+local function updateResize(ticker)
+  local st = resizeState
+  if not st then ticker:Hide() return end
+  if IsMouseButtonDown and not IsMouseButtonDown("LeftButton") then
+    stopResize(st.frame)
+    return
+  end
+  local f = st.frame
+  local scale = uiScale(f)
+  local cx, cy = GetCursorPosition()
+  if not cx then return end
+  cx, cy = cx / scale, cy / scale
+  local dx, dy = cx - st.cursorX, cy - st.cursorY
+  local point = st.point or "BOTTOMRIGHT"
+  local w, h = st.width, st.height
+  local left, bottom = st.left, st.bottom
+  if string.find(point, "RIGHT", 1, true) then
+    w = st.width + dx
+  elseif string.find(point, "LEFT", 1, true) then
+    w = st.width - dx
+  end
+  if string.find(point, "TOP", 1, true) then
+    h = st.height + dy
+  elseif string.find(point, "BOTTOM", 1, true) then
+    h = st.height - dy
+  end
+  w = math.max(st.minW, math.min(w, st.maxW))
+  h = math.max(st.minH, math.min(h, st.maxH))
+  -- 拖左边 / 下边时保持右边 / 上边不动
+  if string.find(point, "LEFT", 1, true) then left = st.left + (st.width - w) end
+  if string.find(point, "BOTTOM", 1, true) then bottom = st.bottom + (st.height - h) end
+  f:ClearAllPoints()
+  f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, bottom + h)
+  f:SetSize(w, h)
+end
+
+local function startResize(f, point)
+  if InCombatLockdown and InCombatLockdown() then return end
+  stopResize()
+  if f.StopMovingOrSizing then pcall(f.StopMovingOrSizing, f) end
+  local left, bottom = f:GetLeft(), f:GetBottom()
+  local width, height = f:GetWidth(), f:GetHeight()
+  if not left or not bottom or not width or not height then return end
+  local scale = uiScale(f)
+  local cx, cy = GetCursorPosition()
+  if not cx then return end
+  local minW, minH, maxW, maxH = sizeLimits(f, width, height)
+  local ticker = f._resizeTicker
+  if not ticker then
+    ticker = CreateFrame("Frame", nil, UIParent)
+    ticker:Hide()
+    ticker:SetScript("OnUpdate", updateResize)
+    f._resizeTicker = ticker
+  end
+  resizeState = {
+    frame = f,
+    point = point,
+    ticker = ticker,
+    left = left,
+    bottom = bottom,
+    width = width,
+    height = height,
+    minW = minW,
+    minH = minH,
+    maxW = maxW,
+    maxH = maxH,
+    cursorX = cx / scale,
+    cursorY = cy / scale,
+  }
+  ticker:Show()
+end
+
+-- 拖拽条不设置鼠标光标：客户端只有斜向双箭头那几张缩放光标，用在四边和四角上都不对，
+-- 所以统一保留默认箭头，缩放功能本身不受影响。
+-- a1 / a2 = { 拖拽条自己的点, 主窗口上的点, x 偏移, y 偏移 }
+local function addResizeGrip(f, point, a1, a2)
+  local g = CreateFrame("Button", nil, f)
+  g:SetPoint(a1[1], f, a1[2], a1[3], a1[4])
+  g:SetPoint(a2[1], f, a2[2], a2[3], a2[4])
+  if g.SetFrameStrata then g:SetFrameStrata(f:GetFrameStrata()) end
+  g:SetFrameLevel((f:GetFrameLevel() or 1) + 100)
+  g:EnableMouse(true)
+  g:SetScript("OnMouseDown", function(_, button)
+    if button and button ~= "LeftButton" then return end
+    startResize(f, point)
+  end)
+  g:SetScript("OnMouseUp", function() stopResize(f) end)
+  f._resizeGrips = f._resizeGrips or {}
+  table.insert(f._resizeGrips, g)
+  return g
+end
+
 --- 主窗口 Shell ≈ MUI Dialog / App shell
 function Widgets:Shell(name, parent)
   local f = CreateFrame("Frame", name, parent or UIParent, "BackdropTemplate")
@@ -853,9 +1035,100 @@ function Widgets:Shell(name, parent)
   f:EnableMouse(true)
   f:RegisterForDrag("LeftButton")
   f:SetScript("OnDragStart", function(self)
+    -- 拖拽条正在改尺寸时，别让主框的移动抢走这次拖拽
+    if resizeState and resizeState.frame == self then return end
     if not (InCombatLockdown and InCombatLockdown()) then self:StartMoving() end
   end)
   f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+
+  -- 尺寸约束：同时兼容 SetResizeBounds / SetMinResize / SetMaxResize
+  -- 上限只约束用户拖拽，不允许把当前窗口强行缩到上限以下
+  function f:SetSizeBounds(minW, minH, maxW, maxH)
+    minW = tonumber(minW) or 320
+    minH = tonumber(minH) or 240
+    maxW = tonumber(maxW) or 4096
+    maxH = tonumber(maxH) or 4096
+    local w, h = self:GetWidth(), self:GetHeight()
+    maxW = math.max(maxW, minW, w or 0)
+    maxH = math.max(maxH, minH, h or 0)
+    self._minW, self._minH, self._maxW, self._maxH = minW, minH, maxW, maxH
+    if self.SetResizeBounds then
+      pcall(self.SetResizeBounds, self, minW, minH, maxW, maxH)
+    end
+    if self.SetMinResize then pcall(self.SetMinResize, self, minW, minH) end
+    if self.SetMaxResize then pcall(self.SetMaxResize, self, maxW, maxH) end
+    if w and h then
+      local nw = math.max(minW, w)
+      local nh = math.max(minH, h)
+      if nw ~= w or nh ~= h then self:SetSize(nw, nh) end
+    end
+  end
+
+  if f.SetResizable then pcall(f.SetResizable, f, true) end
+  f:SetSizeBounds(Theme.sizes.minFrameWidth or 900, Theme.sizes.minFrameHeight or 600)
+
+  -- 四边 + 四角：每条都横跨窗口边缘（外 OUT、内 IN），四角 14px 后建压住边条
+  local OUT, IN, C = GRIP_OUT, GRIP_IN, GRIP_CORNER
+  addResizeGrip(f, "TOP",
+    { "TOPLEFT", "TOPLEFT", 0, OUT }, { "BOTTOMRIGHT", "TOPRIGHT", 0, -IN })
+  addResizeGrip(f, "BOTTOM",
+    { "TOPLEFT", "BOTTOMLEFT", 0, IN }, { "BOTTOMRIGHT", "BOTTOMRIGHT", 0, -OUT })
+  addResizeGrip(f, "LEFT",
+    { "TOPLEFT", "TOPLEFT", -OUT, 0 }, { "BOTTOMRIGHT", "BOTTOMLEFT", IN, 0 })
+  addResizeGrip(f, "RIGHT",
+    { "TOPLEFT", "TOPRIGHT", -IN, 0 }, { "BOTTOMRIGHT", "BOTTOMRIGHT", OUT, 0 })
+  addResizeGrip(f, "TOPLEFT",
+    { "TOPLEFT", "TOPLEFT", -OUT, OUT }, { "BOTTOMRIGHT", "TOPLEFT", C, -C })
+  addResizeGrip(f, "TOPRIGHT",
+    { "TOPLEFT", "TOPRIGHT", -C, OUT }, { "BOTTOMRIGHT", "TOPRIGHT", OUT, -C })
+  addResizeGrip(f, "BOTTOMLEFT",
+    { "TOPLEFT", "BOTTOMLEFT", -OUT, C }, { "BOTTOMRIGHT", "BOTTOMLEFT", C, -OUT })
+  addResizeGrip(f, "BOTTOMRIGHT",
+    { "TOPLEFT", "BOTTOMRIGHT", -C, C }, { "BOTTOMRIGHT", "BOTTOMRIGHT", OUT, -OUT })
+  -- 兜底：拖拽条万一还是被内容盖住，主框自己收到按下时也按"离哪条边最近"判断是否缩放，
+  -- 否则按在边上会被当成移动，表现就是"边缘拖不动宽度"
+  f:SetScript("OnMouseDown", function(self, button)
+    if button and button ~= "LeftButton" then return end
+    if resizeState and resizeState.frame == self then return end
+    local scale = uiScale(self)
+    local x, y = GetCursorPosition()
+    if not x then return end
+    x, y = x / scale, y / scale
+    local left, bottom = self:GetLeft(), self:GetBottom()
+    local w, h = self:GetWidth(), self:GetHeight()
+    if not left or not bottom or not w or not h then return end
+    local dxl, dxr = x - left, left + w - x
+    local dyt, dyb = bottom + h - y, y - bottom
+    local nearL = dxl >= 0 and dxl <= GRIP_IN
+    local nearR = dxr >= 0 and dxr <= GRIP_IN
+    local nearT = dyt >= 0 and dyt <= GRIP_IN
+    local nearB = dyb >= 0 and dyb <= GRIP_IN
+    if not (nearL or nearR or nearT or nearB) then return end
+    local point
+    if (nearL or nearR) and (nearT or nearB) then
+      point = (nearT and "TOP" or "BOTTOM") .. (nearL and "LEFT" or "RIGHT")
+    elseif nearT then
+      point = "TOP"
+    elseif nearB then
+      point = "BOTTOM"
+    elseif nearL then
+      point = "LEFT"
+    else
+      point = "RIGHT"
+    end
+    startResize(self, point)
+  end)
+  f:SetScript("OnMouseUp", function(self) stopResize(self) end)
+  -- 主框被点过会被 Raise（SetToplevel），之后新建的内容层级可能追上来盖住拖拽条，
+  -- 所以每次显示时都重新把拖拽条抬到最上面
+  f:HookScript("OnShow", function()
+    local grips = f._resizeGrips
+    if not grips then return end
+    local lv = (f:GetFrameLevel() or 1) + 100
+    for i = 1, #grips do grips[i]:SetFrameLevel(lv) end
+  end)
+  f:HookScript("OnHide", function() stopResize(f) end)
+
   applyPaper(f, "background")
 
   -- AppBar
@@ -869,7 +1142,7 @@ function Widgets:Shell(name, parent)
   bar:SetPoint("BOTTOMLEFT")
   bar:SetPoint("BOTTOMRIGHT")
   bar:SetHeight(1)
-  setTex(bar, Theme:Color("border"))
+  Theme:SetColorTexture(bar, "border")
 
   -- 品牌 Logo + 标题（LEFT/RIGHT 锚点默认相对父级垂直居中）
   local logoSize = 28

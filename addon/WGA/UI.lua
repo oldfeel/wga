@@ -32,10 +32,29 @@ local Widgets = WGA.Widgets
 
 
 
+local LDB_NAME = "WGA"
+local DEFAULT_MINIMAP_POS = 220
+
+-- 旧版角度 → LibDBIcon 的 minimapPos（0–360）：angle 可能是负数（拖动时 atan2 的返回值）
 local function ensureDB()
   WGADB = WGADB or {}
-  WGADB.minimap = WGADB.minimap or { angle = 220, hide = false }
-  return WGADB.minimap
+  if type(WGADB.minimap) ~= "table" then
+    WGADB.minimap = {}
+  end
+  local db = WGADB.minimap
+  local pos = tonumber(db.minimapPos)
+  if not pos then
+    pos = tonumber(db.angle) or DEFAULT_MINIMAP_POS
+    db.angle = nil
+  end
+  if pos ~= pos then
+    pos = DEFAULT_MINIMAP_POS
+  end
+  db.minimapPos = pos % 360
+  if db.hide == nil then
+    db.hide = false
+  end
+  return db
 end
 
 
@@ -52,97 +71,122 @@ end
 
 
 
-local minimapShapes = {
-  ROUND = { true, true, true, true },
-  SQUARE = { false, false, false, false },
-  CORNER_TOPLEFT = { false, false, false, true },
-  CORNER_TOPRIGHT = { false, false, true, false },
-  CORNER_BOTTOMLEFT = { false, true, false, false },
-  CORNER_BOTTOMRIGHT = { true, false, false, false },
-  SIDE_LEFT = { false, true, false, true },
-  SIDE_RIGHT = { true, false, true, false },
-  SIDE_TOP = { false, false, true, true },
-  SIDE_BOTTOM = { true, true, false, false },
-  TRICORNER_TOPLEFT = { false, true, true, true },
-  TRICORNER_TOPRIGHT = { true, false, true, true },
-  TRICORNER_BOTTOMLEFT = { true, true, false, true },
-  TRICORNER_BOTTOMRIGHT = { true, true, true, false },
-}
+-- 小地图按钮改成标准 LDB 数据源 + LibDBIcon：位置 / 拖动 / 显隐都交给库，
+-- 本文件不再自绘按钮，也不再定时强制摆位（被外部收纳器接管时只恢复显隐）。
+local broker
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-local function minimapAnchor()
-  if Minimap and Minimap.GetObjectType then
-    return Minimap
-  end
-  if MinimapCluster and MinimapCluster.Minimap then
-    return MinimapCluster.Minimap
-  end
-  return MinimapCluster or Minimap
+local function getDBI()
+  local LS = rawget(_G, "LibStub")
+  return LS and LS("LibDBIcon-1.0", true) or nil
 end
 
-local function updateMinimapPos(btn)
-  if not btn then return end
-  local host = minimapAnchor()
-  if not host then return end
-  local db = ensureDB()
-  local ang = tonumber(db.angle)
-  if not ang or ang ~= ang then
-    ang = 220
-    db.angle = ang
-  end
-  local angle = math.rad(ang)
-  local x, y = math.cos(angle), math.sin(angle)
-  local q = 1
-  if x < 0 then q = q + 1 end
-  if y > 0 then q = q + 2 end
-  local shape = (GetMinimapShape and GetMinimapShape()) or "ROUND"
-  local quad = minimapShapes[shape] or minimapShapes.ROUND
-  local hw = host.GetWidth and host:GetWidth() or 140
-  local hh = host.GetHeight and host:GetHeight() or 140
-  if not hw or hw < 1 then hw = 140 end
-  if not hh or hh < 1 then hh = 140 end
-  local w = (hw / 2) + 5
-  local h = (hh / 2) + 5
-  if quad[q] then
-    x, y = x * w, y * h
-  else
-    local diagW = math.sqrt(2 * (w ^ 2)) - 10
-    local diagH = math.sqrt(2 * (h ^ 2)) - 10
-    x = math.max(-w, math.min(x * diagW, w))
-    y = math.max(-h, math.min(y * diagH, h))
-  end
-  if btn:GetParent() ~= host then
-    btn:SetParent(host)
-  end
-  btn:ClearAllPoints()
-  btn:SetPoint("CENTER", host, "CENTER", x, y)
+local function minimapButton()
+  local DBI = getDBI()
+  if not (DBI and DBI.GetMinimapButton) then return nil end
+  return DBI:GetMinimapButton(LDB_NAME)
 end
 
-local function applyMinimapVisibility(btn)
-  btn = btn or rawget(_G, "WGAMinimapButton")
-  if not btn then return end
-  local db = ensureDB()
-  btn:SetAlpha(1)
-  btn:SetScale(1)
-  if db.hide then
-    btn:Hide()
-  else
+-- 外部收纳器（ElvUI / MBB 之类）把按钮挪到自己框体上 → 记成已接管，之后不再强行摆位
+local function isTakenOver(btn)
+  if not btn then return false end
+  if rawget(btn, "wgaTakenOver") then return true end
+  return btn:GetParent() ~= Minimap
+end
+
+-- 显示按钮：没被接管时交给 LibDBIcon 按 minimapPos 摆位；被接管时只 Show，不强行摆位
+local function showMinimapButton()
+  local DBI = getDBI()
+  if not (DBI and DBI:IsRegistered(LDB_NAME)) then return end
+  local btn = minimapButton()
+  if isTakenOver(btn) then
     btn:Show()
+    return
   end
-  updateMinimapPos(btn)
+  if btn then btn:ClearAllPoints() end
+  DBI:Show(LDB_NAME)
+end
+
+local function applyMinimapVisibility()
+  local DBI = getDBI()
+  if not (DBI and DBI:IsRegistered(LDB_NAME)) then return end
+  local db = ensureDB()
+  if db.hide then
+    DBI:Hide(LDB_NAME)
+  else
+    showMinimapButton()
+  end
+end
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+local function onMinimapClick(_, button)
+  if button == "RightButton" then
+    if WGA.DoSnapshot then
+      local ok, err = WGA.DoSnapshot(true)
+      if not ok then print("|cffff6666WGA|r 采集失败: " .. tostring(err)) end
+    end
+  else
+    if WGA.ToggleActivityUI then
+      WGA.ToggleActivityUI()
+    elseif WGA.ToggleConfig then
+      WGA.ToggleConfig()
+    end
+  end
+end
+
+local function onMinimapTooltip(tt)
+  tt:AddLine("WGA 公会助手")
+  local st = WGA.GetAutoState and WGA.GetAutoState() or {}
+  tt:AddLine(
+    string.format("自动保存：%s（延迟 %d 分）", st.enabled and "开" or "关", st.interval_min or 2),
+    0.7, 0.9, 0.7
+  )
+  tt:AddLine("左键：打开 WGA  右键：立即快照", 0.6, 0.6, 0.6)
+  tt:AddLine("拖动：调整位置  /wga minimap：重置图标", 0.6, 0.6, 0.6)
+end
+
+local function registerMinimap()
+  local LS = rawget(_G, "LibStub")
+  local LDB = LS and LS("LibDataBroker-1.1", true) or nil
+  local DBI = getDBI()
+  if not (LDB and DBI and Minimap) then return false end
+  local db = ensureDB()
+  if not broker then
+    broker = LDB:NewDataObject(LDB_NAME, {
+      type = "launcher",
+      label = "WGA 公会助手",
+      icon = ICON,
+      iconCoords = { 0.08, 0.92, 0.08, 0.92 },
+      OnClick = onMinimapClick,
+      OnTooltipShow = onMinimapTooltip,
+    })
+    WGA.Broker = broker
+  end
+  if not DBI:IsRegistered(LDB_NAME) then
+    DBI:Register(LDB_NAME, broker, db)
+  end
+  local btn = minimapButton()
+  if btn and not rawget(btn, "wgaWatched") then
+    rawset(btn, "wgaWatched", true)
+    hooksecurefunc(btn, "SetPoint", function(self, _, relativeTo)
+      if relativeTo and relativeTo ~= Minimap then
+        self.wgaTakenOver = true
+      end
+    end)
+  end
+  return true
 end
 
 function WGA.ResetMinimapButton(opts)
@@ -152,35 +196,28 @@ function WGA.ResetMinimapButton(opts)
     db.hide = false
   end
   if opts.resetAngle then
-    db.angle = 220
+    db.minimapPos = DEFAULT_MINIMAP_POS % 360
   end
-  if rawget(_G, "WGAMinimapButton") then
-    applyMinimapVisibility(WGAMinimapButton)
-  elseif WGA.InitUI then
-    WGA.InitUI()
+  local DBI = getDBI()
+  if not (DBI and DBI:IsRegistered(LDB_NAME)) then
+    if WGA.InitUI then pcall(WGA.InitUI) end
+    DBI = getDBI()
+  end
+  local btn = minimapButton()
+  if DBI and DBI:IsRegistered(LDB_NAME) then
+    if db.hide then
+      DBI:Hide(LDB_NAME)
+    else
+      showMinimapButton()
+    end
   end
   if opts.quiet then return end
-  if WGAMinimapButton and not db.hide then
+  if btn and btn:IsShown() and not db.hide then
     print("|cff33ff99WGA|r 小地图按钮已重置显示（可拖动调整位置）")
   elseif db.hide then
     print("|cff33ff99WGA|r 小地图按钮仍为隐藏，请在设置里取消「隐藏小地图按钮」")
   else
     print("|cffff6666WGA|r 未能创建小地图按钮（可能小地图未加载）")
-  end
-end
-
-local function scheduleMinimapRefresh()
-  local delays = { 0.5, 1.5, 3.0 }
-  for _, sec in ipairs(delays) do
-    if C_Timer and C_Timer.After then
-      C_Timer.After(sec, function()
-        if WGAMinimapButton then
-          applyMinimapVisibility(WGAMinimapButton)
-        elseif WGA.InitUI then
-          pcall(WGA.InitUI)
-        end
-      end)
-    end
   end
 end
 
@@ -258,6 +295,12 @@ local function refreshConfig()
   end
   if p.hideMini then
     p.hideMini:SetChecked(ensureDB().hide and true or false)
+  end
+  if p.skinButtons then
+    local cur = Theme and Theme.skin or "dark"
+    for id, btn in pairs(p.skinButtons) do
+      if btn.SetSelected then btn:SetSelected(id == cur) end
+    end
   end
 end
 
@@ -384,112 +427,182 @@ end
 
 
 
---- 设置页（主窗 Tab）
+-- 设置页左侧菜单：分组顺序与主窗页签一致，「通用」放最前
+local SETTINGS_GROUPS = {
+  { id = "general", label = "通用" },
+  { id = "lfg", label = "寻求组队" },
+  { id = "activity", label = "公会活动" },
+  { id = "chat", label = "聊天" },
+  { id = "chars", label = "角色" },
+  { id = "guild", label = "公会" },
+}
+
+local settingsPanel
+
+--- 设置页（主窗「设置」页签内：左侧分组菜单 + 右侧内容）
 function WGA.MountSettingsPanel(parent)
   if settingsPanel then return settingsPanel end
-  if not Widgets or not Theme then
+  if not Widgets or not Theme or not parent then
     print("|cffff6666WGA|r 主题未加载")
     return nil
   end
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-  local p = Widgets:Panel(parent)
-  contentAnchor(p)
+  -- 与其他页签页同一套锚点：顶栏下方到窗口底部
+  local p = CreateFrame("Frame", nil, parent)
+  p:SetPoint("TOPLEFT", Theme.sizes.inset, -(Theme.sizes.headerHeight + 8))
+  p:SetPoint("BOTTOMRIGHT", -Theme.sizes.inset, Theme.sizes.inset)
   p:Hide()
   p:SetScript("OnShow", refreshConfig)
   p:SetScript("OnHide", function(self) clearFrameFocus(self) end)
 
+  -- 左：竖排分组菜单（选中项用主色实底，与按钮同一套状态色）
+  local menu = Widgets:Panel(p)
+  Theme:RegisterPaper(menu, "panelSoft")
+  menu:SetWidth(150)
+  menu:SetPoint("TOPLEFT", 0, 0)
+  menu:SetPoint("BOTTOMLEFT", 0, 0)
 
+  -- 右：当前分组内容
+  local host = CreateFrame("Frame", nil, p)
+  host:SetPoint("TOPLEFT", menu, "TOPRIGHT", 16, 0)
+  host:SetPoint("BOTTOMRIGHT", 0, 0)
 
+  local pages, menuButtons = {}, {}
+  local selectGroup
 
+  local function makePage(id)
+    local page = CreateFrame("Frame", nil, host)
+    page:SetAllPoints(host)
+    page:Hide()
+    pages[id] = page
+    return page
+  end
 
+  local function pageTitle(page, text)
+    local fs = Widgets:Text(page, "heading", text, "text")
+    fs:SetPoint("TOPLEFT", 0, -2)
+    return fs
+  end
 
+  local function pageSection(page, text, y)
+    local fs = Widgets:Text(page, "small", text, "muted")
+    fs:SetPoint("TOPLEFT", 0, y)
+    return fs
+  end
 
+  local function pageSeparator(page, y)
+    local sep = page:CreateTexture(nil, "ARTWORK")
+    sep:SetPoint("TOPLEFT", 0, y)
+    sep:SetPoint("TOPRIGHT", 0, y)
+    sep:SetHeight(1)
+    Theme:SetColorTexture(sep, "border")
+  end
 
+  local function emptyPage(id, title)
+    local page = makePage(id)
+    pageTitle(page, title)
+    local fs = Widgets:Text(page, "body", "该分组暂无设置", "muted")
+    fs:SetPoint("CENTER", 0, 0)
+    return page
+  end
 
+  for i = 1, #SETTINGS_GROUPS do
+    local g = SETTINGS_GROUPS[i]
+    local btn = Widgets:Button(menu, g.label, 134, 36)
+    btn:SetPoint("TOPLEFT", 8, -8 - (i - 1) * 44)
+    btn:SetScript("OnClick", function() selectGroup(g.id) end)
+    menuButtons[g.id] = btn
+  end
 
+  selectGroup = function(id)
+    if not pages[id] then id = SETTINGS_GROUPS[1].id end
+    p.groupId = id
+    for gid, page in pairs(pages) do
+      if gid == id then page:Show() else page:Hide() end
+    end
+    for gid, btn in pairs(menuButtons) do
+      btn:SetSelected(gid == id)
+    end
+    refreshConfig()
+  end
 
+  -- 寻求组队：密语文本在筛选浮层里编辑，这里暂无独立设置
+  emptyPage("lfg", "寻求组队")
 
+  -- 公会活动 / 聊天 / 公会：暂无设置项
+  emptyPage("activity", "公会活动")
+  emptyPage("chat", "聊天")
+  emptyPage("guild", "公会")
 
+  -- 通用：界面皮肤、小地图按钮
+  local generalPage = makePage("general")
+  pageTitle(generalPage, "通用")
 
+  pageSection(generalPage, "界面皮肤", -30)
+  local prevSkinBtn
+  p.skinButtons = {}
+  for _, opt in ipairs(Theme:GetSkinOptions()) do
+    local btn = Widgets:Button(generalPage, opt.label, 92, 28)
+    if prevSkinBtn then
+      btn:SetPoint("LEFT", prevSkinBtn, "RIGHT", 6, 0)
+    else
+      btn:SetPoint("TOPLEFT", 0, -46)
+    end
+    btn:SetScript("OnClick", function()
+      if WGA.SetSkin then WGA.SetSkin(opt.id) end
+    end)
+    if btn.HookScript then
+      btn:HookScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(opt.label, 1, 1, 1)
+        if opt.hint then
+          GameTooltip:AddLine(opt.hint, 0.7, 0.75, 0.8, true)
+        end
+        GameTooltip:Show()
+      end)
+      btn:HookScript("OnLeave", function(self)
+        if GameTooltip and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+      end)
+    end
+    p.skinButtons[opt.id] = btn
+    prevSkinBtn = btn
+  end
+  local skinTip = Widgets:Text(generalPage, "small", "选中立即生效，保存在本地设置。", "muted")
+  skinTip:SetPoint("TOPLEFT", 0, -80)
 
-  local heading = Widgets:Text(p, "title", "设置", "text")
-  heading:SetPoint("TOPLEFT", 14, -12)
+  pageSeparator(generalPage, -100)
+  pageSection(generalPage, "小地图", -112)
+  local hideRow = Widgets:Check(generalPage, "隐藏小地图按钮")
+  hideRow:SetPoint("TOPLEFT", 0, -128)
+  hideRow:SetOnClick(function(self)
+    local db = ensureDB()
+    db.hide = self:GetChecked() and true or false
+    applyMinimapVisibility()
+  end)
+  p.hideMini = hideRow
 
+  -- 角色：快照与自动保存
+  local charPage = makePage("chars")
+  pageTitle(charPage, "角色")
 
+  pageSection(charPage, "快照与自动保存", -30)
+  local snapIntro = Widgets:Text(charPage, "small", "本地快照 → 桌面端上传。无网络请求。", "muted")
+  snapIntro:SetPoint("TOPLEFT", 0, -44)
+  snapIntro:SetPoint("TOPRIGHT", 0, -44)
+  snapIntro:SetJustifyH("LEFT")
 
-
-
-
-
-
-
-
-
-
-
-
-
-  local y = -44
-  local intro = Widgets:Text(p, "small", "本地快照 → 桌面端上传。无网络请求。", "muted")
-  intro:SetPoint("TOPLEFT", 14, y)
-  intro:SetPoint("TOPRIGHT", -14, y)
-  intro:SetJustifyH("LEFT")
-  y = y - 28
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-  local autoRow = Widgets:Check(p, "有变化后自动保存")
-  autoRow:SetPoint("TOPLEFT", 10, y)
+  local autoRow = Widgets:Check(charPage, "有变化后自动保存")
+  autoRow:SetPoint("TOPLEFT", 0, -64)
   autoRow:SetOnClick(function(self)
     if WGA.SetAutoEnabled then WGA.SetAutoEnabled(self:GetChecked()) end
     refreshConfig()
   end)
   p.autoCheck = autoRow
-  y = y - 32
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-  local delayLabel = Widgets:Text(p, "body", "延迟写入（分钟）", "text")
-  delayLabel:SetPoint("TOPLEFT", 16, y)
-  local box = Widgets:Input(p, 56, 22)
+  local delayLabel = Widgets:Text(charPage, "body", "延迟写入（分钟）", "text")
+  delayLabel:SetPoint("TOPLEFT", 0, -100)
+  local box = Widgets:Input(charPage, 56, 22)
   box:SetPoint("LEFT", delayLabel, "RIGHT", 12, 0)
   box:SetNumeric(true)
   box:SetMaxLetters(3)
@@ -504,25 +617,10 @@ function WGA.MountSettingsPanel(parent)
   box:SetScript("OnEnterPressed", applyInterval)
   box:SetScript("OnEditFocusLost", applyInterval)
   p.intervalBox = box
-  y = y - 36
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-  local snapBtn = Widgets:Button(p, "立即快照", 120, 32)
+  local snapBtn = Widgets:Button(charPage, "立即快照", 120, 30)
   snapBtn:SetContained(true)
-  snapBtn:SetPoint("TOPLEFT", 14, y)
+  snapBtn:SetPoint("TOPLEFT", 0, -132)
   snapBtn:SetScript("OnClick", function()
     if WGA.DoSnapshot then
       local ok, err = WGA.DoSnapshot(true)
@@ -530,124 +628,36 @@ function WGA.MountSettingsPanel(parent)
     end
     refreshConfig()
   end)
-  y = y - 44
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-  local hideRow = Widgets:Check(p, "隐藏小地图按钮")
-  hideRow:SetPoint("TOPLEFT", 10, y)
-  hideRow:SetOnClick(function(self)
-    local db = ensureDB()
-    db.hide = self:GetChecked() and true or false
-    if WGA.ResetMinimapButton then
-      WGA.ResetMinimapButton({ unhide = not db.hide, resetAngle = false, quiet = true })
-    elseif WGAMinimapButton then
-      applyMinimapVisibility(WGAMinimapButton)
-    end
-  end)
-  p.hideMini = hideRow
-  y = y - 36
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-  local status = Widgets:Text(p, "small", "", "muted")
-  status:SetPoint("TOPLEFT", 14, y)
-  status:SetPoint("TOPRIGHT", -14, y)
+  local status = Widgets:Text(charPage, "small", "", "muted")
+  status:SetPoint("TOPLEFT", 0, -170)
+  status:SetPoint("TOPRIGHT", 0, -170)
   status:SetJustifyH("LEFT")
   p.statusText = status
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-  local tip = Widgets:Text(p, "small", "小地图：左键打开 · 右键快照 · /wga", "muted")
-  tip:SetPoint("BOTTOMLEFT", 14, 14)
-  tip:SetPoint("BOTTOMRIGHT", -14, 14)
-  tip:SetJustifyH("LEFT")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+  selectGroup(SETTINGS_GROUPS[1].id)
   settingsPanel = p
   return p
 end
 
+--- 显示设置页（页签切换到「设置」时调用）
+function WGA.ShowSettingsPanel(parent)
+  local p = WGA.MountSettingsPanel(parent)
+  if not p then return nil end
+  p:Show()
+  refreshConfig()
+  return p
+end
 
-
-
-
-
-
-
-
-
-
-
-
-
+function WGA.HideSettingsPanel()
+  if settingsPanel and settingsPanel:IsShown() then
+    settingsPanel:Hide()
+  end
+end
 
 function WGA.RefreshSettingsPanel()
   refreshConfig()
 end
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 local charsPanel
 local selectChar
@@ -1495,7 +1505,8 @@ function WGA.MountCharsPanel(parent)
 
   local sideW = 220
   local gap = 10
-  local bodyH = Theme.sizes.frameHeight - Theme.sizes.headerHeight - 28
+  local hostH = (parent and parent.GetHeight and parent:GetHeight()) or Theme.sizes.frameHeight
+  local bodyH = hostH - Theme.sizes.headerHeight - 28
 
 
 
@@ -1551,6 +1562,7 @@ function WGA.MountCharsPanel(parent)
 
   p.sideList = Widgets:ScrollArea(side, sideW - 16, math.max(120, bodyH - 56))
   p.sideList:SetPoint("TOPLEFT", 8, -34)
+  p.sideList:SetPoint("BOTTOMRIGHT", -8, 8)
 
 
 
@@ -2157,7 +2169,8 @@ function WGA.MountGuildPanel(parent)
 
   local sideW = 220
   local gap = 10
-  local bodyH = Theme.sizes.frameHeight - Theme.sizes.headerHeight - 28
+  local hostH = (parent and parent.GetHeight and parent:GetHeight()) or Theme.sizes.frameHeight
+  local bodyH = hostH - Theme.sizes.headerHeight - 28
 
   local side = Widgets:Panel(p)
   side:SetPoint("TOPLEFT", 8, -8)
@@ -2170,6 +2183,7 @@ function WGA.MountGuildPanel(parent)
 
   p.sideList = Widgets:ScrollArea(side, sideW - 16, math.max(120, bodyH - 56))
   p.sideList:SetPoint("TOPLEFT", 8, -34)
+  p.sideList:SetPoint("BOTTOMRIGHT", -8, 8)
 
   p.emptySide = Widgets:Text(side, "small", "", "muted")
   p.emptySide:SetPoint("TOPLEFT", p.sideList, "TOPLEFT", 8, -8)
@@ -2224,9 +2238,11 @@ function WGA.MountGuildPanel(parent)
   p.summary:SetHeight(54)
 
   local listH = math.max(120, bodyH - 120)
-  local memberW = math.max(200, Theme.sizes.frameWidth - Theme.sizes.inset * 2 - sideW - gap - 40)
+  local hostW = (parent and parent.GetWidth and parent:GetWidth()) or Theme.sizes.frameWidth
+  local memberW = math.max(200, hostW - Theme.sizes.inset * 2 - sideW - gap - 40)
   p.memberList = Widgets:ScrollArea(detail, memberW, listH)
   p.memberList:SetPoint("TOPLEFT", 12, -100)
+  p.memberList:SetPoint("BOTTOMRIGHT", -12, 44)
 
   p.empty = Widgets:Text(detail, "small", "", "muted")
   p.empty:SetPoint("TOPLEFT", p.memberList, "TOPLEFT", 8, -8)
@@ -2247,8 +2263,8 @@ function WGA.RefreshGuildPanel()
 end
 
 function WGA.ToggleConfig()
-  if WGA.SetMainTab then
-    WGA.SetMainTab("settings")
+  if WGA.OpenActivitySettings then
+    WGA.OpenActivitySettings()
     return
   end
   if WGA.ToggleActivityUI then
@@ -2271,98 +2287,8 @@ end
 
 
 function WGA.InitUI()
-  local host = minimapAnchor()
-  if not host then
-    scheduleMinimapRefresh()
-    return
-  end
-
-  if WGAMinimapButton then
-    if WGAMinimapButton.bg then WGAMinimapButton.bg:Hide() end
-    if WGAMinimapButton.overlay then WGAMinimapButton.overlay:Show() end
-    if WGAMinimapButton.icon then
-      WGAMinimapButton.icon:ClearAllPoints()
-      WGAMinimapButton.icon:SetSize(20, 20)
-      WGAMinimapButton.icon:SetPoint("TOPLEFT", 7, -5)
-      WGAMinimapButton.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-    end
-    applyMinimapVisibility(WGAMinimapButton)
-    scheduleMinimapRefresh()
-    return
-  end
-
-  local btn = CreateFrame("Button", "WGAMinimapButton", host)
-  btn:SetSize(32, 32)
-  btn:SetFrameStrata("MEDIUM")
-  btn:SetFrameLevel((host.GetFrameLevel and host:GetFrameLevel() or 0) + 8)
-  btn:RegisterForClicks("AnyUp")
-  btn:RegisterForDrag("LeftButton")
-  btn:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
-
-  local overlay = btn:CreateTexture(nil, "OVERLAY")
-  overlay:SetSize(53, 53)
-  overlay:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
-  overlay:SetPoint("TOPLEFT")
-  btn.overlay = overlay
-
-  -- 与暴雪小地图按钮一致：图标落在 TrackingBorder 圆环孔内（勿用 CENTER，会看起来偏左）
-  local icon = btn:CreateTexture(nil, "BACKGROUND")
-  icon:SetSize(20, 20)
-  icon:SetPoint("TOPLEFT", 7, -5)
-  icon:SetTexture(ICON)
-  icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-  btn.icon = icon
-
-  btn:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-    GameTooltip:AddLine("WGA 公会助手")
-    local st = WGA.GetAutoState and WGA.GetAutoState() or {}
-    GameTooltip:AddLine(
-      string.format("自动保存：%s（延迟 %d 分）", st.enabled and "开" or "关", st.interval_min or 2),
-      0.7, 0.9, 0.7
-    )
-    GameTooltip:AddLine("左键：打开 WGA  右键：立即快照", 0.6, 0.6, 0.6)
-    GameTooltip:AddLine("拖动：调整位置  /wga minimap：重置图标", 0.6, 0.6, 0.6)
-    GameTooltip:Show()
-  end)
-  btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
-
-  btn:SetScript("OnClick", function(_, button)
-    if button == "RightButton" then
-      if WGA.DoSnapshot then
-        local ok, err = WGA.DoSnapshot(true)
-        if not ok then print("|cffff6666WGA|r 采集失败: " .. tostring(err)) end
-      end
-    else
-      if WGA.ToggleActivityUI then
-        WGA.ToggleActivityUI()
-      elseif WGA.ToggleConfig then
-        WGA.ToggleConfig()
-      end
-    end
-  end)
-
-  btn:SetScript("OnDragStart", function(self)
-    self:LockHighlight()
-    self:SetScript("OnUpdate", function(self)
-      local hostFrame = minimapAnchor() or host
-      if not hostFrame or not hostFrame.GetCenter then return end
-      local mx, my = GetCursorPosition()
-      local cx, cy = hostFrame:GetCenter()
-      local scale = hostFrame:GetEffectiveScale() or 1
-      if not cx or not cy or scale == 0 then return end
-      local db = ensureDB()
-      db.angle = math.deg(math.atan2(my / scale - cy, mx / scale - cx))
-      updateMinimapPos(self)
-    end)
-  end)
-  btn:SetScript("OnDragStop", function(self)
-    self:SetScript("OnUpdate", nil)
-    self:UnlockHighlight()
-  end)
-
-  applyMinimapVisibility(btn)
-  scheduleMinimapRefresh()
+  if not Minimap then return end
+  registerMinimap()
 end
 
 

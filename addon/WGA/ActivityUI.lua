@@ -14,7 +14,6 @@ local searchBox
 local selectedId
 local createOpen = false
 local createPanel
-local settingsPanel
 local charsPanel
 local guildPanel
 local chatPanel
@@ -31,6 +30,85 @@ local toolbarFrames = {}
 local mainTabButtons = {}
 local mainTabBar
 local activeTab = "lfg"
+-- 窗口化：小窗口只展示寻求组队
+local compactWindow = false
+local windowToggleBtn
+local applyCompactLayout
+local updateCompactResizeHint
+C.COMPACT_W = 620
+C.COMPACT_H = 540
+
+local function loadCompactWindow()
+  local v = type(WGADB) == "table" and type(WGADB.ui) == "table" and WGADB.ui.compact_window
+  -- 默认小窗：没有存档（首次使用）也按小窗打开；只有明确存成大窗(false)时才用大窗
+  return v ~= false
+end
+
+local function rememberCompactWindow(on)
+  if type(WGADB) ~= "table" then return end
+  WGADB.ui = type(WGADB.ui) == "table" and WGADB.ui or {}
+  WGADB.ui.compact_window = on and true or false
+end
+
+-- 大窗 / 小窗尺寸分别存档：拖拽缩放结束后写入，重开时按当前模式还原
+local applyingWindowSize = false
+local rememberWindowSize
+local applyWindowSize
+
+local function minWindowSize(compact)
+  local s = Theme.sizes
+  if compact then
+    return s.minCompactWidth or 560, s.minCompactHeight or 420
+  end
+  return s.minFrameWidth or 900, s.minFrameHeight or 600
+end
+
+local function savedWindowSize(compact)
+  if type(WGADB) ~= "table" or type(WGADB.ui) ~= "table" then return nil end
+  local key = compact and "compact_window_size" or "window_size"
+  local v = WGADB.ui[key]
+  if type(v) ~= "table" then return nil end
+  local w, h = tonumber(v.w), tonumber(v.h)
+  if not w or not h or w ~= w or h ~= h or w < 1 or h < 1 then return nil end
+  return w, h
+end
+
+local function clampWindowSize(w, h, compact)
+  local minW, minH = minWindowSize(compact)
+  local uiW = (UIParent and UIParent.GetWidth and UIParent:GetWidth()) or 0
+  local uiH = (UIParent and UIParent.GetHeight and UIParent:GetHeight()) or 0
+  if uiW < 1 then uiW = 1920 end
+  if uiH < 1 then uiH = 1080 end
+  local maxW = math.max(minW, uiW)
+  local maxH = math.max(minH, uiH)
+  w = tonumber(w) or (compact and C.COMPACT_W or Theme.sizes.frameWidth)
+  h = tonumber(h) or (compact and C.COMPACT_H or Theme.sizes.frameHeight)
+  w = math.max(minW, math.min(w, maxW))
+  h = math.max(minH, math.min(h, maxH))
+  return math.floor(w + 0.5), math.floor(h + 0.5), minW, minH, maxW, maxH
+end
+
+applyWindowSize = function(f, compact)
+  if not f then return end
+  local savedW, savedH = savedWindowSize(compact)
+  local w, h, minW, minH, maxW, maxH = clampWindowSize(savedW, savedH, compact)
+  if f.SetSizeBounds then
+    f:SetSizeBounds(minW, minH, maxW, maxH)
+  end
+  applyingWindowSize = true
+  f:SetSize(w, h)
+  applyingWindowSize = false
+end
+
+rememberWindowSize = function(f)
+  f = f or frame
+  if not f or type(WGADB) ~= "table" then return end
+  local w, h = f:GetWidth(), f:GetHeight()
+  if not w or not h or w < 1 or h < 1 then return end
+  WGADB.ui = type(WGADB.ui) == "table" and WGADB.ui or {}
+  local key = compactWindow and "compact_window_size" or "window_size"
+  WGADB.ui[key] = { w = math.floor(w + 0.5), h = math.floor(h + 0.5) }
+end
 
 local function loadLastMainTab()
   local t = type(WGADB) == "table" and type(WGADB.ui) == "table" and WGADB.ui.last_main_tab
@@ -347,6 +425,10 @@ end
 local function layoutHeaderTabs(host)
   host = host or frame
   if not host or not host.title or not mainTabBar then return end
+  if compactWindow then
+    mainTabBar:Hide()
+    return
+  end
   mainTabBar:ClearAllPoints()
   mainTabBar:SetPoint("LEFT", host.title, "RIGHT", 16, 0)
   if host.header then
@@ -1815,10 +1897,12 @@ local function ensureCreatePanel(parent)
     if self.label then self.label:SetText(text or "") end
   end
 
-  local gridW = Theme.sizes.frameWidth - Theme.sizes.inset * 2 - 28
+  local frameW = (frame and frame.GetWidth and frame:GetWidth()) or Theme.sizes.frameWidth
+  local gridW = math.max(560, frameW - Theme.sizes.inset * 2 - 28)
   local gridH = 152
   p.grid = Widgets:ScrollArea(p, gridW, gridH)
   p.grid:SetPoint("TOPLEFT", 14, gridTop)
+  p.grid:SetPoint("TOPRIGHT", -14, gridTop)
   p.instChips = {}
   p._gridTop = gridTop
   p._gridH = gridH
@@ -1864,26 +1948,24 @@ local function ensureCreatePanel(parent)
   end
 
   local lastFilterSrc = "level"
-  local colText = Theme:Color("text")
-  local colMuted = Theme:Color("muted")
-  local colTextDark = Theme:Color("textDark")
-  local colBtn = Theme:Color("button")
-  local colHover = Theme:Color("buttonHover")
-  local colAccent = Theme:Color("accent")
 
   --- 单层底色改色：避免多 Texture Show/Hide 触发 OnLeave 风暴
+  --- 色值按当前皮肤实时取，切换皮肤后重绘即生效
   local function paintInstChip(chip)
     local c
+    local colText = Theme:Color("text")
+    local colMuted = Theme:Color("muted")
+    local colTextDark = Theme:Color("textDark")
     if chip._selected then
-      c = colAccent
+      c = Theme:Color("accent")
       chip.titleFs:SetTextColor(colTextDark[1], colTextDark[2], colTextDark[3], 1)
       chip.subFs:SetTextColor(colTextDark[1], colTextDark[2], colTextDark[3], 1)
     elseif chip._hovered then
-      c = colHover
+      c = Theme:Color("buttonHover")
       chip.titleFs:SetTextColor(colText[1], colText[2], colText[3], 1)
       chip.subFs:SetTextColor(colMuted[1], colMuted[2], colMuted[3], 1)
     else
-      c = colBtn
+      c = Theme:Color("button")
       chip.titleFs:SetTextColor(colText[1], colText[2], colText[3], 1)
       chip.subFs:SetTextColor(colMuted[1], colMuted[2], colMuted[3], 1)
     end
@@ -1925,7 +2007,8 @@ local function ensureCreatePanel(parent)
 
     chip.bg = chip:CreateTexture(nil, "BACKGROUND")
     chip.bg:SetAllPoints()
-    chip.bg:SetColorTexture(colBtn[1], colBtn[2], colBtn[3], 1)
+    local bgc = Theme:Color("button")
+    chip.bg:SetColorTexture(bgc[1], bgc[2], bgc[3], 1)
 
     chip.titleFs = chip:CreateFontString(nil, "OVERLAY", Theme.fonts.small)
     chip.titleFs:SetPoint("TOPLEFT", 8, -6)
@@ -1955,6 +2038,7 @@ local function ensureCreatePanel(parent)
       refreshSummary()
       maybeAutofillTitle()
     end)
+    Theme:AddPaint(chip, function() paintInstChip(chip) end)
     return chip
   end
 
@@ -2096,6 +2180,7 @@ local function ensureCreatePanel(parent)
     showAllRow:SetPoint("RIGHT", selectAll, "LEFT", -10, 0)
     p.grid:ClearAllPoints()
     p.grid:SetPoint("TOPLEFT", 14, gridTop)
+    p.grid:SetPoint("TOPRIGHT", -14, gridTop)
     if p.layoutForm then p.layoutForm() end
   end
 
@@ -2624,13 +2709,19 @@ local function paintRosterRowIcons(line, m)
 end
 
 -- 成员底色工具集中到一表，避免主 chunk 局部变量突破 WoW 200 上限
-local MemberPaint = {
-  BG = {
-    signed_party = { 0.24, 0.61, 0.43, 0.55 }, -- 绿：已报名且在当前队伍
-    signed_only = { 0.16, 0.20, 0.26, 0.92 }, -- 灰蓝：已报名未入组
-    party_only = { 0.22, 0.45, 0.62, 0.55 }, -- 蓝：在队伍但未报名本活动
-  },
-}
+-- 色值统一来自 Theme（每个皮肤一套），这里只按成员状态选角色名
+local MemberPaint = {}
+
+function MemberPaint.bg(kind)
+  local role = "memberSignedOnly"
+  if kind == "signed_party" then
+    role = "memberSignedParty" -- 绿：已报名且在当前队伍
+  elseif kind == "party_only" then
+    role = "memberPartyOnly" -- 蓝：在队伍但未报名本活动
+  end
+  local c = Theme and Theme:Color(role)
+  return c or { 0.16, 0.20, 0.26, 0.92 }
+end
 
 function MemberPaint.kind(m)
   if not m then return "signed_only" end
@@ -2647,12 +2738,15 @@ function MemberPaint.rowBg(line, m, hovered)
   if not line then return end
   local kind = MemberPaint.kind(m)
   line._memberKind = kind
-  local c = MemberPaint.BG[kind] or MemberPaint.BG.signed_only
+  local c = MemberPaint.bg(kind)
   local r, g, b, a = c[1], c[2], c[3], c[4] or 1
   if hovered then
-    r = math.min(1, r * 1.12)
-    g = math.min(1, g * 1.12)
-    b = math.min(1, b * 1.12)
+    -- 暗色提亮 / 浅色压暗：按底色亮度选方向，两种皮肤都有悬停反馈
+    local darker = (r + g + b) / 3 > 0.6
+    local mul = darker and 0.94 or 1.12
+    r = math.min(1, math.max(0, r * mul))
+    g = math.min(1, math.max(0, g * mul))
+    b = math.min(1, math.max(0, b * mul))
   end
   if line.SetBackdropColor then
     line:SetBackdropColor(r, g, b, a)
@@ -2681,7 +2775,7 @@ function MemberPaint.slotBg(slot, m)
     bg:SetAllPoints()
     slot.slotBg = bg
   end
-  local c = MemberPaint.BG[MemberPaint.kind(m)] or MemberPaint.BG.signed_only
+  local c = MemberPaint.bg(MemberPaint.kind(m))
   slot.slotBg:SetColorTexture(c[1], c[2], c[3], c[4] or 1)
   slot.slotBg:Show()
 end
@@ -2868,11 +2962,14 @@ local function paintListMemberIcons(rowBtn, row)
     local tex = rowBtn:CreateTexture(nil, "ARTWORK")
     tex:SetSize(14, 14)
     tex:SetTexture("Interface\\AddOns\\WGA\\Media\\chevron-right")
-    local muted = Theme and Theme:Color("muted")
-    if muted then
-      tex:SetVertexColor(muted[1], muted[2], muted[3], muted[4] or 0.95)
-    end
     rowBtn.enterArrow = tex
+  end
+  -- 每次画行时按当前皮肤重取颜色，切换皮肤后不会残留旧色调
+  do
+    local muted = Theme:Color("muted")
+    if muted and rowBtn.enterArrow.SetVertexColor then
+      rowBtn.enterArrow:SetVertexColor(muted[1], muted[2], muted[3], 0.95)
+    end
   end
   rowBtn.enterArrow:ClearAllPoints()
   rowBtn.enterArrow:SetPoint("RIGHT", rowBtn, "RIGHT", -x, 0)
@@ -3185,6 +3282,7 @@ local function paintSoftRowBg(frame, colorName)
     frame._softBg = bg
   end
   local c = Theme and Theme:Color(colorName or "panelSoft")
+  frame._softBgRole = colorName or "panelSoft"
   if c then bg:SetColorTexture(c[1], c[2], c[3], c[4] or 0.98) end
 end
 
@@ -3192,6 +3290,7 @@ local function makeFilterRow(parent, labelText, height, bgName)
   local row = CreateFrame("Frame", nil, parent)
   row:SetHeight(height or 28)
   paintSoftRowBg(row, bgName or "panelSoft")
+  Theme:AddPaint(row, function() paintSoftRowBg(row, row._softBgRole) end)
   local lab = Widgets:Text(row, "small", labelText or "", "muted")
   lab:SetPoint("LEFT", 6, 0)
   -- 两个汉字约需 28–32，过窄会竖排换行
@@ -4307,6 +4406,7 @@ local function ensureDetail(parent)
   tabBar:SetPoint("TOPRIGHT", -8, -8)
   tabBar:SetHeight(28)
   paintSoftRowBg(tabBar, "background")
+  Theme:AddPaint(tabBar, function() paintSoftRowBg(tabBar, "background") end)
   p.tabBar = tabBar
 
   local tabInnerW = C.DETAIL_RIGHT_W - 16
@@ -4642,7 +4742,7 @@ openActivityDetail = function(row, rowBtn)
   for _, btn in ipairs(toolbarFrames) do btn:Hide() end
   if charsPanel then charsPanel:Hide() end
   if guildPanel then guildPanel:Hide() end
-  if settingsPanel then settingsPanel:Hide() end
+  if WGA.HideSettingsPanel then WGA.HideSettingsPanel() end
 
   p._row = row
   p._msgTarget = (row.host and row.host.name) and tostring(row.host.name) or nil
@@ -4833,7 +4933,9 @@ function WGA.RefreshActivityUI()
       listEmptyText:Hide()
     end
   end
-  local listW = Theme.sizes.frameWidth - Theme.sizes.inset * 2
+  -- 列表宽度跟随窗口实际宽度（缩放后行内容同步拉伸）
+  local frameW = (frame and frame.GetWidth and frame:GetWidth()) or Theme.sizes.frameWidth
+  local listW = frameW - Theme.sizes.inset * 2
   if filterPanelOpen then
     listW = listW - C.FILTER_PANEL_W - 8
   end
@@ -4979,9 +5081,9 @@ local function hideAllContent()
   createOpen = false
   activityDetailOpen = false
   if createPanel then createPanel:Hide() end
-  if settingsPanel then settingsPanel:Hide() end
   if charsPanel then charsPanel:Hide() end
   if guildPanel then guildPanel:Hide() end
+  if WGA.HideSettingsPanel then WGA.HideSettingsPanel() end
   if chatPanel then chatPanel:Hide() end
   if WGA.HideLfgPanel then WGA.HideLfgPanel() end
   if listHost then listHost:Hide() end
@@ -5020,8 +5122,13 @@ function WGA.SetMainTab(tabId)
   if tabId ~= "activity" and tabId ~= "lfg" and tabId ~= "chat" and tabId ~= "chars" and tabId ~= "guild" and tabId ~= "settings" then
     tabId = "lfg"
   end
+  -- 小窗口只有寻求组队内容
+  if compactWindow and tabId ~= "lfg" then
+    tabId = "lfg"
+  end
   activeTab = tabId
-  rememberMainTab(tabId)
+  -- 小窗固定只看寻求组队：别把「大窗上次的模块」覆盖成 lfg
+  if not compactWindow then rememberMainTab(tabId) end
   if not f:IsShown() then
     f:Show()
   end
@@ -5066,13 +5173,7 @@ function WGA.SetMainTab(tabId)
       if WGA.RefreshGuildPanel then WGA.RefreshGuildPanel() end
     end
   elseif tabId == "settings" then
-    if not settingsPanel and WGA.MountSettingsPanel then
-      settingsPanel = WGA.MountSettingsPanel(f)
-    end
-    if settingsPanel then
-      settingsPanel:Show()
-      if WGA.RefreshSettingsPanel then WGA.RefreshSettingsPanel() end
-    end
+    if WGA.ShowSettingsPanel then WGA.ShowSettingsPanel(f) end
   end
 end
 
@@ -5170,7 +5271,168 @@ function WGA.ShowActivityEdit(row, returnToDetail)
 end
 
 function WGA.OpenActivitySettings()
+  local f = createFrame()
+  if not f then return end
+  -- 小窗没有页签栏：先切回大窗，再进「设置」页签
+  if compactWindow then
+    rememberWindowSize(f)
+    compactWindow = false
+    rememberCompactWindow(false)
+    applyCompactLayout(f)
+  end
+  if not f:IsShown() then f:Show() end
   WGA.SetMainTab("settings")
+end
+
+-- 小窗品牌字标右侧的缩放提示：淡灰小字；宽度不够时逐字截断加「…」，不换行
+local COMPACT_HINT_TEXT = "拖动边缘可缩放"
+
+local function setCompactHintText(fs, avail)
+  fs:SetText(COMPACT_HINT_TEXT)
+  if (fs:GetStringWidth() or 0) <= avail then
+    fs:Show()
+    return
+  end
+  local chars, i = {}, 1
+  while i <= #COMPACT_HINT_TEXT do
+    local b = string.byte(COMPACT_HINT_TEXT, i)
+    local n = 1
+    if b >= 0xF0 then n = 4
+    elseif b >= 0xE0 then n = 3
+    elseif b >= 0xC0 then n = 2
+    end
+    chars[#chars + 1] = COMPACT_HINT_TEXT:sub(i, i + n - 1)
+    i = i + n
+    fs:SetText(table.concat(chars) .. "…")
+    if (fs:GetStringWidth() or 0) > avail then
+      chars[#chars] = nil
+      break
+    end
+  end
+  if #chars == 0 then
+    fs:Hide()
+    return
+  end
+  fs:Show()
+  fs:SetText(table.concat(chars) .. "…")
+end
+
+updateCompactResizeHint = function(f)
+  f = f or frame
+  if not f or not f.compactResizeHint then return end
+  local fs, hit = f.compactResizeHint, f.compactResizeHintHit
+  if not compactWindow then
+    fs:Hide()
+    if hit then hit:Hide() end
+    return
+  end
+  -- 可用宽度 = 窗口宽 - 左侧（logo / WGA / 寻求组队）- 右侧（设置 / 切换按钮 / 关闭）
+  local fw = (f.GetWidth and f:GetWidth()) or 0
+  local tw = (f.title and f.title:GetStringWidth()) or 0
+  local lw = (f.compactLabel and f.compactLabel:GetStringWidth()) or 0
+  local bw = (windowToggleBtn and windowToggleBtn:GetWidth()) or 88
+  local sw = (f.settingsBtn and f.settingsBtn:GetWidth()) or 64
+  local left = Theme.sizes.inset + 28 + 8 + tw + 10 + lw + 10
+  local right = 10 + sw + 8 + bw + 8 + 24 + 12
+  setCompactHintText(fs, fw - left - right)
+  if hit then
+    if fs:IsShown() then
+      hit:SetWidth(math.max(1, fs:GetStringWidth() or 0))
+      hit:Show()
+    else
+      hit:Hide()
+    end
+  end
+end
+
+--- 小窗口 / 大窗口切换：尺寸、顶栏 Tab、LFG 工具栏保持一致
+applyCompactLayout = function(f)
+  f = f or frame
+  if not f then return end
+  if compactWindow then
+    applyWindowSize(f, true)
+    if mainTabBar then mainTabBar:Hide() end
+    if windowToggleBtn then windowToggleBtn:SetSelected(true) end
+    if activeTab ~= "lfg" then
+      WGA.SetMainTab("lfg")
+    elseif WGA.RefreshLfgPanel then
+      WGA.RefreshLfgPanel()
+    end
+  else
+    applyWindowSize(f, false)
+    if windowToggleBtn then windowToggleBtn:SetSelected(false) end
+    layoutHeaderTabs(f)
+  end
+  if f.compactLabel then
+    if compactWindow then f.compactLabel:Show() else f.compactLabel:Hide() end
+  end
+  -- 标题栏「设置」入口只在小窗出现（大窗走页签栏）
+  if f.settingsBtn then
+    if compactWindow then f.settingsBtn:Show() else f.settingsBtn:Hide() end
+  end
+  updateCompactResizeHint(f)
+  -- 按钮文案随当前模式：小窗显示「公会活动」，大窗显示「寻求组队」
+  if windowToggleBtn then
+    setButtonLabel(windowToggleBtn, compactWindow and "公会活动" or "寻求组队")
+  end
+  if WGA.SetLfgCompactMode then
+    WGA.SetLfgCompactMode(compactWindow)
+  end
+end
+
+-- 缩放过程中收紧布局：拖拽时合并成一次，避免每一帧都重画列表
+local resizeLayoutPending = false
+local resizeTicker
+
+local function applyWindowResizeLayout()
+  local f = frame
+  if not f or not f:IsShown() then return end
+  if layoutActivityToolbar then layoutActivityToolbar() end
+  if compactWindow then
+    updateCompactResizeHint(f)
+    if WGA.RefreshLfgPanel then WGA.RefreshLfgPanel() end
+    return
+  end
+  if activeTab == "activity" then
+    if WGA.RefreshActivityUI then WGA.RefreshActivityUI() end
+  elseif activeTab == "lfg" then
+    if WGA.RefreshLfgPanel then WGA.RefreshLfgPanel() end
+  elseif activeTab == "chat" then
+    if WGA.RefreshChatHub then WGA.RefreshChatHub() end
+  elseif activeTab == "chars" then
+    if WGA.RefreshCharsPanel then WGA.RefreshCharsPanel() end
+  elseif activeTab == "guild" then
+    if WGA.RefreshGuildPanel then WGA.RefreshGuildPanel() end
+  end
+  if WGA.RefreshLfgFilterPosition then WGA.RefreshLfgFilterPosition() end
+end
+
+local function runWindowResizeLayout()
+  resizeLayoutPending = false
+  applyWindowResizeLayout()
+end
+
+local function scheduleWindowResizeLayout()
+  if resizeLayoutPending then return end
+  resizeLayoutPending = true
+  if C_Timer and C_Timer.After then
+    C_Timer.After(0.12, runWindowResizeLayout)
+    return
+  end
+  if not resizeTicker then
+    resizeTicker = CreateFrame("Frame")
+    resizeTicker:Hide()
+    resizeTicker:SetScript("OnUpdate", function(self, elapsed)
+      self.elapsed = (self.elapsed or 0) + elapsed
+      if (self.elapsed or 0) >= 0.12 then
+        self.elapsed = 0
+        self:Hide()
+        runWindowResizeLayout()
+      end
+    end)
+  end
+  resizeTicker.elapsed = 0
+  resizeTicker:Show()
 end
 
 createFrame = function()
@@ -5179,10 +5441,13 @@ createFrame = function()
     print("|cffff6666WGA|r 主题未加载")
     return nil
   end
+  compactWindow = loadCompactWindow()
 
   local f = Widgets:Shell("WGAActivityFrame", UIParent)
   f.title:SetText("WGA")
   f:Hide()
+  -- 首帧按存档里当前模式的尺寸摆好，并同步最小尺寸
+  applyWindowSize(f, compactWindow)
 
   -- 品牌 Logo + 标题：相对顶栏垂直居中（勿再用 TOP 偏移，易偏上/偏下）
   if f.logo then
@@ -5199,6 +5464,12 @@ createFrame = function()
   else
     f.title:SetPoint("LEFT", f.header, "LEFT", Theme.sizes.inset, 0)
   end
+  -- 小窗：logo / WGA 字样右侧标「寻求组队」，与 WGA 字样同款式，作为品牌字标的一部分
+  f.compactLabel = Widgets:Text(f.header, "title", "寻求组队", "text")
+  f.compactLabel:SetHeight(28)
+  if f.compactLabel.SetJustifyV then f.compactLabel:SetJustifyV("MIDDLE") end
+  f.compactLabel:SetPoint("LEFT", f.title, "RIGHT", 10, 0)
+  f.compactLabel:Hide()
 
   -- 顶栏 MUI Tabs（连续条 + 底指示线，非独立按钮）
   mainTabBar = Widgets:TabBar(f.header, C.MAIN_TABS)
@@ -5221,6 +5492,89 @@ createFrame = function()
     f.close:ClearAllPoints()
     f.close:SetPoint("RIGHT", f.header, "RIGHT", -12, 0)
   end
+
+  -- 关闭按钮左侧：小窗 / 大窗切换（文案随当前模式变化，宽度容纳「公会活动」「寻求组队」）
+  windowToggleBtn = Widgets:Button(f.header, compactWindow and "公会活动" or "寻求组队", 88, 24)
+  windowToggleBtn:SetPoint("RIGHT", f.close, "LEFT", -8, 0)
+  windowToggleBtn:SetFrameLevel((f.header:GetFrameLevel() or 1) + 7)
+  windowToggleBtn:HookScript("OnEnter", function(self)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    if compactWindow then
+      GameTooltip:SetText("公会活动", 1, 1, 1)
+      GameTooltip:AddLine("切换到完整窗口：公会活动、寻求组队、聊天、角色与公会。设置按钮在标题栏。", 0.7, 0.75, 0.8, true)
+    else
+      GameTooltip:SetText("寻求组队", 1, 1, 1)
+      GameTooltip:AddLine("切换到小窗口：只保留寻求组队列表。", 0.7, 0.75, 0.8, true)
+    end
+    GameTooltip:Show()
+  end)
+  windowToggleBtn:HookScript("OnLeave", function(self)
+    if GameTooltip and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+  end)
+  windowToggleBtn:SetScript("OnClick", function()
+    -- 先存下当前模式的尺寸，再切换
+    rememberWindowSize(f)
+    compactWindow = not compactWindow
+    rememberCompactWindow(compactWindow)
+    applyCompactLayout(f)
+    -- 回到大窗：恢复切到小窗前所在的模块（小窗不写 last_main_tab，所以这里读得到）
+    if not compactWindow then
+      local prev = loadLastMainTab()
+      if prev ~= activeTab then WGA.SetMainTab(prev) end
+    end
+  end)
+  windowToggleBtn:SetSelected(compactWindow)
+  f.windowToggleBtn = windowToggleBtn
+
+  -- 关闭钮左侧第二个按钮：设置（仅小窗保留入口，点它切回大窗并进设置页签）
+  local settingsBtn = Widgets:Button(f.header, "设置", 64, 24)
+  settingsBtn:SetPoint("RIGHT", windowToggleBtn, "LEFT", -8, 0)
+  settingsBtn:SetFrameLevel((f.header:GetFrameLevel() or 1) + 7)
+  settingsBtn:HookScript("OnEnter", function(self)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:SetText("设置", 1, 1, 1)
+    GameTooltip:AddLine("切换到完整窗口并打开设置页签。", 0.7, 0.75, 0.8, true)
+    GameTooltip:Show()
+  end)
+  settingsBtn:HookScript("OnLeave", function(self)
+    if GameTooltip and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+  end)
+  settingsBtn:SetScript("OnClick", function()
+    hideActivityMenus()
+    if WGA.OpenActivitySettings then WGA.OpenActivitySettings() end
+  end)
+  settingsBtn:Hide()
+  f.settingsBtn = settingsBtn
+
+  -- 小窗：字标右侧「拖动边缘可缩放」提示（淡灰小字，大窗隐藏；悬停显示完整说明）
+  f.compactResizeHint = Widgets:Text(f.header, "small", COMPACT_HINT_TEXT, "muted")
+  local hintFs = f.compactResizeHint
+  hintFs:SetJustifyH("LEFT")
+  hintFs:SetWordWrap(false)
+  if hintFs.SetNonSpaceWrap then hintFs:SetNonSpaceWrap(false) end
+  hintFs:SetPoint("LEFT", f.compactLabel, "RIGHT", 10, 0)
+  hintFs:SetPoint("RIGHT", settingsBtn, "LEFT", -10, 0)
+  hintFs:Hide()
+  local hintHit = CreateFrame("Frame", nil, f.header)
+  hintHit:SetPoint("LEFT", hintFs, "LEFT", 0, 0)
+  hintHit:SetHeight(18)
+  hintHit:SetWidth(1)
+  hintHit:SetFrameLevel((f.header:GetFrameLevel() or 1) + 6)
+  hintHit:EnableMouse(true)
+  hintHit:SetScript("OnEnter", function(self)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:SetText("拖动边缘可缩放", 1, 1, 1)
+    GameTooltip:AddLine("拖动窗口四边或四角可调整大小；小窗与大窗会分别记住各自的尺寸。", 0.7, 0.75, 0.8, true)
+    GameTooltip:Show()
+  end)
+  hintHit:SetScript("OnLeave", function(self)
+    if GameTooltip and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+  end)
+  hintHit:Hide()
+  f.compactResizeHintHit = hintHit
 
   -- 活动工具行：公会 | 类型 | 搜索（自适应拉伸） | 创建公会活动 | 刷新 | 筛选（高度对齐详情「返回活动」行）
   local filterY = -activityToolTop()
@@ -5254,10 +5608,7 @@ createFrame = function()
   searchBox._hint:SetJustifyH("LEFT")
   searchBox._hint:SetWordWrap(false)
   searchBox._hint:SetText("搜索")
-  do
-    local mc = Theme:Color("muted")
-    searchBox._hint:SetTextColor(mc[1], mc[2], mc[3], 0.9)
-  end
+  Theme:ApplyText(searchBox._hint, "muted")
   if searchBox.SetText then searchBox:SetText("") end
   searchBox:SetScript("OnTextChanged", function(self, userInput)
     searchQuery = tostring(self:GetText() or ""):match("^%s*(.-)%s*$") or ""
@@ -5341,7 +5692,7 @@ createFrame = function()
 
   f:SetScript("OnShow", function()
     hideActivityMenus()
-    layoutHeaderTabs(f)
+    applyCompactLayout(f)
     if WGA.CheckGuildScope then WGA.CheckGuildScope() end
     if syncGuildPicker then syncGuildPicker() end
     if syncCategoryPicker then syncCategoryPicker() end
@@ -5350,11 +5701,62 @@ createFrame = function()
       return
     end
     WGA.SetMainTab(activeTab or loadLastMainTab())
+    -- 关窗时 LFG 筛选浮层被收起，重开要按保存的筛选状态一起恢复（按钮与浮层保持一致）
+    if WGA.RefreshLfgFilterPosition then WGA.RefreshLfgFilterPosition() end
   end)
   f:SetScript("OnHide", function()
+    rememberWindowSize(f)
     hideActivityMenus()
+    if WGA.HideSettingsPanel then WGA.HideSettingsPanel() end
     if WGA.HideLfgMenus then WGA.HideLfgMenus() end
   end)
+
+  -- 拖拽缩放：尺寸变化后统一重排（合并成一次）；缩放结束写入存档
+  f:SetScript("OnSizeChanged", function()
+    if applyingWindowSize then return end
+    scheduleWindowResizeLayout()
+  end)
+  f._onResizeDone = function()
+    rememberWindowSize(f)
+    if WGA.RefreshLfgFilterPosition then WGA.RefreshLfgFilterPosition() end
+  end
+  f:HookScript("OnDragStop", function()
+    if WGA.RefreshLfgFilterPosition then WGA.RefreshLfgFilterPosition() end
+  end)
+
+  -- 切换皮肤：按当前页签重画业务内容（控件底色/文字已由 Theme 统一重刷）
+  if Theme and Theme.OnSkinChange then
+    Theme:OnSkinChange(function()
+      local host = frame
+      if not host or not host:IsShown() then return end
+      if detailPanel and detailPanel:IsShown() and detailPanel._row then
+        paintDetailLeft(detailPanel, detailPanel._row)
+        local mode = detailPanel._rightMode
+        if mode == "members" or mode == "review" then
+          refreshRosterList(detailPanel, mode)
+        end
+      end
+      if compactWindow then
+        updateCompactResizeHint(host)
+        if WGA.RefreshLfgPanel then WGA.RefreshLfgPanel() end
+        return
+      end
+      if activeTab == "activity" then
+        if WGA.RefreshActivityUI then WGA.RefreshActivityUI() end
+      elseif activeTab == "lfg" then
+        if WGA.RefreshLfgPanel then WGA.RefreshLfgPanel() end
+      elseif activeTab == "chat" then
+        if WGA.RefreshChatHub then WGA.RefreshChatHub() end
+      elseif activeTab == "chars" then
+        if WGA.RefreshCharsPanel then WGA.RefreshCharsPanel() end
+      elseif activeTab == "guild" then
+        if WGA.RefreshGuildPanel then WGA.RefreshGuildPanel() end
+      elseif activeTab == "settings" then
+        if WGA.RefreshSettingsPanel then WGA.RefreshSettingsPanel() end
+      end
+      if WGA.RefreshLfgFilterPosition then WGA.RefreshLfgFilterPosition() end
+    end)
+  end
 
   if UISpecialFrames then
     local found = false
@@ -5362,6 +5764,13 @@ createFrame = function()
       if n == "WGAActivityFrame" then found = true break end
     end
     if not found then table.insert(UISpecialFrames, "WGAActivityFrame") end
+  end
+
+  -- 首帧即按持久化的小窗状态摆好，避免先闪一下大窗
+  if compactWindow then
+    if mainTabBar then mainTabBar:Hide() end
+    if settingsBtn then settingsBtn:Show() end
+    if WGA.SetLfgCompactMode then WGA.SetLfgCompactMode(true) end
   end
 
   frame = f

@@ -6,7 +6,7 @@
 
 local ADDON_NAME = ...
 WGA = WGA or {}
-WGA.VERSION = "1.1.23"
+WGA.VERSION = "1.1.27"
 
 local DEFAULT_AUTO_MINUTES = 2
 local MIN_AUTO_MINUTES = 1
@@ -70,15 +70,19 @@ local function defaults()
     MIN_AUTO_MINUTES,
     math.min(MAX_AUTO_MINUTES, WGADB.auto_interval_min)
   )
-  if WGADB.minimap == nil then
-    WGADB.minimap = { angle = 220, hide = false }
-  end
   if type(WGADB.minimap) ~= "table" then
-    WGADB.minimap = { angle = 220, hide = false }
+    WGADB.minimap = {}
   end
-  if type(WGADB.minimap.angle) ~= "number" then
-    WGADB.minimap.angle = 220
+  -- 小地图按钮改由 LibDBIcon 绘制：旧 angle（度，拖动时可能是负数）迁到 minimapPos（0–360）
+  local mmPos = tonumber(WGADB.minimap.minimapPos)
+  if not mmPos or mmPos ~= mmPos then
+    mmPos = tonumber(WGADB.minimap.angle) or 220
   end
+  if mmPos ~= mmPos then
+    mmPos = 220
+  end
+  WGADB.minimap.minimapPos = mmPos % 360
+  WGADB.minimap.angle = nil
   if WGADB.minimap.hide == nil then
     WGADB.minimap.hide = false
   end
@@ -174,9 +178,18 @@ local function makeFlushBtn(parent, text, w, h, contained)
     end
     fs:SetTextColor(tc[1], tc[2], tc[3], 1)
   end
-  btn:SetScript("OnEnter", function() paint(true) end)
-  btn:SetScript("OnLeave", function() paint(false) end)
+  btn:SetScript("OnEnter", function(self)
+    self._hovered = true
+    paint(true)
+  end)
+  btn:SetScript("OnLeave", function(self)
+    self._hovered = false
+    paint(false)
+  end)
   paint(false)
+  if Theme and Theme.AddPaint then
+    Theme:AddPaint(btn, function() paint(btn._hovered) end)
+  end
   return btn
 end
 
@@ -192,11 +205,6 @@ local function ensureFlushPrompt()
   end
 
   local Theme = WGA.Theme
-  local bg = (Theme and Theme:Color("panel")) or { 0.10, 0.13, 0.18, 0.98 }
-  local border = (Theme and Theme:Color("border")) or { 0.16, 0.21, 0.27, 1 }
-  local accent = (Theme and Theme:Color("accent")) or { 0.24, 0.61, 0.43, 1 }
-  local text = (Theme and Theme:Color("text")) or { 0.91, 0.93, 0.96, 1 }
-  local muted = (Theme and Theme:Color("muted")) or { 0.58, 0.65, 0.72, 1 }
 
   local f = CreateFrame("Frame", "WGAFlushPrompt", UIParent)
   f:SetSize(400, 96)
@@ -214,12 +222,20 @@ local function ensureFlushPrompt()
 
   local fill = f:CreateTexture(nil, "BACKGROUND")
   fill:SetAllPoints()
-  fill:SetColorTexture(bg[1], bg[2], bg[3], bg[4] or 0.98)
+  if Theme and Theme.SetColorTexture then
+    Theme:SetColorTexture(fill, "panel")
+  else
+    fill:SetColorTexture(0.10, 0.13, 0.18, 0.98)
+  end
   f.bgFill = fill
 
   local function borderTex(anchor)
     local t = f:CreateTexture(nil, "BORDER")
-    t:SetColorTexture(border[1], border[2], border[3], 1)
+    if Theme and Theme.SetColorTexture then
+      Theme:SetColorTexture(t, "border")
+    else
+      t:SetColorTexture(0.16, 0.21, 0.27, 1)
+    end
     if anchor == "t" then
       t:SetPoint("TOPLEFT", 0, 0)
       t:SetPoint("TOPRIGHT", 0, 0)
@@ -247,13 +263,17 @@ local function ensureFlushPrompt()
   leftBar:SetPoint("TOPLEFT", 0, 0)
   leftBar:SetPoint("BOTTOMLEFT", 0, 0)
   leftBar:SetWidth(3)
-  leftBar:SetColorTexture(accent[1], accent[2], accent[3], 1)
+  if Theme and Theme.SetColorTexture then
+    Theme:SetColorTexture(leftBar, "accent")
+  else
+    leftBar:SetColorTexture(0.24, 0.61, 0.43, 1)
+  end
 
   local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
   title:SetPoint("TOPLEFT", 16, -12)
   title:SetPoint("TOPRIGHT", -14, -12)
   title:SetJustifyH("LEFT")
-  title:SetTextColor(text[1], text[2], text[3], 1)
+  if Theme and Theme.ApplyText then Theme:ApplyText(title, "text") end
   title:SetText("WGA 有数据待写入磁盘")
   f.title = title
 
@@ -261,7 +281,7 @@ local function ensureFlushPrompt()
   sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
   sub:SetPoint("RIGHT", -14, 0)
   sub:SetJustifyH("LEFT")
-  sub:SetTextColor(muted[1], muted[2], muted[3], 1)
+  if Theme and Theme.ApplyText then Theme:ApplyText(sub, "muted") end
   sub:SetText("点下方按钮重载界面后，桌面端才能读到最新数据")
   f.sub = sub
 
@@ -430,7 +450,7 @@ frame:SetScript("OnEvent", function(_, event, arg1)
       ))
     end
   elseif event == "PLAYER_ENTERING_WORLD" then
-    -- Forever / 小地图插件可能晚于 LOGIN 才建好 Minimap，再补一次
+    -- 小地图可能晚于 LOGIN 才建好：注册是幂等的，这里再补一次（不强制摆位）
     if WGA.InitUI then
       pcall(WGA.InitUI)
     end

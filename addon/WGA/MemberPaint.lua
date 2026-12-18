@@ -56,14 +56,26 @@ local ROLE_ATLAS_TINY = {
 local ROLE_BLIZZ = { tank = "TANK", healer = "HEALER", dps = "DAMAGER" }
 local ROLE_CN = { tank = "坦克", healer = "治疗", dps = "输出" }
 
+-- 成员行底色统一来自 Theme（每个皮肤一套角色色），这里只按状态映射角色名
+local BG_ROLE = {
+  signed_party = "memberSignedParty",
+  signed_only = "memberSignedOnly",
+  party_only = "memberPartyOnly",
+}
+local BG_FALLBACK = {
+  signed_party = { 0.24, 0.61, 0.43, 0.55 },
+  signed_only = { 0.16, 0.20, 0.26, 0.92 },
+  party_only = { 0.22, 0.45, 0.62, 0.55 },
+}
+
 local M = {
-  BG = {
-    signed_party = { 0.24, 0.61, 0.43, 0.55 },
-    signed_only = { 0.16, 0.20, 0.26, 0.92 },
-    party_only = { 0.22, 0.45, 0.62, 0.55 },
-  },
   MAX = MAX_LIST_MEMBER_ICONS,
 }
+
+function M.bg(kind)
+  local c = Theme and Theme:Color(BG_ROLE[kind] or "memberSignedOnly")
+  return c or BG_FALLBACK[kind] or BG_FALLBACK.signed_only
+end
 
 local function classFileToken(className)
   if type(className) ~= "string" or className == "" then return nil end
@@ -207,7 +219,7 @@ function M.slotBg(slot, m)
     bg:SetAllPoints()
     slot.slotBg = bg
   end
-  local c = M.BG[M.kind(m)] or M.BG.signed_only
+  local c = M.bg(M.kind(m))
   slot.slotBg:SetColorTexture(c[1], c[2], c[3], c[4] or 1)
   slot.slotBg:Show()
 end
@@ -553,16 +565,18 @@ local function ensureDualTip()
   f:SetClampedToScreen(true)
   f:EnableMouse(false)
   if f.SetBackdrop then
-    local bg = Theme and Theme:Color("panel") or { 0.1, 0.13, 0.18, 0.97 }
-    local border = Theme and Theme:Color("border") or { 0.2, 0.25, 0.32, 1 }
     f:SetBackdrop({
       bgFile = "Interface\\Buttons\\WHITE8X8",
       edgeFile = "Interface\\Buttons\\WHITE8X8",
       edgeSize = 1,
       insets = { left = 1, right = 1, top = 1, bottom = 1 },
     })
-    f:SetBackdropColor(bg[1], bg[2], bg[3], bg[4] or 0.97)
-    f:SetBackdropBorderColor(border[1], border[2], border[3], 1)
+    if Theme and Theme.RegisterPaper then
+      Theme:RegisterPaper(f, "panel")
+    else
+      f:SetBackdropColor(0.1, 0.13, 0.18, 0.97)
+      f:SetBackdropBorderColor(0.2, 0.25, 0.32, 1)
+    end
   end
   local title = f:CreateFontString(nil, "OVERLAY", (Theme and Theme.fonts and Theme.fonts.heading) or "GameFontNormal")
   title:SetPoint("TOPLEFT", DUAL_PAD, -DUAL_PAD)
@@ -571,7 +585,11 @@ local function ensureDualTip()
   f.titleFs = title
 
   local sep = f:CreateTexture(nil, "ARTWORK")
-  sep:SetColorTexture(0.3, 0.36, 0.42, 0.7)
+  if Theme and Theme.SetColorTexture then
+    Theme:SetColorTexture(sep, "border")
+  else
+    sep:SetColorTexture(0.3, 0.36, 0.42, 0.7)
+  end
   sep:SetWidth(1)
   f.sep = sep
 
