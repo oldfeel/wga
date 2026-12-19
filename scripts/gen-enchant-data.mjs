@@ -8,8 +8,10 @@
 //   node scripts/gen-enchant-data.mjs --refresh      # 强制重新下载
 //   node scripts/gen-enchant-data.mjs --build=1.60.1.71542
 //
-// 只输出「附魔 ID / 部位 / 材料 / 技能区间 / 配方法术 ID」这些 ID 与数值，
+// 输出「附魔 ID / 部位 / 材料 / 技能区间 / 配方法术 ID」这些 ID 与数值，
+// 以及由 SpellItemEnchantment 效果字段推导出的中文效果说明（eff，如「+5 武器伤害」）；
 // 名称与图标由插件在运行时通过客户端接口（C_Spell.GetSpellInfo 等）获取。
+// 注意：附魔配方法术的客户端说明是配方文案，不能当效果文本用。
 
 import fs from "node:fs";
 import path from "node:path";
@@ -76,10 +78,12 @@ function blockedByUnavailable(mats) {
 const SLOT_ORDER = [
   "HEAD", "NECK", "SHOULDER", "BACK", "CHEST", "SHIRT", "TABARD", "WRIST", "HANDS",
   "WAIST", "LEGS", "FEET", "FINGER1", "FINGER2", "TRINKET1", "TRINKET2",
-  "MAINHAND", "OFFHAND", "RELIC",
+  "MAINHAND", "OFFHAND", "SHIELD", "HOLDABLE", "RELIC",
 ];
 
 // InventoryType -> 插件部位码（位掩码按 1 << InventoryType 编码）
+// 14 = 盾牌、23 = 副手物品（held in off-hand），与可附魔的副手武器分开归类，
+// 否则角色页副手格会把武器附魔和盾牌附魔混在一起。
 const INV_TYPE_SLOT = {
   1: "HEAD",
   2: "NECK",
@@ -94,7 +98,7 @@ const INV_TYPE_SLOT = {
   11: "FINGER",
   12: "TRINKET",
   13: "MAINHAND",
-  14: "OFFHAND",
+  14: "SHIELD",
   15: null, // 远程武器：协议无对应部位
   16: "BACK",
   17: "MAINHAND",
@@ -102,12 +106,13 @@ const INV_TYPE_SLOT = {
   20: "CHEST",
   21: "MAINHAND",
   22: "OFFHAND",
-  23: "OFFHAND",
+  23: "HOLDABLE",
 };
 
 // ItemSubClass（武器）：位掩码按 1 << SubClassID 编码
 const WEAPON_1H = new Set([0, 4, 7, 13, 15]); // 单手斧 / 单手锤 / 单手剑 / 拳套 / 匕首
 const WEAPON_2H = new Set([1, 5, 6, 8, 10, 17]); // 双手斧 / 双手锤 / 长柄 / 双手剑 / 法杖 / 长矛
+const ARMOR_SUBCLASS_BUCKLER = 5;
 const ARMOR_SUBCLASS_SHIELD = 6;
 const ITEM_CLASS_WEAPON = 2;
 const ITEM_CLASS_ARMOR = 4;
@@ -244,8 +249,9 @@ function decodeSlots(equipped) {
           add(code);
         }
       }
-    } else if (Math.floor(subclasses / 2 ** ARMOR_SUBCLASS_SHIELD) % 2 === 1) {
-      add("OFFHAND"); // 盾牌：部位掩码为 0，只能靠子类判断
+    } else if (Math.floor(subclasses / 2 ** ARMOR_SUBCLASS_SHIELD) % 2 === 1
+      || Math.floor(subclasses / 2 ** ARMOR_SUBCLASS_BUCKLER) % 2 === 1) {
+      add("SHIELD"); // 盾牌/小盾：部位掩码为 0，只能靠子类判断
     }
   }
 
@@ -332,6 +338,214 @@ function decodeStats(row, effectsBySpell) {
 function luaStats(stats) {
   const parts = STAT_KEYS.filter((key) => stats[key] > 0).map((key) => `${key} = ${stats[key]}`);
   return parts.length ? `{ ${parts.join(", ")} }` : null;
+}
+
+// ---------------------------------------------------------------- 效果说明文本
+//
+// 附魔配方法术的客户端说明（C_Spell.GetSpellDescription）是「把某材料附加到某个部位」这类
+// 配方文案，不能拿来当效果。这里直接按 SpellItemEnchantment.Effect / EffectArg / EffectPointsMin
+// 以及它们引用的 SpellEffect 行推导效果文本，例如「+5 武器伤害」「耐力+8」「击中时可能：…」。
+
+// SpellItemEnchantment.Effect 取值
+const ENCHANT_EFFECT_DAMAGE = 2; // 附加武器伤害
+const ENCHANT_EFFECT_ARMOR = 4; // 附加护甲
+const ENCHANT_EFFECT_ITEM_MOD = 5; // 属性
+const ENCHANT_EFFECT_PROC = 1; // 击中时可能触发（EffectArg = 法术 ID）
+const ENCHANT_EFFECT_EQUIP = 3; // 装备后生效（EffectArg = 法术 ID）
+const ENCHANT_EFFECT_USE = 7; // 使用后生效（EffectArg = 法术 ID）
+
+// SpellEffect.Effect 取值
+const SPELL_EFFECT_APPLY_AURA = 6;
+const SPELL_EFFECT_SCHOOL_DAMAGE = 2;
+const SPELL_EFFECT_HEAL = 10;
+const SPELL_EFFECT_HEALTH_LEECH = 9;
+const SPELL_EFFECT_TRIGGER_SPELL = 64;
+
+// SpellEffect.EffectAura 取值
+const AURA_PROC_TRIGGER_SPELL = 42;
+
+// 法力回复的 ItemMod 与「每 5 秒」写法不同，单独处理
+const ITEM_MOD_MANA_REGEN = 43;
+
+const ITEM_MOD_TEXT = {
+  3: "敏捷", 4: "力量", 5: "智力", 6: "精神", 7: "耐力",
+  12: "防御", 13: "躲闪", 15: "格挡", 31: "命中", 32: "暴击", 36: "急速",
+  38: "攻击强度", 41: "治疗", 42: "法术伤害", 45: "法术强度",
+  51: "火焰抗性", 114: "剥皮技能",
+  84: "神圣法术强度", 85: "火焰法术强度", 86: "自然法术强度", 89: "奥术法术强度",
+  119: "法术强度", 121: "法术强度",
+};
+
+// 法术系别掩码（SpellEffect.EffectMiscValue_0 里的取值）
+const SCHOOL_TEXT = { 1: "物理", 2: "神圣", 4: "火焰", 8: "自然", 16: "冰霜", 32: "暗影", 64: "奥术" };
+
+// EffectAura = 29（属性）的 EffectMiscValue_0
+const AURA_STAT_TEXT = { 0: "力量", 1: "敏捷", 2: "耐力", 3: "智力", 4: "精神" };
+
+// EffectAura = 30（技能）的 EffectMiscValue_0
+const AURA_SKILL_TEXT = {
+  43: "单手剑技能", 44: "单手斧技能", 45: "拳套技能", 46: "匕首技能", 54: "单手锤技能",
+  55: "双手剑技能", 95: "防御技能", 136: "长柄武器技能", 160: "双手锤技能", 173: "法杖技能",
+  176: "投掷武器技能", 182: "采药技能", 186: "采矿技能", 226: "弓技能", 228: "弩技能",
+  229: "枪械技能", 356: "钓鱼技能", 393: "剥皮技能",
+};
+
+// EffectAura = 59（对特定类型目标增伤）的 EffectMiscValue_0
+const AURA_TARGET_TEXT = { 1: "野兽", 8: "元素" };
+
+const roundText = (value) => String(Math.round(Number(value) || 0));
+
+/** 增减都能读的写法：正值「力量+5」，负值「移动速度降低30%」 */
+function deltaText(label, value, unit = "") {
+  const n = Math.round(Number(value) || 0);
+  return n < 0 ? `${label}降低${Math.abs(n)}${unit}` : `${label}+${n}${unit}`;
+}
+
+function schoolText(misc) {
+  if (misc === 126 || misc === 127) return "法术";
+  return SCHOOL_TEXT[misc] || "";
+}
+
+/** 单条 SpellEffect 行（不含触发类光环）→ 效果片段，无法识别返回 null */
+function spellEffectText(effect) {
+  const type = Number(effect.Effect || 0);
+  const base = Number(effect.EffectBasePointsF || 0);
+  const misc = Number(effect.EffectMiscValue_0 || 0);
+  if (type === SPELL_EFFECT_SCHOOL_DAMAGE) {
+    return `造成${roundText(base)}点${SCHOOL_TEXT[misc] || ""}伤害`;
+  }
+  if (type === SPELL_EFFECT_HEAL) return `回复${roundText(base)}点生命值`;
+  if (type === SPELL_EFFECT_HEALTH_LEECH) return `吸取${roundText(base)}点生命值`;
+  if (type !== SPELL_EFFECT_APPLY_AURA) return null;
+
+  const aura = Number(effect.EffectAura || 0);
+  switch (aura) {
+    case 10: return deltaText("威胁值", base, "%");
+    case 12: return "使目标昏迷";
+    case 13: return deltaText(`${schoolText(misc)}伤害`, base);
+    case 15:
+    case 43: return `对攻击者造成${roundText(base)}点伤害`;
+    case 22:
+      return deltaText(`${misc === 126 || misc === 127 ? "全抗性" : `${SCHOOL_TEXT[misc] || ""}抗性`}`, base);
+    case 29:
+      return misc === -1 ? deltaText("全属性", base) : deltaText(AURA_STAT_TEXT[misc] || "属性", base);
+    case 30: return deltaText(AURA_SKILL_TEXT[misc] || "技能", base);
+    case 31:
+    case 33: return deltaText("移动速度", base, "%");
+    case 49: return deltaText("躲闪", base, "%");
+    case 51: return deltaText("格挡", base, "%");
+    case 52:
+    case 57:
+    case 290: return deltaText("暴击", base, "%");
+    case 54: return deltaText("命中", base, "%");
+    case 55: return deltaText("法术强度", base);
+    case 59: return deltaText(`对${AURA_TARGET_TEXT[misc] || "特定"}目标伤害`, base);
+    case 65: return deltaText("急速", base, "%");
+    case 69: return `吸收${roundText(base)}点伤害`;
+    case 77: return "免疫缴械";
+    case 85: return `每5秒回复${roundText(base)}点法力值`;
+    case 99:
+    case 124: return deltaText("攻击强度", base);
+    case 130: return deltaText("坐骑移动速度", base, "%");
+    case 135: return deltaText("治疗", base);
+    case 154: return deltaText("潜行等级", base);
+    case 319: return deltaText("攻击速度", base, "%");
+    case 674: return deltaText("护甲", base);
+    default: return null;
+  }
+}
+
+/**
+ * 法术的实际效果片段。
+ * 光环 42（触发型）会跟随 EffectTriggerSpell 继续解析，并把结果标记成 proc。
+ */
+function spellEffectsText(spellId, effectsBySpell, depth = 0) {
+  const parts = [];
+  let proc = false;
+  const rows = effectsBySpell.get(String(spellId)) || [];
+  const sorted = rows.slice().sort((a, b) => Number(a.EffectIndex || 0) - Number(b.EffectIndex || 0));
+  for (const effect of sorted) {
+    if (Number(effect.EffectAura || 0) === AURA_PROC_TRIGGER_SPELL) {
+      proc = true;
+      const trigger = Number(effect.EffectTriggerSpell || 0);
+      if (trigger > 0 && trigger !== Number(spellId) && depth < 2) {
+        const sub = spellEffectsText(trigger, effectsBySpell, depth + 1);
+        for (const part of sub.parts) parts.push(part);
+      }
+      continue;
+    }
+    if (Number(effect.Effect || 0) === SPELL_EFFECT_TRIGGER_SPELL && Number(effect.EffectTriggerSpell || 0) > 0) {
+      const trigger = Number(effect.EffectTriggerSpell);
+      if (depth < 2) {
+        const sub = spellEffectsText(trigger, effectsBySpell, depth + 1);
+        for (const part of sub.parts) parts.push(part);
+      }
+      continue;
+    }
+    const text = spellEffectText(effect);
+    if (text) parts.push(text);
+  }
+  return { parts, proc };
+}
+
+/** 效果文本去重（同一条目常有多个配方指向同一触发法术） */
+function joinUnique(parts, sep) {
+  const seen = new Set();
+  const out = [];
+  for (const part of parts) {
+    if (!part || seen.has(part)) continue;
+    seen.add(part);
+    out.push(part);
+  }
+  return out.join(sep);
+}
+
+/**
+ * 一条附魔 / 物品强化的效果说明。
+ * 返回 null 表示客户端数据里确实没有可用的结构化效果（调用方给兜底文案）。
+ */
+function effectText(row, effectsBySpell) {
+  if (!row) return null;
+  const parts = [];
+  const kinds = new Set();
+  for (let i = 0; i < 3; i++) {
+    const type = Number(row[`Effect_${i}`] || 0);
+    const arg = Number(row[`EffectArg_${i}`] || 0);
+    const points = Number(row[`EffectPointsMin_${i}`] || 0);
+    if (type === ENCHANT_EFFECT_DAMAGE) {
+      parts.push(`+${roundText(points)} 武器伤害`);
+      continue;
+    }
+    if (type === ENCHANT_EFFECT_ARMOR) {
+      parts.push(`护甲+${roundText(points)}`);
+      continue;
+    }
+    if (type === ENCHANT_EFFECT_ITEM_MOD) {
+      if (arg === ITEM_MOD_MANA_REGEN) parts.push(`每5秒回复${roundText(points)}点法力值`);
+      else if (ITEM_MOD_TEXT[arg]) parts.push(`${ITEM_MOD_TEXT[arg]}+${roundText(points)}`);
+      continue;
+    }
+    if (!(type === ENCHANT_EFFECT_PROC || type === ENCHANT_EFFECT_EQUIP || type === ENCHANT_EFFECT_USE) || !arg) continue;
+    kinds.add(type);
+    const { parts: sub, proc } = spellEffectsText(arg, effectsBySpell);
+    const text = joinUnique(sub, "，");
+    if (!text) continue;
+    if (type === ENCHANT_EFFECT_USE) parts.push(`使用：${text}`);
+    else if (type === ENCHANT_EFFECT_PROC || proc) parts.push(`击中时可能：${text}`);
+    else parts.push(text);
+  }
+  const text = joinUnique(parts, "；");
+  if (text) return text;
+  // 引用了法术但一条都解析不出来：按效果类别给出结构化兜底，绝不能退回配方/材料文案
+  if (kinds.has(ENCHANT_EFFECT_PROC)) return "攻击时可能触发额外效果";
+  if (kinds.has(ENCHANT_EFFECT_USE)) return "使用后获得额外强化效果";
+  if (kinds.has(ENCHANT_EFFECT_EQUIP)) return "装备后获得额外强化效果";
+  return null;
+}
+
+/** Lua 字符串（只处理本项目数据里出现的字符） */
+function luaText(text) {
+  return `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
 function luaSlots(slots) {
@@ -626,8 +840,9 @@ async function main() {
   lines.push("    byId[id].recipes[slot].mats   材料 { {物品ID, 数量}, ... }（按物品 ID 升序；nil = 无数据）");
   lines.push("    byId[id].recipes[slot].skill  所需技能 { 值, 值 }（配方物品 RequiredSkillRank；缺失时回退平凡下限，上限 300）");
   lines.push("    byId[id].stats            属性加成 { 代码 = 数值 }：STR/AGI/INT/STA/SPI/AP/SP/HEAL/CRIT/HIT/HASTE/DEF/DODGE/PARRY/BLOCK/ARMOR/RESIST");
+  lines.push("    byId[id].eff              效果说明（中文）：由 SpellItemEnchantment 效果字段与其引用的 SpellEffect 行推导，如「+5 武器伤害」「耐力+8」");
   lines.push("    bySlot[slot]              该部位可附的附魔 ID 数组（升序）");
-  lines.push("    items[id]                 物品强化（护甲片/马刺/瞄准镜等永久效果）：slots 部位、spell 使用法术、ench 附魔 ID、mats 材料、skill 所需技能、stats 属性");
+  lines.push("    items[id]                 物品强化（护甲片/马刺/瞄准镜等永久效果）：slots 部位、spell 使用法术、ench 附魔 ID、mats 材料、skill 所需技能、stats 属性、eff 效果说明");
   lines.push("    items[id].manual           true = 生成器内手工补录（其余均由客户端配方数据推导）");
   lines.push("    itemBySlot[slot]          该部位可用的物品强化 ID 数组（升序）");
   lines.push("    bound_mats[id]            true = 材料绑定/不可交易（ItemSparse.Bonding ≠ 0，拍卖行必然无货）");
@@ -637,17 +852,22 @@ async function main() {
   lines.push("WGA.ENCHANT_DATA = {");
   lines.push(`  build = "${build}",`);
   lines.push(`  generated = "${new Date().toISOString().slice(0, 10)}",`);
-  lines.push("  schema = 1,");
+  lines.push("  schema = 2,");
   lines.push(`  skill_line = ${ENCHANTING_SKILL_LINE},`);
   lines.push("  byId = {");
   let withStats = 0;
+  let withEffect = 0;
   for (const id of ids) {
     const entry = byId.get(id);
     const slots = sortSlots([...entry.slots]);
-    const stats = decodeStats(enchantById.get(String(id)) || {}, effectsBySpell);
+    const enchantRow = enchantById.get(String(id)) || {};
+    const stats = decodeStats(enchantRow, effectsBySpell);
     const statsLua = luaStats(stats);
     if (statsLua) withStats++;
+    const effect = effectText(enchantRow, effectsBySpell);
+    if (effect) withEffect++;
     const parts = [`slots = ${luaSlots(slots)}`];
+    if (effect) parts.push(`eff = ${luaText(effect)}`);
     if (statsLua) parts.push(`stats = ${statsLua}`);
     const recipeLines = [];
     for (const slot of slots) {
@@ -679,7 +899,10 @@ async function main() {
     if (mats) fields.push(`mats = ${mats}`);
     if (entry.skill) fields.push(`skill = { ${entry.skill[0]}, ${entry.skill[1]} }`);
     if (entry.ench) {
-      const statsLua = luaStats(decodeStats(enchantById.get(String(entry.ench)) || {}, effectsBySpell));
+      const enchantRow = enchantById.get(String(entry.ench)) || {};
+      const effect = effectText(enchantRow, effectsBySpell);
+      if (effect) fields.push(`eff = ${luaText(effect)}`);
+      const statsLua = luaStats(decodeStats(enchantRow, effectsBySpell));
       if (statsLua) fields.push(`stats = ${statsLua}`);
     }
     if (entry.manual) fields.push("manual = true");
@@ -723,7 +946,7 @@ async function main() {
   const sizeKb = (fs.statSync(OUT_FILE).size / 1024).toFixed(1);
   console.log("");
   console.log(`输出 ${path.relative(REPO_ROOT, OUT_FILE)}：${byId.size} 条附魔，${recipeBySpell.size - filteredEnchants.length} 条配方，${sizeKb} KB`);
-  console.log(`带属性附魔：${withStats} 条`);
+  console.log(`带属性附魔：${withStats} 条；带效果说明：${withEffect} 条`);
   if (filteredEnchants.length) {
     console.log(`  过滤不可做附魔 ${filteredEnchants.length} 条（材料不在客户端 ItemSparse）：`
       + filteredEnchants.map((f) => `附魔 ${f.enchant}/法术 ${f.spell}（缺 ${f.missing.join("/") || "无材料"}）`).join("，"));
@@ -743,6 +966,16 @@ async function main() {
   console.log(`多部位附魔：${multi} 条；无部位跳过配方：${skipped.length} 条；技能区间倒序：${skillAnomalies.length} 条`);
   console.log(`技能点数校对：${skillChecks.join(" ")}；超过 300 的配方：${overCap} 条`);
   console.log(`物品强化技能样本：秘银马刺=${(itemById.get(7969) || {}).skill ? itemById.get(7969).skill[0] : "?"}，中甲片=${(itemById.get(2313) || {}).skill ? itemById.get(2313).skill[0] : "?"}`);
+  // 效果说明抽查：改解码逻辑后先看这几条对不对
+  const effectSamples = [
+    ["附魔武器-超强打击", effectText(enchantById.get("1897") || {}, effectsBySpell)],
+    ["附魔胸甲-强效属性", effectText(enchantById.get("1891") || {}, effectsBySpell)],
+    ["附魔武器-十字军", effectText(enchantById.get("1900") || {}, effectsBySpell)],
+    ["中甲片", effectText(enchantById.get(String((itemById.get(2313) || {}).ench || 0)) || {}, effectsBySpell)],
+  ];
+  for (const [label, text] of effectSamples) console.log(`效果抽查：${label} = ${text || "（无）"}`);
+  const itemsWithEffect = itemIds.filter((id) => effectText(enchantById.get(String(itemById.get(id).ench || 0)) || {}, effectsBySpell)).length;
+  console.log(`物品强化带效果说明：${itemsWithEffect}/${itemIds.length} 条`);
   if (skillAnomalies.length) console.log("  倒序样例：" + skillAnomalies.slice(0, 5).join(", "));
   if (skipped.length) console.log("  跳过样例（远程武器/无部位）：" + skipped.slice(0, 5).join(", "));
 }

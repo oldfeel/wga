@@ -314,6 +314,24 @@ function WGA.EnchantGetPrice(itemId, force)
   return nil, "unknown", nil
 end
 
+--- 历史价的数据年龄（天）：Auctionator 记录该物品最后一次被扫描到的天数
+--- 来源：Auctionator.API.v1.GetAuctionAgeByItemID → Database:GetPriceAge（超过 21 天返回 nil）
+function WGA.EnchantPriceAge(itemId)
+  local id = tonumber(itemId)
+  if not id then return nil end
+  local api = auctionatorAPI()
+  if api and type(api.GetAuctionAgeByItemID) == "function" then
+    local ok, days = pcall(api.GetAuctionAgeByItemID, AUCTIONATOR_CALLER, id)
+    if ok and tonumber(days) then return tonumber(days) end
+  end
+  local db = auctionatorEnsureDatabase()
+  if type(db) == "table" and type(db.GetPriceAge) == "function" then
+    local ok, days = pcall(db.GetPriceAge, db, tostring(id))
+    if ok and tonumber(days) then return tonumber(days) end
+  end
+  return nil
+end
+
 local function describe(v)
   if v == nil then return "nil" end
   local t = type(v)
@@ -500,6 +518,36 @@ local function itemDisplayName(itemId)
     if ok and type(name) == "string" and name ~= "" then return name end
   end
   return nil
+end
+
+--- 打开 Auctionator「购物」tab，并按订单材料（含数量）发起搜索（临时清单，不写入用户保存的清单）
+--- 参考本机 Auctionator Source/API/v1/MultiSearch.lua：
+---   MultiSearchAdvanced 先点 AuctionatorTabs_Shopping，再建临时清单（tempShoppingList）并搜索
+--- entries = { { id = 物品ID, count = 数量 }, ... }
+function WGA.EnchantAuctionatorShopMaterials(entries)
+  local api = auctionatorShoppingApi()
+  if not api then return false, "nosupport" end
+  local terms = {}
+  for _, entry in ipairs(entries or {}) do
+    local id = tonumber(entry.id or entry[1])
+    local count = tonumber(entry.count or entry[2]) or 1
+    local name = id and itemDisplayName(id) or nil
+    if name and count > 0 then
+      terms[#terms + 1] = { searchString = name, isExact = true, quantity = count }
+    end
+  end
+  if #terms == 0 then return false, "empty" end
+
+  if type(api.MultiSearchAdvanced) == "function" then
+    local ok, err = pcall(api.MultiSearchAdvanced, AUCTIONATOR_CALLER, terms)
+    if ok then return true, "search" end
+    return false, "error", err
+  end
+
+  -- 旧版 Auctionator 没有临时清单 API：只切到购物页，绝不写入用户永久清单
+  local tab = _G.AuctionatorTabs_Shopping
+  if tab and type(tab.Click) == "function" then pcall(tab.Click, tab) end
+  return false, "notemp"
 end
 
 function WGA.EnchantAuctionatorShoppingAvailable()
@@ -846,17 +894,4 @@ function WGA.EnchantMaterialPriceLines()
     end
   end
   return lines, total, unknown, #list, orders
-end
-
---- 带价格的完整清单文本（一键复制）
-function WGA.EnchantMaterialTextWithPrices()
-  local lines, total, unknown, kinds, orders = WGA.EnchantMaterialPriceLines()
-  local out = { string.format("附魔材料汇总（%d 单 / %d 种）", orders, kinds) }
-  for _, line in ipairs(lines) do
-    out[#out + 1] = "- " .. line.text
-  end
-  out[#out + 1] = string.format("合计：%s%s", WGA.EnchantFormatMoney(total),
-    unknown > 0 and string.format("（另有 %d 种价格未知）", unknown) or "")
-  out[#out + 1] = "来源：Auctionator 缓存价 / 当前拍卖行扫价 / 未知（逐行标注）"
-  return table.concat(out, "\n")
 end

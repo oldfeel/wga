@@ -71,9 +71,10 @@ function Widgets:Button(parent, text, width, height)
   btn.label:SetShadowColor(0, 0, 0, 0)
 
   local function paint()
-    local border = Theme:Color("border")
+    local tone = btn.tone and Theme:Color(btn.tone) or nil
+    local border = tone or Theme:Color("border")
     if btn.selected or btn.variant == "contained" then
-      local acc = (btn.hovered and not btn.selected) and Theme:Color("accentDark") or Theme:Color("accent")
+      local acc = tone or Theme:Color((btn.hovered and not btn.selected) and "accentDark" or "accent")
       if btn.SetBackdropColor then
         btn:SetBackdropColor(acc[1], acc[2], acc[3], 1)
         btn:SetBackdropBorderColor(acc[1], acc[2], acc[3], 1)
@@ -85,15 +86,21 @@ function Widgets:Button(parent, text, width, height)
         btn:SetBackdropColor(hv[1], hv[2], hv[3], 1)
         btn:SetBackdropBorderColor(border[1], border[2], border[3], 1)
       end
-      Theme:ApplyText(btn.label, "text")
+      Theme:ApplyText(btn.label, btn.tone or "text")
     else
       local bg = Theme:Color("button")
       if btn.SetBackdropColor then
         btn:SetBackdropColor(bg[1], bg[2], bg[3], 1)
         btn:SetBackdropBorderColor(border[1], border[2], border[3], 1)
       end
-      Theme:ApplyText(btn.label, "text")
+      Theme:ApplyText(btn.label, btn.tone or "text")
     end
+  end
+
+  --- 为按钮指定 Theme 调色板颜色（描边 + 文字；contained 时作为主色），用于区分主次
+  function btn:SetTone(colorName)
+    self.tone = colorName
+    paint()
   end
 
   function btn:SetSelected(on)

@@ -10,6 +10,7 @@ local SLOT_LABEL_FALLBACK = {
   CHEST = "胸部", WRIST = "手腕", HANDS = "手", WAIST = "腰部",
   LEGS = "腿部", FEET = "脚", FINGER1 = "手指", FINGER2 = "手指",
   TRINKET1 = "饰品", TRINKET2 = "饰品", MAINHAND = "主手", OFFHAND = "副手",
+  SHIELD = "盾牌", HOLDABLE = "副手物品",
 }
 
 local QUALITY_RGB = {
@@ -37,6 +38,35 @@ local function affixSlot(key)
   if key == "FINGER1" or key == "FINGER2" then return "FINGER" end
   if key == "TRINKET1" or key == "TRINKET2" then return "TRINKET" end
   return key
+end
+
+--- 装备链接 → 物品类型信息（部位常量 / 类别 / 子类）
+local function itemEquipInfo(link)
+  if type(link) ~= "string" or link == "" then return nil end
+  local instant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+  if type(instant) == "function" then
+    local ok, _, _, _, equipLoc, _, classID, subclassID = pcall(instant, link)
+    if ok and (equipLoc or classID) then return equipLoc, classID, subclassID end
+  end
+  if type(GetItemInfo) == "function" then
+    local ok, _, _, _, _, _, _, _, _, equipLoc = pcall(GetItemInfo, link)
+    if ok then return equipLoc end
+  end
+  return nil
+end
+
+--- 角色页装备格的实际部位码：主/副手按装备类型细分
+--- 盾牌 → SHIELD；副手物品（held in off-hand）→ HOLDABLE；武器仍用主手/副手
+local function equippedAffixSlot(slotKey, link)
+  local base = affixSlot(slotKey)
+  if base ~= "MAINHAND" and base ~= "OFFHAND" then return base end
+  local equipLoc, classID, subclassID = itemEquipInfo(link)
+  if equipLoc == "INVTYPE_SHIELD" then return "SHIELD" end
+  if equipLoc == "INVTYPE_HOLDABLE" then return "HOLDABLE" end
+  -- 部位常量取不到时退回物品类别：护甲子类 5/6 = 小盾/盾牌
+  local cls, sub = tonumber(classID), tonumber(subclassID)
+  if cls == 4 and (sub == 5 or sub == 6) then return "SHIELD" end
+  return base
 end
 
 local function slotOptions(slotKey)
@@ -159,41 +189,28 @@ local function statsText(entry, limit)
   return table.concat(bits, " · ")
 end
 
---- 附魔法术说明（缓存；无属性数据时用来判断效果类别）
-local spellDescCache = {}
-local function spellDescription(spellId)
-  local id = tonumber(spellId)
-  if not id then return nil end
-  local cached = spellDescCache[id]
-  if cached ~= nil then return cached or nil end
-  local text
-  if C_Spell and C_Spell.GetSpellDescription then
-    local ok, d = pcall(C_Spell.GetSpellDescription, id)
-    if ok and type(d) == "string" and d ~= "" then text = d end
-  end
-  if not text and type(GetSpellDescription) == "function" then
-    local ok, d = pcall(GetSpellDescription, id)
-    if ok and type(d) == "string" and d ~= "" then text = d end
-  end
-  spellDescCache[id] = text or false
-  return text
+--- 静态数据里的效果说明（scripts/gen-enchant-data.mjs 由 SpellItemEnchantment 效果字段推导）
+--- 注意：附魔配方法术的客户端说明（C_Spell.GetSpellDescription）是「把某材料附加到某部位」这类
+--- 配方文案，不能当效果用；这里只用生成器写进 EnchantData 的效果文本。
+local function entryEffectText(entry)
+  if type(entry) ~= "table" then return nil end
+  local eff = entry.eff
+  if type(eff) == "string" and eff ~= "" then return eff end
+  return nil
 end
 
---- 选择器行内效果摘要：属性优先；没有属性数据时给类别说明（武器伤害 / 触发效果 …）
+--- 选择器行内效果摘要：效果文本优先，没有就用属性，最后给类别说明
 local function effectSummary(display, kind)
-  local stats = statsText(display and display.entry, 6)
+  local entry = display and display.entry
+  local eff = entryEffectText(entry)
+  if eff then return eff end
+  local stats = statsText(entry, 6)
   if stats then return stats end
   if kind == "item" then return "永久强化" end
-  local recipe = display and display.recipe
-  local desc = recipe and spellDescription(recipe.spell) or nil
-  if desc then
-    if desc:find("伤害") then return "武器伤害" end
-    if desc:find("几率") or desc:find("命中") or desc:find("攻击") then return "触发效果" end
-  end
   return "附魔效果"
 end
 
--- 客户端没给法术说明时，按名称关键词归类成一句自有文案（不复制任何第三方插件的文本）
+-- 静态数据里确实没有结构化效果时，按名称关键词归类成一句自有文案（不复制任何第三方插件的文本）
 local EFFECT_KEYWORDS = {
   { "威胁", "提高造成的威胁值" },
   { "武器伤害", "提高武器伤害" },
@@ -237,10 +254,12 @@ local EFFECT_KEYWORDS = {
   { "伤害", "提高伤害" },
 }
 
---- 由静态数据（属性 / 名称关键词 / 部位 / 材料）推导一句可读的效果说明
---- 仅用于客户端没有提供法术说明的条目，文案由本插件自行生成
-local function derivedEffectText(display, slotKey, kind)
+--- 效果说明：静态数据里的效果文本优先（如「+5 武器伤害」「耐力+8」），
+--- 没有才按属性 / 名称关键词 / 部位生成一句兜底，绝不退回配方或材料文案
+local function effectTextOf(display, slotKey, kind)
   local entry = display.entry
+  local eff = entryEffectText(entry)
+  if eff then return eff end
   local slot = slotLabel(slotKey)
   local statsLine = statsText(entry, 8)
   if statsLine then
@@ -252,18 +271,16 @@ local function derivedEffectText(display, slotKey, kind)
       return string.format("永久为%s%s。", slot, pair[2])
     end
   end
-  local recipe = display.recipe
-  if type(recipe) == "table" and type(recipe.mats) == "table" and #recipe.mats > 0 then
-    local first = tonumber(recipe.mats[1][1])
-    local matName = first and type(WGA.EnchantItemName) == "function" and WGA.EnchantItemName(first) or nil
-    if matName then
-      return string.format("把%s附加到%s上，形成永久强化效果。", matName, slot)
-    end
-  end
   if kind == "item" then
     return string.format("永久强化%s，效果在装备该部位时生效。", slot)
   end
   return string.format("在%s上附加永久附魔效果。", slot)
+end
+
+--- 效果说明（订单页等复用）：保留换行，供多行详情完整展示
+function WGA.EnchantEffectText(display, slotKey, kind)
+  if type(display) ~= "table" then return nil end
+  return effectTextOf(display, slotKey, kind)
 end
 
 --- 技能点数文本：数据里为 { 所需技能, 所需技能 }，兼容旧的区间写法
@@ -368,20 +385,10 @@ local function enchantDetailLines(enchantId, slotKey, kind, hint)
   end
   add(display.name, "accent")
   add("类型：" .. (display.kind == "item" and "物品强化" or "附魔"), "muted")
-  -- 原版信息：优先客户端法术说明；没有就由本插件按属性/关键词/部位/材料自行生成一句
-  if recipe then
-    local spellId = tonumber(recipe.spell)
-    local desc = spellId and spellDescription(spellId) or nil
-    if desc then
-      desc = desc:gsub("|n", " "):gsub("[\r\n]+", " ")
-      add("说明：" .. desc, "text", true)
-    else
-      add("说明：" .. derivedEffectText(display, slotKey, kind), "text", true)
-    end
-  end
+  -- 效果：静态表里由附魔效果字段推导；没有结构化效果就按属性/关键词给一句兜底
+  local effectLine = effectTextOf(display, slotKey, kind)
+  if effectLine and effectLine ~= "" then add("效果：" .. effectLine, "text", true) end
   add("部位：" .. slotLabel(slotKey), "muted")
-  local statsLine = statsText(entry, 8)
-  if statsLine then add("属性：" .. statsLine, "text", true) end
   if entry and type(entry.slots) == "table" then
     local names = {}
     for _, s in ipairs(entry.slots) do names[#names + 1] = slotLabel(s) end
@@ -986,6 +993,10 @@ local function createDraftFor(enhanceId, slotKey, kind, source)
   -- 小窗会先自动切回大窗（SetMainTab 内部处理）
   step("switch-tab", function()
     if WGA.SetMainTab then WGA.SetMainTab("orders") end
+  end)
+  -- 切到订单页后选中刚生成的这一单（被筛选挡住时由它清筛选）
+  step("select-order", function()
+    if WGA.EnchantSelectOrder then WGA.EnchantSelectOrder(order.id) end
   end)
   uiLog("draft-done", ctx .. " order=" .. tostring(order.id) .. " steps=ok")
   return order
@@ -1605,10 +1616,14 @@ local function updateMarker(m)
   end
   local info = resolveItem(link)
   local enchantId = parseEnchantId(link)
+  -- 主手/副手按当前装备的实际类型取部位码（盾牌 / 副手物品 / 武器），
+  -- 否则副手格装盾牌时仍会按 OFFHAND 列出武器附魔
+  local affix = equippedAffixSlot(m._slot, link)
+  m._affix = affix
   m._info = info
   m._enchantId = enchantId
   -- 没有可附魔 / 可强化的候选部位（肩、饰品、戒指、衬衫、战袍、圣物等）不画标记
-  if not enchantId and not slotHasOptions(m._affix) then
+  if not enchantId and not slotHasOptions(affix) then
     m._enchantName = nil
     m._enchantKind = nil
     m._applicable = false

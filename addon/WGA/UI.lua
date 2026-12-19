@@ -1016,7 +1016,7 @@ local function syncRulesetLabel(region)
   local p = charsPanel
   if not p or not p.rulesetText then return end
   local id = normalizeRulesetId(region)
-  p.rulesetText:SetText(string.format("规则集 %s（自动）", rulesetLabel(id)))
+  p.rulesetText:SetText(rulesetLabel(id))
 end
 
 
@@ -1061,6 +1061,7 @@ local function enrichEquipSetItems(setItems, worn, isEquipped)
           out[#out + 1] = {
             slot = it.slot or hit.slot,
             item_id = it.item_id or hit.item_id,
+            link = it.link or hit.link,
             name = it.name or hit.name,
             quality = it.quality or hit.quality,
             icon_file_id = it.icon_file_id or hit.icon_file_id,
@@ -1774,7 +1775,7 @@ function WGA.MountCharsPanel(parent)
 
   p.rulesetText = Widgets:Text(p.headLine, "small", "", "muted")
   p.rulesetText:SetPoint("LEFT", sep1, "RIGHT", 8, 0)
-  p.rulesetText:SetText("规则集 PvP（自动）")
+  p.rulesetText:SetText("PvP")
 
   local sep2 = Widgets:Text(p.headLine, "small", "·", "muted")
   sep2:SetPoint("LEFT", p.rulesetText, "RIGHT", 8, 0)

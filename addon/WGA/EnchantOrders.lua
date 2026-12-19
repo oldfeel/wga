@@ -1,5 +1,5 @@
 --[[ 附魔订单：频道协议编解码 / 订单 ID / 存档 / 公会监听 / 广播队列 / 备注（P1）
-  协议（只走公会频道，空格分隔）：
+  协议（只走公会频道，空格分隔；放在消息末尾，人话在前）：
     WGAE1 <订单ID> <附魔ID> <材料> <部位>          -- 附魔订单（5 段，兼容旧版）
     WGAE2 <订单ID> <类型> <强化ID> <材料> <部位>    -- 类型 I = 物品强化（护甲片/磨刀石/瞄准镜等），E = 附魔
       - 订单 ID：16 位十六进制（内部恒为小写）
@@ -24,7 +24,7 @@ local DEFAULT_TTL_MINUTES = 120
 local SLOT_ORDER = {
   "HEAD", "NECK", "SHOULDER", "BACK", "CHEST", "SHIRT", "TABARD", "WRIST", "HANDS",
   "WAIST", "LEGS", "FEET", "FINGER1", "FINGER2", "TRINKET1", "TRINKET2",
-  "MAINHAND", "OFFHAND", "RELIC",
+  "MAINHAND", "OFFHAND", "SHIELD", "HOLDABLE", "RELIC",
 }
 
 local SLOT_SET = {}
@@ -38,13 +38,13 @@ local afterCtx -- 接收订单后的「之后备注」窗口：{ id, key, deadli
 local rateByAuthor = {}
 local rateAll = {}
 local listenerFrame
+local sayProbe -- 刚发出的 SAY 文本：监听 CHAT_MSG_SAY 判断客户端是否回显
 local flushing = false
 local lastDropReason, lastDropAt
 
 local DEFAULT_SETTINGS = {
   ttl_minutes = DEFAULT_TTL_MINUTES,
-  rebroadcast_gap_sec = 600,
-  max_broadcasts = 3,
+  send_cooldown_sec = 2,
   capture_notes = true,
   note_before_sec = 90,
   note_after_sec = 60,
@@ -112,6 +112,12 @@ local function playerNameKey()
   name = name and string.lower(trim(name)) or ""
   if name == "" then return nil end
   return name
+end
+
+--- 聊天作者名键：去掉可能附带的服务器后缀（跨服显示为「名字-服务器」），用于回环与作者比对
+local function baseNameKey(name)
+  local s = string.lower(trim(tostring(name or "")))
+  return (s:gsub("%s*%-.*$", ""))
 end
 
 --- 角色键 = 小写角色名@服务器：隐藏配方等「按角色」的存档用它，跨服同名不串
@@ -214,24 +220,78 @@ function WGA.EnchantFormatOrder(order)
   return text
 end
 
---- 解析订单消息；失败返回 nil + 原因（text/too_long/prefix/field_count/kind/id/enchant/mats/slot）
+--- 定位消息里的订单协议段（协议段固定放在消息末尾）
+local function findProtocolStart(text)
+  if type(text) ~= "string" then return nil end
+  local lower = string.lower(text)
+  local s1 = lower:find("wgae1 ", 1, true)
+  local s2 = lower:find("wgae2 ", 1, true)
+  if s2 and (not s1 or s2 < s1) then return s2 end
+  return s1
+end
+
+--- 默认的人话说明（用户没改过自定义内容时使用，不落盘；随附魔名/部位/自带材料变化）
+--- 默认的人话说明：名称（效果）· 部位 · 材料归属（用户没改过时显示并发送这句，不落盘）
+function WGA.EnchantDefaultMessage(order)
+  if type(order) ~= "table" then return "" end
+  local display = WGA.EnchantOrderDisplay and WGA.EnchantOrderDisplay(order) or nil
+  local slot = (WGA.SLOT_LABEL and WGA.SLOT_LABEL[order.slot]) or tostring(order.slot or "?")
+  local name = (type(display) == "table" and display.name) or order.name or ""
+  name = tostring(name):gsub("[\r\n]+", " ")
+  local effect = WGA.EnchantEffectText and WGA.EnchantEffectText(display, order.slot, order.kind) or nil
+  effect = effect and tostring(effect):gsub("[\r\n]+", " ") or ""
+  local core
+  if name ~= "" then
+    core = name
+    if effect ~= "" then core = core .. "（" .. effect .. "）" end
+  elseif effect ~= "" then
+    core = effect
+  else
+    core = order.kind == "item" and "物品强化" or "附魔"
+  end
+  return string.format("有没有人帮我 %s · %s · %s，谢谢", core, slot,
+    order.mats and "自带材料" or "需要制作者提供材料")
+end
+
+--- 实际发送文本：自定义说明（未改过时用默认文案）+ 协议段固定在末尾（保证人话在前）
+--- 总长超过 255 字符返回 nil, "too_long"
+function WGA.EnchantOrderMessage(order)
+  local protocol, why = WGA.EnchantFormatOrder(order)
+  if not protocol then return nil, why or "format" end
+  local custom = type(order and order.message) == "string" and order.message or ""
+  -- 用户粘进来的协议段一律剥掉，由这里统一重建，避免重复/被改坏
+  local start = findProtocolStart(custom)
+  if start then custom = custom:sub(1, start - 1) end
+  custom = trim(custom)
+  if custom == "" then custom = WGA.EnchantDefaultMessage(order) end
+  local text = custom ~= "" and (custom .. " " .. protocol) or protocol
+  if #text > MAX_TEXT then return nil, "too_long" end
+  return text
+end
+
+--- 解析订单消息（只支持「人话在前、协议段在末尾」这一种格式）
+--- 失败返回 nil + 原因（text/too_long/prefix/field_count/kind/id/enchant/mats/slot）
 function WGA.EnchantParseOrder(text)
   if type(text) ~= "string" or text == "" then return nil, "text" end
   if #text > MAX_TEXT then return nil, "too_long" end
   local body = text:match("^%s*(.-)%s*$") or ""
   if body == "" then return nil, "text" end
-  local prefix = string.upper(body:sub(1, PREFIX_LEN))
-  if prefix ~= PREFIX and prefix ~= PREFIX2 then return nil, "prefix" end
+  -- 协议段在末尾：从协议段开始必须正好是完整的订单字段，后面不允许再跟内容
+  local start = findProtocolStart(body)
+  if not start then return nil, "prefix" end
+  local tail = body:sub(start)
   local fields = {}
-  for part in body:gmatch("%S+") do fields[#fields + 1] = part end
+  for part in tail:gmatch("%S+") do fields[#fields + 1] = part end
+  local prefix = string.upper(fields[1] or "")
+  if prefix ~= PREFIX and prefix ~= PREFIX2 then return nil, "prefix" end
+  local want = (prefix == PREFIX) and 5 or 6
+  if #fields ~= want then return nil, "field_count" end
 
   local kind, idField, matsField, slotField
   if prefix == PREFIX then
-    if #fields ~= 5 or string.upper(fields[1]) ~= PREFIX then return nil, "field_count" end
     kind = "enchant"
     idField, matsField, slotField = fields[3], fields[4], fields[5]
   else
-    if #fields ~= 6 or string.upper(fields[1]) ~= PREFIX2 then return nil, "field_count" end
     local token = string.upper(tostring(fields[3] or ""))
     if token == "I" then
       kind = "item"
@@ -256,14 +316,14 @@ function WGA.EnchantParseOrder(text)
     mats = mats,
     slot = slotField,
     text = body,
+    custom_text = start > 1 and trim(body:sub(1, start - 1)) or "",
   }
 end
 
---- 快速判断公会消息是否形如订单口令（大小写不敏感；不校验其余字段）
+--- 快速判断公会消息是否带订单口令（大小写不敏感；不校验其余字段）
 function WGA.EnchantIsOrderText(text)
   if type(text) ~= "string" or #text < PREFIX_LEN then return false end
-  local prefix = string.upper(text:sub(1, PREFIX_LEN))
-  return prefix == PREFIX or prefix == PREFIX2
+  return findProtocolStart(text) ~= nil
 end
 
 --- 补齐 WGADB.enchant_orders；存档 schema 比本版新时返回 nil, "newer_schema"
@@ -495,24 +555,89 @@ function WGA.EnchantTick()
   if changed then notifyRefresh() end
 end
 
+--- 自己发到公会的订单：按「我发起的」收下（公会订单列表只放别人的单，自己的不会重复出现）
+local function acceptOwnOrder(db, parsed, who, key, t, body)
+  local existing = db.orders[parsed.id]
+  if existing then
+    if not existing.mine then
+      drop("author_conflict")
+      return
+    end
+    if existing.status ~= "done" and existing.status ~= "expired" then
+      existing.status = "sent"
+      existing.last_send_at = existing.last_send_at or t
+      existing.broadcasts = math.max(tonumber(existing.broadcasts) or 0, 1)
+    end
+    existing.received_at = t
+    existing.expires_at = t + ttlSeconds()
+    db.stats.accepted_total = (db.stats.accepted_total or 0) + 1
+    if WGA.EnchantUiLog then
+      WGA.EnchantUiLog("chat-order", "own id=" .. tostring(parsed.id) .. " merged=yes")
+    end
+    notifyRefresh()
+    return
+  end
+  local settings = settingsOf(db)
+  local order = {
+    id = parsed.id,
+    kind = parsed.kind,
+    enchant_id = parsed.enchant_id,
+    item_id = parsed.item_id,
+    slot = parsed.slot,
+    mats = parsed.mats,
+    mine = true,
+    author = who,
+    author_key = key,
+    received_at = t,
+    created_at = t,
+    expires_at = t + ttlSeconds(),
+    status = "sent",
+    broadcasts = 1,
+    last_send_at = t,
+    last_result = "ok",
+    test = settings.test_mode == true,
+    note = {},
+    note_truncated = false,
+  }
+  -- 手工在公会里发的订单：把当次说的人话存为自定义发送内容（与默认文案相同则不存）
+  local custom = type(parsed.custom_text) == "string" and parsed.custom_text or ""
+  if custom ~= "" and custom ~= WGA.EnchantDefaultMessage(order) then
+    order.message = custom
+  end
+  db.orders[order.id] = order
+  db.stats.accepted_total = (db.stats.accepted_total or 0) + 1
+  pruneOrders(db)
+  if WGA.EnchantUiLog then
+    WGA.EnchantUiLog("chat-order", string.format("own id=%s merged=no text=%s",
+      tostring(order.id), body:sub(1, 120)))
+  end
+  notifyRefresh()
+end
+
 --- 处理一条聊天消息（公会频道；测试模式下还有 SAY）：订单入库 / 普通留言进备注缓冲
 --- @param isTest boolean 是否来自测试模式（SAY）
 local function processChat(text, author, isTest)
   local body = plainString(text)
   local who = plainString(author)
   if not body or not who then
+    if WGA.EnchantUiLog then WGA.EnchantUiLog("chat-drop", "reason=secret") end
     drop("secret")
     return
   end
   body = trim(body)
   if body == "" then return end
-  local key = string.lower(trim(who))
+  local key = baseNameKey(who)
   if key == "" or key == "?" then
+    if WGA.EnchantUiLog then WGA.EnchantUiLog("chat-drop", "reason=author who=" .. tostring(who)) end
     drop("author")
     return
   end
 
   local t = now()
+  if WGA.EnchantUiLog then
+    WGA.EnchantUiLog("chat-guild", string.format("from=%s len=%d text=%s",
+      tostring(who), #body, body:sub(1, 200)))
+  end
   if not WGA.EnchantIsOrderText(body) then
     pushRing(key, who, body, t, isTest)
     return
@@ -520,19 +645,23 @@ local function processChat(text, author, isTest)
 
   local parsed, why = WGA.EnchantParseOrder(body)
   if not parsed then
+    if WGA.EnchantUiLog then
+      WGA.EnchantUiLog("chat-drop", string.format("reason=%s text=%s",
+        tostring(why or "parse"), body:sub(1, 200)))
+    end
     drop(why or "parse")
-    return
-  end
-
-  local mine = playerNameKey()
-  -- 测试模式下自己发的 SAY 会回投给自己，必须接受这条回环
-  if not isTest and mine and key == mine then
-    drop("self_echo")
     return
   end
 
   local db = getDB()
   if not db then return end
+
+  -- 自己发的公会消息也要入库：按「我发起的」处理（此前直接丢 self_echo，导致手工发的单查无此单）
+  local mine = playerNameKey()
+  if not isTest and mine and key == mine then
+    acceptOwnOrder(db, parsed, who, key, t, body)
+    return
+  end
 
   local existing = db.orders[parsed.id]
   if existing then
@@ -603,6 +732,9 @@ local function processChat(text, author, isTest)
 
   db.orders[parsed.id] = order
   db.stats.accepted_total = (db.stats.accepted_total or 0) + 1
+  if WGA.EnchantUiLog then
+    WGA.EnchantUiLog("chat-order", string.format("id=%s mine=no author=%s", tostring(order.id), tostring(who)))
+  end
   if settings.capture_notes ~= false then
     afterCtx = {
       id = parsed.id,
@@ -616,7 +748,7 @@ local function processChat(text, author, isTest)
   notifyRefresh()
 end
 
-local function enqueueOutbox(db, id, text, reason, channel)
+local function enqueueOutbox(db, id, text, reason, chatType, channelName, statusName)
   local list = db.outbox
   for i = #list, 1, -1 do
     if list[i].id == id then table.remove(list, i) end
@@ -626,7 +758,9 @@ local function enqueueOutbox(db, id, text, reason, channel)
     text = text,
     queued_at = now(),
     reason = reason or "combat",
-    channel = channel or "GUILD",
+    channel = chatType or "GUILD",
+    channel_name = channelName,
+    status_name = statusName,
     attempts = 0,
   }
   while #list > MAX_OUTBOX do
@@ -634,67 +768,129 @@ local function enqueueOutbox(db, id, text, reason, channel)
   end
 end
 
---- 广播（或战斗中排队）自己的订单；返回 ok, 附加信息
-function WGA.EnchantBroadcast(orderId)
+-- 订单发送频道：按钮「说/喊/公会/交易/大脚」对应的聊天类型与状态显示名
+local CHANNELS = {
+  SAY = { label = "说", status = "本地说话", chatType = "SAY" },
+  YELL = { label = "喊", status = "本地喊话", chatType = "YELL" },
+  GUILD = { label = "公会", status = "公会频道", chatType = "GUILD" },
+  TRADE = { label = "交易", status = "交易频道", names = { "交易", "Trade" } },
+  DAJIAO = { label = "大脚", status = "大脚频道", names = { "大脚", "大脚世界频道", "DaJiao" } },
+}
+
+--- 按频道名查找已加入的频道（交易频道名可能带「 - 城市」后缀），返回 频道名, 频道索引
+local function resolveChannel(names)
+  if type(GetChannelList) == "function" then
+    local ok, list = pcall(function() return { GetChannelList() } end)
+    if ok and type(list) == "table" then
+      for _, raw in ipairs(list) do
+        local name = tostring(raw or "")
+        local base = ((name:match("^(.-)%s*%-%s*") or name):gsub("%s+$", ""))
+        for _, want in ipairs(names) do
+          if base == want then
+            local id
+            if type(GetChannelName) == "function" then
+              local okId, found = pcall(GetChannelName, name)
+              if okId and type(found) == "number" then id = found end
+            end
+            if id and id > 0 then return name, id end
+          end
+        end
+      end
+    end
+  end
+  if type(GetChannelName) == "function" then
+    for _, want in ipairs(names) do
+      local ok, id = pcall(GetChannelName, want)
+      if ok and type(id) == "number" and id > 0 then return want, id end
+    end
+  end
+  return nil
+end
+
+--- 把订单文本发到指定频道（SAY / YELL / GUILD / TRADE / DAJIAO）
+--- 战斗中排队（保持原 outbox 逻辑）；连点按 settings.send_cooldown_sec 限速
+--- 返回 ok, 结果码, 频道显示名
+function WGA.EnchantSay(orderId, channelKey)
   local db = getDB()
   if not db then return false, "db" end
   local order = db.orders[orderId]
   if type(order) ~= "table" then return false, "missing" end
   if not order.mine then return false, "not_mine" end
   if order.status == "done" then return false, "done" end
+  local def = CHANNELS[channelKey]
+  if not def then return false, "bad_channel" end
 
   local t = now()
   local settings = settingsOf(db)
-  local isTest = settings.test_mode == true
-  local channel = isTest and "SAY" or "GUILD"
-  local maxBroadcasts = tonumber(settings.max_broadcasts) or 3
-  if (tonumber(order.broadcasts) or 0) >= maxBroadcasts then return false, "limit" end
-  local gap = tonumber(settings.rebroadcast_gap_sec) or 600
-  local last = tonumber(order.last_broadcast_at) or 0
-  if last > 0 and t - last < gap then
-    return false, "gap", gap - (t - last)
+  local cooldown = tonumber(settings.send_cooldown_sec) or 2
+  local lastSend = tonumber(order.last_send_at) or 0
+  if lastSend > 0 and t - lastSend < cooldown then
+    return false, "cooldown", def.status
   end
 
-  local text, why = WGA.EnchantFormatOrder(order)
-  if not text then return false, why or "format" end
+  local text, why = WGA.EnchantOrderMessage(order)
+  if not text then return false, why or "format", def.status end
 
-  if not isTest and type(IsInGuild) == "function" then
+  -- 解析实际聊天类型：交易/大脚要按频道名找到已加入的频道索引
+  local chatType, channelName, channelId = def.chatType, nil, nil
+  if channelKey == "TRADE" or channelKey == "DAJIAO" then
+    channelName, channelId = resolveChannel(def.names)
+    if not channelId then
+      return false, channelKey == "TRADE" and "no_trade" or "no_dajiao", def.status
+    end
+    chatType = "CHANNEL"
+  elseif channelKey == "GUILD" and type(IsInGuild) == "function" then
     local okGuild, inGuild = pcall(IsInGuild)
-    if okGuild and not inGuild then return false, "no_guild" end
+    if okGuild and not inGuild then return false, "no_guild", def.status end
   end
 
-  local inCombat = (InCombatLockdown and InCombatLockdown()) or (UnitAffectingCombat and UnitAffectingCombat("player"))
-  if inCombat then
+  if (InCombatLockdown and InCombatLockdown()) or (UnitAffectingCombat and UnitAffectingCombat("player")) then
     order.last_result = "combat"
-    order.test = isTest
-    enqueueOutbox(db, order.id, text, "combat", channel)
+    order.test = db.settings.test_mode == true
+    order.last_channel = def.status
+    enqueueOutbox(db, order.id, text, "combat", chatType, channelName, def.status)
     notifyRefresh()
-    return false, "combat"
+    return false, "combat", def.status
   end
 
   if type(SendChatMessage) ~= "function" then
     order.status = "failed"
     order.last_result = "error:no_SendChatMessage"
     notifyRefresh()
-    return false, "error"
+    return false, "error", def.status
   end
-  local ok, err = pcall(SendChatMessage, text, channel)
+
+  local ok, err
+  if chatType == "CHANNEL" then
+    ok, err = pcall(SendChatMessage, text, "CHANNEL", nil, channelId)
+  else
+    ok, err = pcall(SendChatMessage, text, chatType)
+  end
   if not ok then
     order.status = "failed"
     order.last_result = "error:" .. tostring(err)
     notifyRefresh()
-    return false, "error"
+    return false, "error", def.status
   end
 
   order.status = "sent"
-  order.test = isTest
+  order.test = db.settings.test_mode == true
   order.broadcasts = (tonumber(order.broadcasts) or 0) + 1
-  order.last_broadcast_at = t
+  order.last_send_at = t
+  order.last_channel = def.status
   order.last_result = "ok"
   order.created_at = order.created_at or t
   order.expires_at = t + ttlSeconds()
+  if WGA.EnchantUiLog then
+    WGA.EnchantUiLog("send", string.format("channel=%s chat=%s len=%d text=%s",
+      def.status, tostring(chatType), #text, text))
+  end
+  if chatType == "SAY" then
+    -- 记录待确认的 SAY 文本：监听 CHAT_MSG_SAY 看客户端是否回显（排查“发了但看不到”）
+    sayProbe = { text = text, at = t }
+  end
   notifyRefresh()
-  return true, text
+  return true, "ok", def.status
 end
 
 local function markSent(db, entry)
@@ -703,7 +899,8 @@ local function markSent(db, entry)
   if order then
     order.status = "sent"
     order.broadcasts = (tonumber(order.broadcasts) or 0) + 1
-    order.last_broadcast_at = t
+    order.last_send_at = t
+    order.last_channel = entry.status_name or "公会频道"
     order.last_result = "ok"
     order.created_at = order.created_at or t
     order.expires_at = t + ttlSeconds()
@@ -722,7 +919,7 @@ function WGA.EnchantFlushOutbox()
   end
   local needGuild = false
   for _, entry in ipairs(db.outbox) do
-    if (entry.channel or "GUILD") ~= "SAY" then
+    if (entry.channel or "GUILD") == "GUILD" then
       needGuild = true
       break
     end
@@ -742,13 +939,37 @@ function WGA.EnchantFlushOutbox()
     end
     local entry = list[1]
     local order = db.orders[entry.id]
+    local chatType = entry.channel or "GUILD"
+    local channelId
+    local dropped = false
+    if chatType == "CHANNEL" then
+      local _, id = resolveChannel(entry.channel_name and { entry.channel_name } or {})
+      channelId = id
+      if not channelId then
+        -- 排队期间频道被退出：明确提示，不静默丢消息
+        print(string.format("|cffff6666WGA|r 未找到频道「%s」，排队中的订单未发送", tostring(entry.channel_name or "")))
+        if order then
+          order.status = "failed"
+          order.last_result = "error:no_channel"
+        end
+        table.remove(list, 1)
+        dropped = true
+      end
+    end
     local ok = false
-    if type(SendChatMessage) == "function" then
-      local res, err = pcall(SendChatMessage, entry.text, entry.channel or "GUILD")
+    if not dropped and type(SendChatMessage) == "function" then
+      local res, err
+      if chatType == "CHANNEL" then
+        res, err = pcall(SendChatMessage, entry.text, "CHANNEL", nil, channelId)
+      else
+        res, err = pcall(SendChatMessage, entry.text, chatType)
+      end
       ok = res and true or false
       if not ok and order then order.last_result = "error:" .. tostring(err) end
     end
-    if ok then
+    if dropped then
+      -- 已移除，继续下一条
+    elseif ok then
       markSent(db, entry)
       table.remove(list, 1)
     else
@@ -958,6 +1179,17 @@ function WGA.EnchantGetDisplay(enchantId, slot, kind)
   end
   local entry = type(data) == "table" and type(data.byId) == "table" and data.byId[enchantId] or nil
   local recipe = type(entry) == "table" and type(entry.recipes) == "table" and entry.recipes[slot] or nil
+  -- 旧订单把盾牌 / 副手物品记成 OFFHAND：部位已拆分，按现部位回查，避免历史订单丢名称和材料
+  if not recipe then
+    local recipes = type(entry) == "table" and entry.recipes or nil
+    if type(recipes) == "table" then
+      if slot == "OFFHAND" then
+        recipe = recipes.SHIELD or recipes.HOLDABLE
+      elseif slot == "SHIELD" or slot == "HOLDABLE" then
+        recipe = recipes.OFFHAND
+      end
+    end
+  end
   local spellId = type(recipe) == "table" and recipe.spell or nil
   local name = spellId and spellInfo(spellId) or nil
   local icon = (spellId and spellIcon(spellId)) or nil
@@ -1084,6 +1316,19 @@ local function ensureListener()  if listenerFrame then return end
         end
       end
     elseif event == "CHAT_MSG_SAY" then
+      if sayProbe and (now() - (sayProbe.at or 0)) <= 10 then
+        local echoed = plainString(arg1)
+        local hit = false
+        if echoed and echoed ~= "" then
+          hit = echoed:find(sayProbe.text, 1, true) ~= nil
+            or sayProbe.text:find(echoed, 1, true) ~= nil
+        end
+        if WGA.EnchantUiLog then
+          WGA.EnchantUiLog("send-echo", string.format("matched=%s from=%s text=%s",
+            hit and "yes" or "no", tostring(plainString(arg2) or "?"), tostring(echoed or "")))
+        end
+        sayProbe = nil
+      end
       -- SAY 只在测试模式解析，平时完全不看
       local db = getDB()
       if db and settingsOf(db).test_mode == true then

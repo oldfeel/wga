@@ -9,7 +9,7 @@ local SLOT_LABEL = {
   CHEST = "胸部", SHIRT = "衬衣", TABARD = "战袍", WRIST = "手腕",
   HANDS = "手", WAIST = "腰部", LEGS = "腿部", FEET = "脚",
   FINGER1 = "手指", FINGER2 = "手指", TRINKET1 = "饰品", TRINKET2 = "饰品",
-  MAINHAND = "主手", OFFHAND = "副手", RELIC = "圣物",
+  MAINHAND = "主手", OFFHAND = "副手", SHIELD = "盾牌", HOLDABLE = "副手物品", RELIC = "圣物",
 }
 
 WGA.ARMORY_LEFT = { "HEAD", "NECK", "SHOULDER", "BACK", "CHEST", "SHIRT", "TABARD", "WRIST" }
@@ -30,6 +30,23 @@ local QUALITY_RGB = {
 
 local function qColor(q)
   return QUALITY_RGB[tonumber(q) or 1] or QUALITY_RGB[1]
+end
+
+-- 装备等级取不到的日志（同一物品只记一次，写入 WGADB.debug.ui_log 供下次核对）
+local ilvlFailLogged = {}
+
+local function logIlvlMissing(item, attempts, link)
+  if type(item) ~= "table" then return end
+  local key = tostring(item.item_id or item.name or "?")
+  if ilvlFailLogged[key] then return end
+  ilvlFailLogged[key] = true
+  if not link and type(item.item_id) == "number" then
+    link = ("item:%d"):format(item.item_id)
+  end
+  local msg = string.format("装备等级取不到 slot=%s link=%s name=%s 已试=%s",
+    tostring(item.slot or "?"), tostring(link or "-"), tostring(item.name or "?"),
+    table.concat(attempts or {}, "，"))
+  if WGA.EnchantUiLog then WGA.EnchantUiLog("ilvl", msg) end
 end
 
 local function resolveIconTexture(item)
@@ -69,6 +86,54 @@ local function tipColor(c)
   return r, g, b
 end
 
+-- 取当前 GameTooltip 的文本行：用来判断原生 tip 是否真的生成了内容
+-- 兼容两套行数接口（GetNumLines / NumLines）；都没有时按左列字体串有没有文本来推断
+local function tipTextLines()
+  local lines = {}
+  local n
+  if GameTooltip and GameTooltip.GetNumLines then
+    local ok, v = pcall(GameTooltip.GetNumLines, GameTooltip)
+    if ok and tonumber(v) then n = tonumber(v) end
+  end
+  if not n and GameTooltip and GameTooltip.NumLines then
+    local ok, v = pcall(GameTooltip.NumLines, GameTooltip)
+    if ok and tonumber(v) then n = tonumber(v) end
+  end
+  if not n then
+    n = 0
+    for i = 1, 20 do
+      local fs = _G["GameTooltipTextLeft" .. i]
+      local t = fs and fs:GetText() or nil
+      if t and t ~= "" then n = i end
+    end
+  end
+  for i = 1, n do
+    local fs = _G["GameTooltipTextLeft" .. i]
+    lines[i] = fs and fs:GetText() or ""
+  end
+  return lines, n
+end
+
+-- 原生 tip 至少要有「名字 + 物品等级/类型 + 属性」三行，只有一两行说明客户端没生成出来
+local function tipLooksComplete(lines, n)
+  if not n or n < 3 then return false end
+  return type(lines[1]) == "string" and lines[1] ~= ""
+end
+
+-- 把原生 tip 的首行改成完整名字（SetItemByID 只知道基础名，随机后缀前缀只在链接里）
+local function patchTipFirstName(text, quality)
+  if not (GameTooltip and type(text) == "string" and text ~= "") then return end
+  local fs = _G["GameTooltipTextLeft1"]
+  if not fs then return end
+  local qc = qColor(quality)
+  pcall(function()
+    fs:SetText(text)
+    fs:SetTextColor(qc[1], qc[2], qc[3])
+  end)
+  local rs = _G["GameTooltipTextRight1"]
+  if rs then pcall(function() rs:SetText("") end) end
+end
+
 local function showItemTooltip(owner, item, slot)
   if not GameTooltip then return end
   GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
@@ -78,37 +143,89 @@ local function showItemTooltip(owner, item, slot)
     GameTooltip:Show()
     return
   end
-  local lines = item.tooltip_lines
-  if type(lines) == "table" and #lines > 0 then
-    for i, line in ipairs(lines) do
-      local left = tostring(line.left or "")
-      local right = tostring(line.right or "")
-      local r, g, b = tipColor(line.color)
-      if right ~= "" then
-        GameTooltip:AddDoubleLine(left, right, r, g, b, r, g, b)
-      else
-        GameTooltip:AddLine(left, r, g, b, true)
-      end
-      if i == 1 and item.item_level then
-        GameTooltip:AddLine("物品等级 " .. tostring(item.item_level), 1, 0.82, 0)
+  local fullName = tostring(item.name or "")
+  local shown = false
+
+  -- 1) 完整物品链接优先（随机后缀/词缀前缀只存在于链接里）；生成后必须校验行数，
+  --    本客户端 SetHyperlink 可能返回成功但只给出一两行，这种要回退
+  local link = item.link
+  if type(link) == "string" and link:find("Hitem:") and GameTooltip.SetHyperlink then
+    GameTooltip:ClearLines()
+    local okCall, ret = pcall(function() return GameTooltip:SetHyperlink(link) end)
+    if okCall and ret ~= false then
+      local lines, n = tipTextLines()
+      shown = tipLooksComplete(lines, n)
+      -- 原生 tip 若只给出基础名（缺词缀前缀），用快照里的完整名补上
+      if shown and fullName ~= "" and lines[1] ~= fullName and fullName:find(lines[1], 1, true) then
+        patchTipFirstName(fullName, item.quality)
       end
     end
-  else
+  end
+
+  -- 2) 快照采集到的整段 tip（装备扫描时含伤害/护甲/属性），首行用完整名字
+  if not shown then
+    local lines = item.tooltip_lines
+    if type(lines) == "table" and #lines >= 3 then
+      GameTooltip:ClearLines()
+      local hasIlvl = false
+      for _, line in ipairs(lines) do
+        if tostring(line.left or ""):find("物品等级") then
+          hasIlvl = true
+          break
+        end
+      end
+      for i, line in ipairs(lines) do
+        local left = tostring(line.left or "")
+        local right = tostring(line.right or "")
+        local r, g, b = tipColor(line.color)
+        if i == 1 and fullName ~= "" then left = fullName end
+        if right ~= "" then
+          GameTooltip:AddDoubleLine(left, right, r, g, b, r, g, b)
+        else
+          GameTooltip:AddLine(left, r, g, b, true)
+        end
+        if i == 1 and not hasIlvl and item.item_level then
+          GameTooltip:AddLine("物品等级 " .. tostring(item.item_level), 1, 0.82, 0)
+        end
+      end
+      shown = true
+    end
+  end
+
+  -- 3) 按 item_id 让客户端生成原生 tip（SetItemByID，没有该接口时用 item:id 的 SetHyperlink），
+  --    再把首行补成完整名字
+  if not shown then
+    local id = tonumber(item.item_id)
+    if id then
+      local okCall = false
+      if GameTooltip.SetItemByID then
+        GameTooltip:ClearLines()
+        okCall = pcall(function() GameTooltip:SetItemByID(id) end)
+      elseif GameTooltip.SetHyperlink then
+        GameTooltip:ClearLines()
+        local built = ("item:%d"):format(id)
+        okCall = pcall(function() GameTooltip:SetHyperlink(built) end)
+      end
+      if okCall then
+        local lines, n = tipTextLines()
+        if tipLooksComplete(lines, n) then
+          patchTipFirstName(fullName, item.quality)
+          shown = true
+        end
+      end
+    end
+  end
+
+  -- 4) 都没有：名字 + 装备等级 + 类型，至少不留空白
+  if not shown then
+    GameTooltip:ClearLines()
     local qc = qColor(item.quality)
-    GameTooltip:AddLine(tostring(item.name or "?"), qc[1], qc[2], qc[3])
+    GameTooltip:AddLine(fullName ~= "" and fullName or "?", qc[1], qc[2], qc[3])
     if item.item_level then
       GameTooltip:AddLine("物品等级 " .. tostring(item.item_level), 1, 0.82, 0)
     end
     if item.desc and item.desc ~= "" then
       GameTooltip:AddLine(tostring(item.desc), 0.7, 0.7, 0.7, true)
-    end
-    local id = tonumber(item.item_id)
-    if id and GameTooltip.SetItemByID then
-      -- 若客户端能拉物品，优先用官方 tip 覆盖
-      local ok = pcall(function() GameTooltip:SetItemByID(id) end)
-      if not ok and GameTooltip.SetHyperlink then
-        pcall(function() GameTooltip:SetHyperlink("item:" .. id) end)
-      end
     end
   end
   local tm = item.transmog
@@ -143,6 +260,18 @@ function WGA.CreateArmorySlot(parent, slot, side)
   icon:SetSize(32, 32)
   icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
   row.icon = icon
+
+  -- 装备等级角标：压在图标右下角，金色 + 描边/阴影，浅色图标上也清晰
+  local ilvlFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  local ilvlFont, ilvlSize = ilvlFs:GetFont()
+  if ilvlFont then ilvlFs:SetFont(ilvlFont, ilvlSize, "OUTLINE") end
+  ilvlFs:SetJustifyH("RIGHT")
+  ilvlFs:SetWordWrap(false)
+  ilvlFs:SetTextColor(1, 0.82, 0)
+  ilvlFs:SetShadowColor(0, 0, 0, 1)
+  ilvlFs:SetShadowOffset(1, -1)
+  ilvlFs:Hide()
+  row.ilvlFs = ilvlFs
 
   -- 装备行只显示装备名字：部位由装备位本身表达，副行（子类型 · 装备位）不再显示
   local slotFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -192,6 +321,8 @@ function WGA.CreateArmorySlot(parent, slot, side)
     descFs:SetPoint("RIGHT", row, "RIGHT", 0, 0)
   end
 
+  ilvlFs:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", 3, -2)
+
   row:SetScript("OnEnter", function(self)
     showItemTooltip(self, self._item, self._slot)
   end)
@@ -231,6 +362,8 @@ function WGA.CreateArmorySlot(parent, slot, side)
       self.border:SetColorTexture(0.35, 0.35, 0.35, 1)
       self.nameFs:SetText("空")
       Theme:ApplyText(self.nameFs, "muted")
+      self.ilvlFs:SetText("")
+      self.ilvlFs:Hide()
       self.descFs:SetText("")
       self:SetAlpha(0.55)
       self:LayoutWeapon()
@@ -246,11 +379,23 @@ function WGA.CreateArmorySlot(parent, slot, side)
     end
     local qc = qColor(item.quality)
     self.border:SetColorTexture(qc[1], qc[2], qc[3], 1)
-    local label = tostring(item.name or "?")
-    if item.item_level then
-      label = label .. "  " .. tostring(item.item_level)
+    self.nameFs:SetText(tostring(item.name or "?"))
+    local ilvl = tonumber(item.item_level)
+    local attempts, link
+    if (not ilvl or ilvl <= 0) and type(WGA.ResolveItemLevel) == "function" then
+      -- 快照里可能没存 item_level（旧版只在 GetDetailedItemLevelInfo 存在时采）→ 渲染时补取
+      ilvl, attempts, link = WGA.ResolveItemLevel(item)
+      if ilvl and ilvl > 0 then item.item_level = ilvl end
     end
-    self.nameFs:SetText(label)
+    -- 装备等级只做图标角标，名字行只留装备名；取不到时不显示占位
+    if ilvl and ilvl > 0 then
+      self.ilvlFs:SetText(string.format("%d", ilvl))
+      self.ilvlFs:Show()
+    else
+      self.ilvlFs:SetText("")
+      self.ilvlFs:Hide()
+      logIlvlMissing(item, attempts, link)
+    end
     self.nameFs:SetTextColor(qc[1], qc[2], qc[3], 1)
     -- 副行（皮甲 · 胸部 等）不再显示；幻化等详情在悬停提示里
     self.descFs:SetText("")
@@ -348,6 +493,8 @@ function WGA.BuildArmoryDoll(parent)
   doll:SetHeight((leftCol:GetHeight() or 0) + 90)
 
   function doll:SetEquipment(equipment, character)
+    self._lastEquipment = equipment
+    self._lastCharacter = character
     local map = {}
     if type(equipment) == "table" then
       for _, e in pairs(equipment) do
@@ -382,6 +529,26 @@ function WGA.BuildArmoryDoll(parent)
     end
     return n
   end
+
+  -- 物品数据晚到（GET_ITEM_INFO_RECEIVED）时重绘，避免首帧取不到装备等级后角标一直空着
+  local infoPending = false
+  local infoEvent = CreateFrame("Frame")
+  infoEvent:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+  infoEvent:SetScript("OnEvent", function()
+    if infoPending or not doll._lastEquipment or not doll:IsShown() then return end
+    infoPending = true
+    local function run()
+      infoPending = false
+      if doll._lastEquipment and doll:IsShown() then
+        doll:SetEquipment(doll._lastEquipment, doll._lastCharacter)
+      end
+    end
+    if C_Timer and C_Timer.After then
+      C_Timer.After(0, run)
+    else
+      run()
+    end
+  end)
 
   return doll
 end

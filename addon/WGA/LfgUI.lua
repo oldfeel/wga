@@ -13,9 +13,6 @@ local selectedCategoryId
 local selectedActivities = {} -- [activityID] = true
 local selectedActivityNames = {}
 local levelOnly = true -- 默认只列当前等级可进的活动
-local searchQuery = ""
-local listedText = {} -- [resultId] = 列表上已经画出的明文
-local lastDumpSig
 
 local function lfgLog(msg)
   msg = tostring(msg or "")
@@ -1029,230 +1026,6 @@ rowShownText = function(row)
   return blob
 end
 
-local function clipPlain(v, n)
-  local s = publicString(v)
-  if s == "" then return "" end
-  n = n or 48
-  if #s > n then return s:sub(1, n) end
-  return s
-end
-
---- 调试用：原样描述一个值（类型 / 是否保密 / 明文预览）
-local function dumpValue(v, n)
-  if v == nil then return "nil" end
-  local t = type(v)
-  if isSecret(v) then
-    local preview = ""
-    local ok, s = pcall(tostring, v)
-    if ok and type(s) == "string" then
-      preview = s
-      if #preview > (n or 24) then preview = preview:sub(1, n or 24) end
-      preview = string.format(" raw=%q", preview)
-    end
-    return "secret<" .. t .. ">" .. preview
-  end
-  if t == "boolean" then return v and "true" or "false" end
-  if t == "number" then return tostring(v) end
-  if t == "string" then
-    local s = v
-    if #s > (n or 40) then s = s:sub(1, n or 40) end
-    return string.format("string(%d)=%q", #v, s)
-  end
-  if t == "table" then
-    local keys = {}
-    for k in pairs(v) do
-      keys[#keys + 1] = tostring(k)
-      if #keys >= 12 then break end
-    end
-    table.sort(keys)
-    local nArr = 0
-    if #v > 0 then nArr = #v end
-    return string.format("table{n=%d keys=%s}", nArr, table.concat(keys, ","))
-  end
-  return t
-end
-
-local function dumpInfoField(info, key)
-  return key .. "=" .. dumpValue(info and info[key], 48)
-end
-
---- 同一批结果只打一次，避免每敲一个字都刷 27 行
-local function dumpListedRows(rows)
-  local sigParts = {}
-  for i = 1, #rows do sigParts[i] = tostring(rows[i].id) end
-  local sig = table.concat(sigParts, ",")
-  if sig == lastDumpSig then return end
-  lastDumpSig = sig
-  lfgLog(string.format("列表数据 %d 条（原始+解析）", #rows))
-  for i, row in ipairs(rows) do
-    local info = row.info
-    lfgLog(string.format("======== #%d resultId=%s ========", i, tostring(row.id)))
-
-    -- 原始 GetSearchResultInfo
-    local rawKeys = {
-      "searchResultID", "leaderName", "name", "comment", "voiceChat",
-      "activityIDs", "activityID", "numMembers", "numGuildMates", "age",
-      "requiredItemLevel", "isDelisted", "hasSelf", "autoAccept", "isCrossFaction",
-      "playstyle", "generalPlaystyle", "partyGUID", "leaderOverallDungeonScore",
-      "leaderDungeonScoreInfo", "questID", "newPlayerFriendly", "isWarMode",
-      "iLvl", "honorLevel", "leaderFactionGroup", "crossFactionListing",
-      "hasCrossFactionTeammate", "isSoloQueue", "censored",
-    }
-    local rawBits = {}
-    for _, k in ipairs(rawKeys) do
-      if info and info[k] ~= nil then
-        rawBits[#rawBits + 1] = dumpInfoField(info, k)
-      end
-    end
-    -- 未列入白名单、但表里还有的键
-    if type(info) == "table" then
-      local known = {}
-      for _, k in ipairs(rawKeys) do known[k] = true end
-      for k, v in pairs(info) do
-        if not known[k] then
-          rawBits[#rawBits + 1] = tostring(k) .. "=" .. dumpValue(v, 32)
-        end
-      end
-    end
-    lfgLog("原始 info: " .. (#rawBits > 0 and table.concat(rawBits, " | ") or "空"))
-
-    -- 解析：活动
-    local actParsed = {}
-    if type(info and info.activityIDs) == "table" then
-      for j = 1, math.min(8, #info.activityIDs) do
-        local id = info.activityIDs[j]
-        local piece = "id=" .. tostring(id)
-        if type(C_LFGList.GetActivityInfoTable) == "function" then
-          local okA, ainfo = pcall(C_LFGList.GetActivityInfoTable, id)
-          if okA and type(ainfo) == "table" then
-            piece = piece .. string.format(
-              " full=%q short=%q minLv=%s sug=%s-%s maxPlayers=%s",
-              clipPlain(ainfo.fullName, 40),
-              clipPlain(ainfo.shortName, 24),
-              tostring(ainfo.minLevel),
-              tostring(ainfo.minLevelSuggestion),
-              tostring(ainfo.maxLevelSuggestion),
-              tostring(ainfo.maxNumPlayers)
-            )
-          else
-            piece = piece .. " GetActivityInfoTable失败"
-          end
-        end
-        if type(C_LFGList.GetActivityFullName) == "function" then
-          local okF, full = pcall(C_LFGList.GetActivityFullName, id)
-          piece = piece .. " GetActivityFullName=" .. dumpValue(okF and full or nil, 40)
-        end
-        actParsed[#actParsed + 1] = piece
-      end
-    end
-    lfgLog("解析活动: " .. (#actParsed > 0 and table.concat(actParsed, " || ") or "无"))
-
-    -- 解析：挂牌常用字段
-    local nameP, commentP = listingNameComment(row.id, info)
-    lfgLog(string.format(
-      "解析挂牌: leader=%q name明文=%q comment明文=%q playstyle=%s age=%s reqIlvl=%s contacted=%s",
-      tostring(row.leader or ""),
-      nameP,
-      commentP,
-      playstyleLabel(info),
-      tostring(row.age or (info and info.age) or ""),
-      tostring(info and info.requiredItemLevel or ""),
-      tostring(row.contacted and true or false)
-    ))
-
-    -- 原始 + 解析：人数统计
-    if type(C_LFGList.GetSearchResultMemberCounts) == "function" then
-      local okM, mc = pcall(C_LFGList.GetSearchResultMemberCounts, row.id)
-      if okM and type(mc) == "table" then
-        local mcBits = {}
-        for _, k in ipairs({
-          "TANK", "HEALER", "DAMAGER", "NOROLE",
-          "TANK_REMAINING", "HEALER_REMAINING", "DAMAGER_REMAINING",
-        }) do
-          if mc[k] ~= nil then mcBits[#mcBits + 1] = k .. "=" .. dumpValue(mc[k], 16) end
-        end
-        for k, v in pairs(mc) do
-          local hit = false
-          for _, kk in ipairs({
-            "TANK", "HEALER", "DAMAGER", "NOROLE",
-            "TANK_REMAINING", "HEALER_REMAINING", "DAMAGER_REMAINING",
-          }) do
-            if kk == k then hit = true break end
-          end
-          if not hit then mcBits[#mcBits + 1] = tostring(k) .. "=" .. dumpValue(v, 16) end
-        end
-        lfgLog("原始 MemberCounts: " .. table.concat(mcBits, " | "))
-      else
-        lfgLog("原始 MemberCounts: 读失败/" .. tostring(mc))
-      end
-    else
-      lfgLog("原始 MemberCounts: API不存在")
-    end
-    local st = listingStats(row)
-    lfgLog(string.format(
-      "解析人数: total=%d tank=%d heal=%d dps=%d remTank=%s remHeal=%s remDps=%s",
-      st.total or 0, st.tank or 0, st.healer or 0, st.dps or 0,
-      tostring(st.remTank), tostring(st.remHeal), tostring(st.remDps)
-    ))
-
-    -- 原始 + 解析：每个队员
-    local nMem = tonumber(info and info.numMembers) or 0
-    if nMem < 1 then nMem = 1 end
-    if nMem > 40 then nMem = 40 end
-    if type(C_LFGList.GetSearchResultPlayerInfo) == "function" then
-      for mi = 1, nMem do
-        local okP, pi = pcall(C_LFGList.GetSearchResultPlayerInfo, row.id, mi)
-        if okP and type(pi) == "table" then
-          local pBits = {}
-          for _, k in ipairs({
-            "name", "className", "classFilename", "classFileName", "level",
-            "assignedRole", "isLeader", "areaName", "lfgRoles",
-            "soloRoleTank", "soloRoleHealer", "soloRoleDPS",
-          }) do
-            if pi[k] ~= nil then
-              pBits[#pBits + 1] = k .. "=" .. dumpValue(pi[k], 32)
-            end
-          end
-          for k, v in pairs(pi) do
-            local known = ({
-              name=true, className=true, classFilename=true, classFileName=true,
-              level=true, assignedRole=true, isLeader=true, areaName=true,
-              lfgRoles=true, soloRoleTank=true, soloRoleHealer=true, soloRoleDPS=true,
-            })[k]
-            if not known then
-              pBits[#pBits + 1] = tostring(k) .. "=" .. dumpValue(v, 24)
-            end
-          end
-          lfgLog(string.format("原始队员[%d]: %s", mi, table.concat(pBits, " | ")))
-        else
-          lfgLog(string.format("原始队员[%d]: 读失败/%s", mi, tostring(pi)))
-        end
-      end
-    else
-      lfgLog("原始队员: GetSearchResultPlayerInfo 不存在")
-    end
-    local members = collectListingMembers and collectListingMembers(row.id, info) or {}
-    for mi, m in ipairs(members) do
-      lfgLog(string.format(
-        "解析队员[%d]: name=%q class=%q class_file=%q level=%s role=%s isHost=%s",
-        mi,
-        tostring(m.name or ""),
-        tostring(m.class or ""),
-        tostring(m.class_file or ""),
-        tostring(m.level),
-        tostring(m.role),
-        tostring(m.isHost and true or false)
-      ))
-    end
-    if #members == 0 then
-      lfgLog("解析队员: 无")
-    end
-
-    local blob = rowShownText(row)
-    lfgLog(string.format("解析搜索串(%d字节): %q", #blob, #blob > 160 and blob:sub(1, 160) or blob))
-  end
-end
-
 local function guildNameSet()
   local set = {}
   if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then
@@ -1522,6 +1295,10 @@ function inviteGate.tryAutoAccept(inviter)
   if C_Timer and C_Timer.After then C_Timer.After(0, inviteGate.hidePopups) end
   local who = publicString(inviter)
   print("|cff33ff99WGA|r 已自动接受" .. (who ~= "" and (" " .. who) or "") .. " 的组队邀请")
+  -- 等同手动关闭：直接隐藏 WGA 主窗（触发它自己的 OnHide：存尺寸、收菜单）；
+  -- 不走 HideLfgPanel，寻求组队页状态原样保留，重开窗口即恢复
+  local main = _G.WGAActivityFrame
+  if main and main.IsShown and main:IsShown() then pcall(main.Hide, main) end
   return true
 end
 
@@ -1645,54 +1422,7 @@ local function collectResults()
     if a.contacted ~= b.contacted then return (not a.contacted) and b.contacted end
     return (a.age or 0) < (b.age or 0)
   end)
-  -- 本地过滤：优先用上一帧已经画在列表上的文字（含说明）
-  local beforeN = #rows
-  dumpListedRows(rows)
-  local q = tostring(searchQuery or ""):match("^%s*(.-)%s*$") or ""
-  q = q:lower()
-  if q ~= "" then
-    local filtered = {}
-    local hitListed, hitShown, emptyBlob = 0, 0, 0
-    for _, row in ipairs(rows) do
-      -- 每次用当前说明/活动名重新拼，不用旧缓存（旧缓存里没有说明）
-      local blob = rowShownText(row)
-      hitShown = hitShown + 1
-      if listedText[row.id] then hitListed = hitListed + 1 end
-      if type(blob) ~= "string" or blob == "" then
-        emptyBlob = emptyBlob + 1
-        blob = ""
-      end
-      local matched = false
-      if not isSecret(blob) then
-        local okFind, hit = pcall(function()
-          return blob:lower():find(q, 1, true) ~= nil
-        end)
-        matched = okFind and hit or false
-      end
-      if matched then
-        filtered[#filtered + 1] = row
-      end
-    end
-    local sample, cType, cLen, nameLen = "", "nil", 0, 0
-    local info0 = rows[1] and rows[1].info
-    if info0 then
-      local c = info0.comment
-      cType = type(c)
-      if type(issecretvalue) == "function" and c ~= nil then
-        local okS, sec = pcall(issecretvalue, c)
-        if okS and sec then cType = "secret" end
-      end
-      local plainC = plainText(c)
-      cLen = #plainC
-      nameLen = #plainText(info0.name)
-      sample = plainC ~= "" and plainC:sub(1, 24) or (listedText[rows[1].id] or ""):sub(1, 40)
-    end
-    lfgLog(string.format(
-      "过滤 q=%q 前%d 后%d 已画文本%d 现场生成%d 空文本%d | 首条comment=%s plain=%d name=%d 样例=%q",
-      q, beforeN, #filtered, hitListed, hitShown, emptyBlob, cType, cLen, nameLen, sample
-    ))
-    rows = filtered
-  end
+  -- 黑名单 / 广告 / 高级筛选后直接截断到上限
   if #rows > MAX_RESULT_ROWS then
     local trimmed = {}
     for i = 1, MAX_RESULT_ROWS do trimmed[i] = rows[i] end
@@ -2521,51 +2251,95 @@ local function layoutLfgToolbar(p)
   end
   local exactW = (p.exactMatchCheck and p.exactMatchCheck:GetWidth()) or 0
   local autoW = (p.autoAcceptCheck and p.autoAcceptCheck:GetWidth()) or 0
-  -- 窄窗：先压缩「活动」按钮，给搜索框留最小宽度，避免左右两组控件重叠
-  if p.actBtn and p.actBtn:IsShown() then
-    if not p.actBtn._baseW then
-      p.actBtn._baseW = p.actBtn:GetWidth() or 160
-    end
-    if not p.catBtn._baseW then
-      p.catBtn._baseW = p.catBtn:GetWidth() or 120
-    end
-    local avail = lfgToolbarWidth(p)
-    local catW = p.catBtn._baseW or 120
-    local fixed = 6
-    if p.exactMatchCheck and p.exactMatchCheck:IsShown() then fixed = fixed + exactW + checkGap end
-    if p.autoAcceptCheck and p.autoAcceptCheck:IsShown() then fixed = fixed + autoW + checkGap end
-    local rightW = 0
-    if p.filterBtn and p.filterBtn:IsShown() then
-      rightW = rightW + (p.filterBtn:GetWidth() or 64)
-    end
-    if p.refreshBtn and p.refreshBtn:IsShown() then
-      rightW = rightW + 6 + (p.refreshBtn:GetWidth() or 64)
-    end
-    if p.createBtn and p.createBtn:IsShown() then
-      rightW = rightW + 8 + (p.createBtn:GetWidth() or 112)
-    end
-    local box = p.searchBox and (p.searchBox._paper or p.searchBox)
-    local reserve = (box and box:IsShown()) and (140 + 8) or 8
-    -- 小窗没有搜索框可以让，活动按钮的最小宽度更小；大窗保持原下限
-    local actMin = compact and 88 or 120
-    local maxAct = avail - catW - fixed - rightW - reserve
-    if maxAct < actMin then
-      maxAct = actMin
-      -- 仍放不下时继续收类别按钮，保证不压到右侧的刷新/筛选
-      if compact then
-        local over = catW + fixed + maxAct + rightW + reserve - avail
-        if over > 0 then catW = math.max(88, catW - over) end
-      end
-    end
-    if math.abs((p.catBtn:GetWidth() or 0) - catW) > 0.5 then
-      p.catBtn:SetWidth(catW)
-    end
-    -- 窗口再放大时要能长回来，所以按基准宽度重算，而不是只缩不放
-    local want = math.min(p.actBtn._baseW or 160, maxAct)
-    if math.abs((p.actBtn:GetWidth() or 0) - want) > 0.5 then
-      p.actBtn:SetWidth(want)
+
+  -- 基准宽度只取一次，之后按当前窗口宽度重算，窗口放大时还能长回来
+  if not p.catBtn._baseW then p.catBtn._baseW = p.catBtn:GetWidth() or 120 end
+  if p.actBtn and not p.actBtn._baseW then p.actBtn._baseW = p.actBtn:GetWidth() or 160 end
+
+  local actShown = p.actBtn ~= nil and p.actBtn:IsShown()
+  local exactShown = p.exactMatchCheck ~= nil and p.exactMatchCheck:IsShown()
+  local autoShown = p.autoAcceptCheck ~= nil and p.autoAcceptCheck:IsShown()
+  local filterShown = p.filterBtn ~= nil and p.filterBtn:IsShown()
+  local refreshShown = p.refreshBtn ~= nil and p.refreshBtn:IsShown()
+  local createShown = p.createBtn ~= nil and p.createBtn:IsShown()
+
+  local catW = p.catBtn._baseW or 120
+  local actW = (p.actBtn and p.actBtn._baseW) or 160
+  local filterW = 64
+  local refreshW = 64
+  local createW = 112
+
+  local CAT_MIN = 88
+  local ACT_MIN = compact and 80 or 120
+  -- 筛选 / 刷新有富余宽度就加宽，最多到这里；再多交给活动按钮
+  local SIDE_CAP = compact and 96 or 160
+  local GROUP_GAP = 8
+
+  -- 左组：类别 / 活动 / 精确匹配 / 自动接受
+  local gaps = 0
+  local total = catW
+  if actShown then gaps = gaps + 6; total = total + actW end
+  if exactShown then gaps = gaps + checkGap; total = total + exactW end
+  if autoShown then gaps = gaps + checkGap; total = total + autoW end
+  -- 右组：创建 / 刷新 / 筛选（从右往左锚定）
+  total = total + GROUP_GAP
+  if refreshShown then total = total + refreshW end
+  if createShown then
+    total = total + createW
+    if refreshShown then gaps = gaps + 8 end
+  end
+  if filterShown then
+    total = total + filterW
+    if refreshShown then
+      gaps = gaps + 6
+    elseif createShown then
+      gaps = gaps + 8
     end
   end
+  total = total + gaps
+
+  local slack = lfgToolbarWidth(p) - total
+  -- 放不下：先收活动按钮，再收类别按钮，保证左右两组不重叠
+  if slack < 0 and actShown then
+    local give = math.min(actW - ACT_MIN, -slack)
+    if give > 0 then
+      actW = actW - give
+      slack = slack + give
+    end
+  end
+  if slack < 0 then
+    local give = math.min(catW - CAT_MIN, -slack)
+    if give > 0 then
+      catW = catW - give
+      slack = slack + give
+    end
+  end
+  -- 有余量：先给筛选 / 刷新加宽（搜索框去掉后腾出的横向空间落在这两枚按钮上），
+  -- 剩下的交给活动按钮吃满，保证工具栏既不留空档也不重叠
+  local sideCount = (filterShown and 1 or 0) + (refreshShown and 1 or 0)
+  if slack > 0 and sideCount > 0 then
+    local grow = math.min(math.floor(slack / sideCount), math.max(0, SIDE_CAP - 64))
+    if grow > 0 then
+      if filterShown then filterW = filterW + grow end
+      if refreshShown then refreshW = refreshW + grow end
+      slack = slack - grow * sideCount
+    end
+  end
+  if slack > 0 and actShown then
+    actW = actW + slack
+    slack = 0
+  end
+  if slack > 0 then
+    local extra = math.ceil(slack / sideCount)
+    filterW = filterW + (filterShown and extra or 0)
+    refreshW = refreshW + (refreshShown and extra or 0)
+    slack = 0
+  end
+
+  if math.abs((p.catBtn:GetWidth() or 0) - catW) > 0.5 then p.catBtn:SetWidth(catW) end
+  if p.actBtn and math.abs((p.actBtn:GetWidth() or 0) - actW) > 0.5 then p.actBtn:SetWidth(actW) end
+  if p.filterBtn and math.abs((p.filterBtn:GetWidth() or 0) - filterW) > 0.5 then p.filterBtn:SetWidth(filterW) end
+  if p.refreshBtn and math.abs((p.refreshBtn:GetWidth() or 0) - refreshW) > 0.5 then p.refreshBtn:SetWidth(refreshW) end
   p.catBtn:SetHeight(TOOL_H)
   p.catBtn:ClearAllPoints()
   p.catBtn:SetPoint("TOPLEFT", 0, 0)
@@ -2615,24 +2389,6 @@ local function layoutLfgToolbar(p)
       p.createBtn:SetPoint("RIGHT", p.refreshBtn, "LEFT", -8, 0)
     else
       p.createBtn:SetPoint("TOPRIGHT", 0, 0)
-    end
-  end
-  if p.searchBox then
-    local box = p.searchBox._paper or p.searchBox
-    box:SetHeight(TOOL_H)
-    if p.searchBox.SetHeight and p.searchBox ~= box then
-      p.searchBox:SetHeight(TOOL_H - 4)
-    end
-    box:ClearAllPoints()
-    box:SetPoint("LEFT", prev, "RIGHT", 8, 0)
-    local rightAnchor = nil
-    if p.createBtn and p.createBtn:IsShown() then
-      rightAnchor = p.createBtn
-    elseif p.refreshBtn and p.refreshBtn:IsShown() then
-      rightAnchor = p.refreshBtn
-    end
-    if rightAnchor then
-      box:SetPoint("RIGHT", rightAnchor, "LEFT", -8, 0)
     end
   end
 end
@@ -2734,9 +2490,10 @@ local function fitActBtnLabel(btn, text)
   if btn.label and btn.label.GetStringWidth then
     textW = btn.label:GetStringWidth() or textW
   end
-  -- 工具栏上自适应，但留给搜索框足够空间
+  -- 工具栏上自适应：长名字变宽，但不超过可用空间（由 layoutLfgToolbar 收紧）
   local w = math.max(120, math.min(320, math.ceil(textW) + caret + 20))
   btn:SetWidth(w)
+  btn._baseW = w
 end
 
 local function syncLfgPickers(p)
@@ -2784,11 +2541,6 @@ local function applyLfgCompact()
   -- 精确匹配小窗也显示
   if p.exactMatchCheck then p.exactMatchCheck:SetShown(true) end
   if p.autoAcceptCheck then p.autoAcceptCheck:SetShown(true) end
-  if p.searchBox then
-    local box = p.searchBox._paper or p.searchBox
-    if box ~= p.searchBox then p.searchBox:SetShown(not compact) end
-    box:SetShown(not compact)
-  end
   if p.createBtn then p.createBtn:SetShown(not compact) end
   -- 筛选按钮大小窗都显示：小窗点开后是窗口右侧的独立浮层
   if p.filterBtn then p.filterBtn:SetShown(true) end
@@ -3423,11 +3175,6 @@ local function paintOneResultRow(p, row, i, listW, yTop)
     end
   end
   if line.SetSelected then line:SetSelected(row.id == selectedResultId) end
-  local listed = rowShownText(row)
-  if listed ~= "" then
-    row._listed = listed
-    listedText[row.id] = listed
-  end
   line:Show()
   return rowH + RESULT_ROW_GAP
 end
@@ -3541,15 +3288,12 @@ paintResults = function(p, opts)
           tip = "正在搜索…"
         end
       else
-        local q = tostring(searchQuery or ""):match("^%s*(.-)%s*$") or ""
-        if q ~= "" then
-          tip = "无匹配「" .. q .. "」\n可以搜索活动名/队长/职业，说明搜不到。"
-        elseif searchWait.finished then
+        if searchWait.finished then
           tip = "本次搜索没有符合条件的队伍\n可以放宽筛选条件后重新刷新。"
         elseif searchWait.stalled then
           tip = "上次搜索没等到服务器返回结果\n可以再点一次「刷新」重试。"
         else
-          tip = "选好类别和活动后点右侧「刷新」\n可以搜索活动名/队长/职业，说明搜不到。"
+          tip = "选好类别和活动后点右侧「刷新」"
         end
       end
       p.empty:SetText(tip)
@@ -3621,7 +3365,7 @@ local function armSearchTimeout(p, seq)
 end
 
 doSearch = function(p)
-  -- 上一次刷新结果出来前，重复刷新/完成/回车一律忽略，避免叠搜把界面卡死；
+  -- 上一次刷新结果出来前，重复刷新一律忽略，避免叠搜把界面卡死；
   -- 但等太久（可能被客户端节流 / 事件丢失）时必须允许重新发起，否则会一直「点刷新没反应」
   local startedNow = nowSeconds()
   if searching then
@@ -3633,7 +3377,7 @@ doSearch = function(p)
   if paintPending then
     return
   end
-  -- 刷新（手动刷新 / 回车搜索）后列表回到顶部
+  -- 刷新后列表回到顶部
   if p then p._scrollTopNextPaint = true end
   if not apiReady() then
     print("|cffff6666WGA|r 寻求组队 API 不可用")
@@ -3912,38 +3656,6 @@ function WGA.MountLfgPanel(parent)
   p.refreshBtn:SetContained(true)
   p.refreshBtn:SetScript("OnClick", function()
     hideLfgMenus()
-    doSearch(p)
-  end)
-
-  p.searchBox = Widgets:Input(p, 180, TOOL_H)
-  p.searchBox:SetText("")
-  p.searchBox._hint = p.searchBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  p.searchBox._hint:SetPoint("LEFT", 0, 0)
-  p.searchBox._hint:SetPoint("RIGHT", -2, 0)
-  p.searchBox._hint:SetJustifyH("LEFT")
-  p.searchBox._hint:SetWordWrap(false)
-  p.searchBox._hint:SetText("可以搜索活动名/队长/职业，说明搜不到。")
-  Theme:ApplyText(p.searchBox._hint, "muted")
-  p.searchBox:SetScript("OnTextChanged", function(self, userInput)
-    local okT, text = pcall(self.GetText, self)
-    searchQuery = okT and tostring(text or "") or ""
-    if self._hint then
-      if searchQuery:match("%S") then self._hint:Hide() else self._hint:Show() end
-    end
-    lfgLog(string.format(
-      "输入 q=%q user=%s searching=%s shown=%s",
-      searchQuery, tostring(userInput), tostring(searching), tostring(p:IsShown())
-    ))
-    -- searching 只表示服务器刷新中；本地过滤不能被它挡住
-    if p:IsShown() then
-      paintResults(p)
-    else
-      lfgLog("输入被跳过：面板未显示")
-    end
-  end)
-  p.searchBox:SetScript("OnEnterPressed", function(self)
-    self:ClearFocus()
-    searchQuery = tostring(self:GetText() or "")
     doSearch(p)
   end)
 

@@ -351,6 +351,68 @@ local function itemInfo(item)
   return nil
 end
 
+-- 物品等级：无限客户端常没有 GetDetailedItemLevelInfo，GetItemInfo 的第 4 个返回值才是 ilvl。
+-- 返回 ilvl（数字或 nil）、尝试过的接口摘要、物品链接（取不到时界面写 ui_log 核对用）
+function WGA.ResolveItemLevel(item, link)
+  local attempts = {}
+  local id
+  if type(item) == "table" then
+    id = tonumber(item.item_id)
+    link = link or item.link
+    local snap = tonumber(item.item_level)
+    if snap and snap > 0 then
+      attempts[#attempts + 1] = "snapshot=" .. tostring(snap)
+      return snap, attempts, link
+    end
+  elseif type(item) == "number" then
+    id = item
+  elseif type(item) == "string" and not link then
+    link = item
+  end
+  if not link and id then
+    link = ("item:%d"):format(id)
+  end
+
+  if type(GetDetailedItemLevelInfo) == "function" then
+    local ok, v = pcall(GetDetailedItemLevelInfo, link)
+    local n = ok and tonumber(v) or nil
+    if n and n > 0 then
+      attempts[#attempts + 1] = "GetDetailedItemLevelInfo=" .. tostring(n)
+      return n, attempts, link
+    end
+    attempts[#attempts + 1] = "GetDetailedItemLevelInfo=空"
+  else
+    attempts[#attempts + 1] = "GetDetailedItemLevelInfo=无此接口"
+  end
+
+  local keys = {}
+  if link then keys[#keys + 1] = link end
+  if id then keys[#keys + 1] = id end
+  for _, key in ipairs(keys) do
+    local _, gotLink, _, lv = itemInfo(key)
+    local n = tonumber(lv)
+    if n and n > 0 then
+      attempts[#attempts + 1] = "GetItemInfo(" .. (type(key) == "number" and "ID" or "link") .. ")=" .. tostring(n)
+      return n, attempts, gotLink or link
+    end
+  end
+  attempts[#attempts + 1] = "GetItemInfo=空"
+
+  -- 最后回退：快照/方案里采到的 tip 文本（「物品等级 62」/「Item Level 62」）
+  if type(item) == "table" and type(item.tooltip_lines) == "table" then
+    for _, ln in ipairs(item.tooltip_lines) do
+      local t = tostring(ln.left or "")
+      local n = tonumber(t:match("物品等级%s*(%d+)") or t:match("[Ii]tem [Ll]evel%s*(%d+)"))
+      if n and n > 0 then
+        attempts[#attempts + 1] = "tooltip=" .. tostring(n)
+        return n, attempts, link
+      end
+    end
+  end
+  attempts[#attempts + 1] = "tip无物品等级行"
+  return nil, attempts, link
+end
+
 -- 返回 icon 文件名（CDN 用）与可选 fileDataID（《无限》常只给数字）
 local function normalizeIcon(texture)
   if texture == nil or texture == "" then return nil, nil end
@@ -553,10 +615,8 @@ local function collectEquipment()
       end
       local name, _, quality, _, _, _, itemSubType, _, equipLoc = itemInfo(link)
       name = name or link
-      local ilvl = nil
-      if GetDetailedItemLevelInfo then
-        ilvl = GetDetailedItemLevelInfo(link)
-      end
+      -- 无限客户端常无 GetDetailedItemLevelInfo，这里按链接/ID 多接口补取
+      local ilvl = WGA.ResolveItemLevel({ item_id = itemId }, link)
       if quality == nil and GetInventoryItemQuality then
         quality = GetInventoryItemQuality("player", slotId)
       end
@@ -567,6 +627,8 @@ local function collectEquipment()
       list[#list + 1] = {
         slot = slotName,
         item_id = itemId,
+        -- 完整链接：随机后缀/词缀前缀（如「引导者之恐惧龙指」）只在链接里才带着
+        link = link,
         name = name,
         item_level = ilvl,
         quality = quality,
@@ -634,13 +696,18 @@ local function itemBriefById(itemId)
   local link
   if type(itemId) == "number" then
     link = ("item:%d"):format(itemId)
+    local _, realLink = itemInfo(itemId)
+    if type(realLink) == "string" and realLink:find("Hitem:") then link = realLink end
   end
+  local itemLevel = WGA.ResolveItemLevel({ item_id = itemId }, link)
   local tipOk, tipRes = pcall(collectTooltipLines, nil, link)
   if tipOk and type(tipRes) == "table" then tipLines = tipRes end
   return {
     item_id = itemId,
+    link = link,
     name = name,
     quality = quality,
+    item_level = itemLevel,
     icon_file_id = iconFileId,
     tooltip_lines = tipLines,
   }
