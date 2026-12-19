@@ -28,6 +28,10 @@ local function slotLabel(key)
   return map[key] or SLOT_LABEL_FALLBACK[key] or tostring(key or "?")
 end
 
+local function trim(s)
+  return (tostring(s or ""):match("^%s*(.-)%s*$")) or ""
+end
+
 --- 装备槽位 → 静态表部位码（戒指/饰品在静态表里不分左右）
 local function affixSlot(key)
   if key == "FINGER1" or key == "FINGER2" then return "FINGER" end
@@ -316,6 +320,7 @@ function WGA.EnchantOptionsForSlot(slotKey)
 end
 
 --- 当前装备上的附魔 ID 可能是附魔或物品强化，解析不到附魔时回查物品强化
+--- 命中物品强化时返回的 display 带 item_id（装备上看到的是 ench，不是物品 ID）
 local function displayForEnchantId(enchantId, slotKey)
   local display = WGA.EnchantGetDisplay(enchantId, slotKey, "enchant")
   if display.known and display.entry then return display end
@@ -609,16 +614,21 @@ local picker, pickerCatcher, pickerRows = nil, nil, {}
 local pickerDecor = {}   -- 浮框内的分割线等装饰帧（随行一起清理）
 local syncRowButtons     -- 前置声明：滚动/重排后同步按钮可见性
 local openPicker         -- 前置声明：隐藏/取消隐藏后重建列表
+local applyPickerQuery   -- 前置声明：搜索框输入后按关键字重建列表
 local closePicker
 
 local PICKER_WIDTH = 420
-local PICKER_HEADER = 28  -- 标题行高度（标题与滚动区之间的留白）
+local PICKER_TITLE_H = 26  -- 标题行高度
+local PICKER_SEARCH_H = 22 -- 搜索框高度（标题下方独占一行）
+local PICKER_HEADER = PICKER_TITLE_H + 4 + PICKER_SEARCH_H + 6 -- 标题 + 搜索框与滚动区之间的留白
 local ROW_H = 54           -- 三行：名称 / 效果摘要 / 价格
 local ROW_STEP = 58        -- 行间距（含 4px 间隔）
 local ROW_ORDER_W = 76     -- 每行「下单」按钮宽度
 local ROW_ORDER_RIGHT = 6  -- 按钮组最右到行右缘的距离
-local ROW_BUTTON_H = 22
-local ROW_HIDE_SIZE = 22   -- 「隐藏」「收藏」纯图标按钮尺寸（无底图，图标铺满）
+local ROW_ICON_BTN = 22    -- 行的按钮组统一尺寸：下单按钮高度 + 两个图标按钮边长
+local ROW_ICON_INSET = 1   -- 图标贴图统一内缩 1px，抵消素材自带留白（不做裁剪）
+local ROW_BUTTON_H = ROW_ICON_BTN
+local ROW_HIDE_SIZE = ROW_ICON_BTN
 local ROW_HIDE_GAP = 5
 -- 按钮组从右到左：隐藏（最右）→ 收藏 → 下单；文本块要整组让开
 local ROW_TEXT_RIGHT = ROW_ORDER_RIGHT + ROW_HIDE_SIZE + ROW_HIDE_GAP + ROW_HIDE_SIZE
@@ -658,13 +668,14 @@ local function favoriteIconAsset()
   return nil
 end
 
---- 纯图标按钮：不带底图/边框，图标用 SetAllPoints 铺满按钮（视觉居中）
+--- 纯图标按钮：不带底图/边框，图标在按钮内统一内缩 ROW_ICON_INSET 后居中铺满
 local function iconButton(parent, size)
   local btn = CreateFrame("Button", nil, parent)
   btn:SetSize(size, size)
   btn:EnableMouse(true)
   local icon = btn:CreateTexture(nil, "ARTWORK")
-  icon:SetAllPoints(btn)
+  icon:SetPoint("TOPLEFT", ROW_ICON_INSET, -ROW_ICON_INSET)
+  icon:SetPoint("BOTTOMRIGHT", -ROW_ICON_INSET, ROW_ICON_INSET)
   btn.icon = icon
   return btn
 end
@@ -744,6 +755,63 @@ local function ensurePicker()
   picker.title:SetJustifyV("MIDDLE")
   if picker.title.SetWordWrap then picker.title:SetWordWrap(false) end
   if picker.title.SetNonSpaceWrap then picker.title:SetNonSpaceWrap(false) end
+
+  -- 标题下方独占一行的搜索框：按名称关键字过滤（输入即筛，清空恢复）
+  picker.searchBg = Widgets:Panel(picker)
+  picker.searchBg:SetPoint("TOPLEFT", 10, -PICKER_TITLE_H)
+  picker.searchBg:SetPoint("TOPRIGHT", -10, -PICKER_TITLE_H)
+  picker.searchBg:SetHeight(PICKER_SEARCH_H)
+  Theme:RegisterPaper(picker.searchBg, "panelSoft")
+
+  local search = CreateFrame("EditBox", nil, picker.searchBg)
+  search:SetPoint("TOPLEFT", 8, -4)
+  search:SetPoint("TOPRIGHT", -8, -4)
+  search:SetHeight(14)
+  -- 客户端的 EditBox API 差异较大，逐个 pcall 兜底（缺失只影响外观，不影响输入）
+  if search.SetAutoFocus then pcall(search.SetAutoFocus, search, false) end
+  if search.SetMaxLetters then pcall(search.SetMaxLetters, search, 40) end
+  if search.SetTextInsets then pcall(search.SetTextInsets, search, 0, 0, 0, 0) end
+  if search.SetFontObject and Theme.fonts and Theme.fonts.body then
+    pcall(search.SetFontObject, search, Theme.fonts.body)
+  end
+  if search.SetTextColor then pcall(Theme.ApplyText, Theme, search, "text") end
+  search:SetText("")
+  picker.search = search
+
+  picker.searchHint = Widgets:Text(picker.searchBg, "small", "搜索附魔 / 物品强化名称…", "muted")
+  picker.searchHint:SetPoint("LEFT", search, "LEFT", 2, 0)
+  picker.searchHint:SetHeight(14)
+
+  local function getSearchText()
+    if not search.GetText then return "" end
+    local ok, text = pcall(search.GetText, search)
+    if ok and type(text) == "string" then return text end
+    return ""
+  end
+
+  local function refreshSearchHint()
+    if getSearchText() ~= "" then
+      picker.searchHint:Hide()
+    else
+      picker.searchHint:Show()
+    end
+  end
+
+  search:SetScript("OnTextChanged", function(_, userInput)
+    refreshSearchHint()
+    -- 只处理用户输入，避免 SetText 触发递归重建
+    if not userInput then return end
+    picker._query = getSearchText()
+    if applyPickerQuery then applyPickerQuery() end
+  end)
+  search:SetScript("OnEscapePressed", function(self)
+    if self.ClearFocus then self:ClearFocus() end
+  end)
+  search:SetScript("OnEnterPressed", function(self)
+    if self.ClearFocus then self:ClearFocus() end
+    if applyPickerQuery then applyPickerQuery() end
+  end)
+  picker.refreshSearchHint = refreshSearchHint
 
   picker.scroll = Widgets:ScrollArea(picker, PICKER_WIDTH - 16, 300)
   picker.scroll:SetPoint("TOPLEFT", 8, -PICKER_HEADER)
@@ -1205,9 +1273,10 @@ local function createPickerRow(display, kind, enhanceId, slotKey, y, priceText, 
     if GameTooltip then GameTooltip:Hide() end
   end)
 
-  -- 「收藏 / 取消收藏」纯图标按钮（22×22，无底图，紧邻「隐藏」左侧，垂直居中）
+  -- 「收藏 / 取消收藏」纯图标按钮（与隐藏同尺寸，直接锚到行，垂直居中）
   local favBtn = iconButton(picker, ROW_HIDE_SIZE)
-  favBtn:SetPoint("RIGHT", hideBtn, "LEFT", -ROW_HIDE_GAP, 0)
+  favBtn:SetPoint("RIGHT", row, "RIGHT",
+    -(ROW_ORDER_RIGHT + ROW_HIDE_SIZE + ROW_HIDE_GAP), 0)
   favBtn:SetFrameLevel((picker:GetFrameLevel() or 1) + 31)
   -- 收藏图标：真实贴图探活成功才用，否则自绘八角星（仍然只用颜色区分两态）
   local favPath, favFileID = favoriteIconAsset()
@@ -1229,7 +1298,7 @@ local function createPickerRow(display, kind, enhanceId, slotKey, y, priceText, 
     for _, angle in ipairs({ 0, 45, 90, 135 }) do
       local bar = favBtn:CreateTexture(nil, "ARTWORK")
       bar:SetColorTexture(1, 1, 1, 1)
-      bar:SetSize(ROW_HIDE_SIZE, 3)
+      bar:SetSize(ROW_HIDE_SIZE - ROW_ICON_INSET * 2, 3)
       bar:SetPoint("CENTER", favBtn, "CENTER", 0, 0)
       if bar.SetRotation then pcall(bar.SetRotation, bar, math.rad(angle)) end
       favMarks[#favMarks + 1] = bar
@@ -1344,6 +1413,12 @@ openPicker = function(anchor, slotKey)
     return
   end
   if not ensurePicker() then return end
+  -- 换部位时清空搜索；同一部位重建（收藏/隐藏/价格刷新）保留关键字
+  if picker._slot ~= slotKey and picker.search then
+    picker._query = ""
+    pcall(picker.search.SetText, picker.search, "")
+    if picker.refreshSearchHint then picker.refreshSearchHint() end
+  end
   clearPickerRows()
 
   -- 先解析所有行，材料价格一次性批量读取（Auctionator / 客户端缓存；缓存缺失时后台分帧补扫）
@@ -1370,11 +1445,22 @@ openPicker = function(anchor, slotKey)
     end
   end
 
+  -- 搜索关键字过滤：名称包含匹配（大小写不敏感），空关键字显示全部
+  local needle = string.lower(trim(type(picker._query) == "string" and picker._query or ""))
+  local entries = {}
+  for i, item in ipairs(ordered) do
+    local display = displays[i]
+    local name = string.lower(tostring(display and display.name or ""))
+    if needle == "" or name:find(needle, 1, true) then
+      entries[#entries + 1] = { item = item, display = display }
+    end
+  end
+
   -- 分三组：收藏置顶 → 普通 → 隐藏置底，组间用分割线隔开
   local favorites, shown, hiddenItems = {}, {}, {}
   local y = -2
-  for i, item in ipairs(ordered) do
-    local entry = { item = item, display = displays[i] }
+  for _, entry in ipairs(entries) do
+    local item = entry.item
     if type(WGA.EnchantIsHidden) == "function" and WGA.EnchantIsHidden(item.kind, item.id) then
       hiddenItems[#hiddenItems + 1] = entry
     elseif type(WGA.EnchantIsFavorite) == "function" and WGA.EnchantIsFavorite(item.kind, item.id) then
@@ -1387,7 +1473,7 @@ openPicker = function(anchor, slotKey)
   local restAfterFav = #shown + #hiddenItems
   local withFavSep = #favorites > 0 and restAfterFav > 0
   local withHideSep = #hiddenItems > 0 and (#shown + #favorites) > 0
-  local totalRows = #ordered + (withFavSep and 1 or 0) + (withHideSep and 1 or 0)
+  local totalRows = #entries + (withFavSep and 1 or 0) + (withHideSep and 1 or 0)
   local function addRows(list, isHidden)
     for _, entry in ipairs(list) do
       local display = entry.display
@@ -1427,15 +1513,36 @@ openPicker = function(anchor, slotKey)
   if withHideSep then addSeparator(string.format("已隐藏的配方（%d）", #hiddenItems)) end
   addRows(hiddenItems, true)
 
+  -- 搜索无结果：列表里给明确提示，而不是空白
+  if #entries == 0 then
+    local tip = CreateFrame("Frame", nil, picker.scroll.child)
+    tip:SetHeight(44)
+    tip:SetPoint("TOPLEFT", picker.scroll.child, "TOPLEFT", 2, y)
+    tip:SetPoint("TOPRIGHT", picker.scroll.child, "TOPRIGHT", -2, y)
+    local label = Widgets:Text(tip, "small",
+      string.format("没有匹配「%s」的配方\n清空搜索框恢复完整列表", needle), "muted")
+    label:SetPoint("TOPLEFT", 4, -6)
+    label:SetPoint("TOPRIGHT", -4, -6)
+    label:SetJustifyH("LEFT")
+    pickerDecor[#pickerDecor + 1] = tip
+    y = y - 46
+  end
+
   local bits = {}
   if #favorites > 0 then bits[#bits + 1] = string.format("收藏 %d", #favorites) end
   if #hiddenItems > 0 then bits[#bits + 1] = string.format("隐藏 %d", #hiddenItems) end
-  local titleText = string.format("附魔 / 物品强化 · %s（%d 种%s）", slotLabel(slotKey), #ordered,
-    #bits > 0 and ("，" .. table.concat(bits, "，")) or "")
+  local titleText
+  if needle ~= "" then
+    titleText = string.format("附魔 / 物品强化 · %s（匹配 %d / 共 %d%s）", slotLabel(slotKey),
+      #entries, #ordered, #bits > 0 and ("，" .. table.concat(bits, "，")) or "")
+  else
+    titleText = string.format("附魔 / 物品强化 · %s（%d 种%s）", slotLabel(slotKey), #ordered,
+      #bits > 0 and ("，" .. table.concat(bits, "，")) or "")
+  end
   setFittedText(picker.title, titleText, PICKER_WIDTH - 20)
-  picker.scroll:SetContentHeight(math.max(1, totalRows * ROW_STEP + 6))
+  picker.scroll:SetContentHeight(math.max(#entries == 0 and 50 or 1, totalRows * ROW_STEP + 6))
 
-  local innerH = math.min(totalRows * ROW_STEP + 8, 340)
+  local innerH = math.min(math.max(totalRows, 2) * ROW_STEP + 8, 340)
   picker:SetHeight(PICKER_HEADER + innerH + 8)
   picker:ClearAllPoints()
   picker:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -2)
@@ -1461,12 +1568,19 @@ openPicker = function(anchor, slotKey)
   local probe = pickerRows[1]
   local probeBtn = probe and probe.orderButton
   uiLog("picker-open", string.format(
-    "slot=%s total=%d hidden=%d picker=%sx%s level=%s btn=%sx%s level=%s mouse=%s",
-    tostring(slotKey), #ordered, #hiddenItems,
+    "slot=%s total=%d hidden=%d q=%d picker=%sx%s level=%s btn=%sx%s level=%s mouse=%s",
+    tostring(slotKey), #ordered, #hiddenItems, #needle,
     tostring(picker:GetWidth() or 0), tostring(picker:GetHeight() or 0), tostring(picker:GetFrameLevel()),
     tostring(probeBtn and probeBtn:GetWidth() or 0), tostring(probeBtn and probeBtn:GetHeight() or 0),
     tostring(probeBtn and probeBtn:GetFrameLevel() or "nil"),
     tostring(probeBtn ~= nil)))
+end
+
+--- 搜索框输入后即时重建列表（保留收藏/隐藏分组与分割线）
+applyPickerQuery = function()
+  local anchor, slot = picker and picker._anchor, picker and picker._slot
+  if not (anchor and slot and picker:IsShown()) then return end
+  openPicker(anchor, slot)
 end
 
 -- ---------------------------------------------------------------- 装备格附魔标记
@@ -1506,6 +1620,8 @@ local function updateMarker(m)
   if enchantId then
     local display = displayForEnchantId(enchantId, m._affix)
     m._enchantKind = display.kind
+    -- 物品强化在装备链接里是附魔 ID，详情要用解析后的物品 ID
+    m._enhanceId = display.item_id or enchantId
     setIcon(m.icon, display.icon)
     m.icon:SetDesaturated(not display.known)
     m._enchantName = display.name
@@ -1533,7 +1649,7 @@ local function showMarkerTip(m)
     -- 装备格仍用原生 tooltip（与装备详情连排），内容来自同一套详情行
     GameTooltip:SetOwner(m, "ANCHOR_RIGHT")
     GameTooltip:ClearLines()
-    addEnchantLines(m._enchantId, m._affix, m._enchantKind, "点击可选择该部位可用的附魔与物品强化")
+    addEnchantLines(m._enhanceId or m._enchantId, m._affix, m._enchantKind, "点击可选择该部位可用的附魔与物品强化")
     GameTooltip:Show()
     return
   end
@@ -1730,6 +1846,11 @@ end
 --- 浮层当前的行（调试 / 自动化用；行上有 orderButton、hideButton、enhanceId）
 function WGA.EnchantPickerRows()
   return pickerRows
+end
+
+--- 浮层本体（调试 / 自动化用；含 search 搜索框与 _query 关键字）
+function WGA.EnchantPickerFrame()
+  return picker
 end
 
 --- 行内金额文案（调试 / 自动化用）：mats = { {物品ID, 数量}, ... }，priceMap = { [物品ID] = 铜币 }

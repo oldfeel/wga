@@ -44,6 +44,8 @@ local lfgFilter = {
   exactMatch = false, -- 只保留活动与已选活动完全一致的队伍（不多不少）
   localMembers = false, -- 只保留队长在副本内 / 副本所在地图的队伍
 }
+-- 自动接受密语申请窗口内（设置可调，默认 10 分钟）的队长发来的入队邀请
+local autoAcceptInvite = false
 local FOREVER_FILTER_CLASSES = {
   { file = "WARRIOR", label = "战", name = "战士" },
   { file = "PALADIN", label = "骑", name = "圣骑士" },
@@ -499,6 +501,7 @@ local function saveLfgPicks()
   db.category_id = selectedCategoryId
   db.level_only = levelOnly and true or false
   db.filter_open = filterOpen and true or false
+  db.auto_accept_invite = autoAcceptInvite and true or false
   if type(db.filter_tab) ~= "string" or (db.filter_tab ~= "filter" and db.filter_tab ~= "blacklist") then
     db.filter_tab = "filter"
   end
@@ -590,6 +593,9 @@ local function loadLfgPicks()
   end
   if db.filter_open ~= nil then
     filterOpen = db.filter_open and true or false
+  end
+  if db.auto_accept_invite ~= nil then
+    autoAcceptInvite = db.auto_accept_invite and true or false
   end
   selectedActivities = {}
   selectedActivityNames = {}
@@ -772,12 +778,44 @@ local function apiReady()
     and type(C_LFGList.GetFilteredSearchResults) == "function"
 end
 
+-- 原生 Browse 悬停提示没做判空：C_LFGList.GetSearchResultInfo(resultID) 返回 nil 时
+-- 会直接索引 searchResultInfo 报错。WGA 自己发起搜索会顶掉当前搜索结果，
+-- 系统寻求组队窗口里残留的旧行仍带着旧 resultID，鼠标移上去就必报。
+-- 只包一层：resultID 已失效就安静收起提示框，有效时原样调用原生实现。
+local browseTooltipGuarded = false
+local function guardBlizzardBrowseTooltip()
+  if browseTooltipGuarded then return end
+  local orig = LFGBrowseSearchEntryTooltip_UpdateAndShow
+  if type(orig) ~= "function" then return end
+  browseTooltipGuarded = true
+  LFGBrowseSearchEntryTooltip_UpdateAndShow = function(self, resultID)
+    local valid = false
+    if resultID ~= nil and type(C_LFGList) == "table" then
+      if type(C_LFGList.HasSearchResultInfo) == "function" then
+        local ok, has = pcall(function()
+          return C_LFGList.HasSearchResultInfo(resultID) and true or false
+        end)
+        valid = ok and has == true
+      elseif type(C_LFGList.GetSearchResultInfo) == "function" then
+        local ok, info = pcall(C_LFGList.GetSearchResultInfo, resultID)
+        valid = ok and type(info) == "table"
+      end
+    end
+    if not valid then
+      if self and self.Hide then pcall(self.Hide, self) end
+      return
+    end
+    return orig(self, resultID)
+  end
+end
+
 local function loadGroupFinder()
   if type(C_AddOns) == "table" and C_AddOns.LoadAddOn then
     pcall(C_AddOns.LoadAddOn, "Blizzard_GroupFinder_VanillaStyle")
   elseif LoadAddOn then
     pcall(LoadAddOn, "Blizzard_GroupFinder_VanillaStyle")
   end
+  guardBlizzardBrowseTooltip()
 end
 
 local function openSystemListing()
@@ -1300,16 +1338,7 @@ local function partyRoleCounts()
   return tank, heal, dps, total
 end
 
-local function isContacted(leaderName)
-  local db = ensureDb()
-  local key = bareName(leaderName):lower()
-  if key == "" then return false end
-  local t = db.contacted[key]
-  if not t then return false end
-  -- 2 小时内算已联系
-  return (time() - (tonumber(t) or 0)) < 7200
-end
-
+-- 密语申请时刻落库（db.contacted）；判断是否仍在有效期统一走 appliedAt 的可配置窗口
 local function markContacted(leaderName)
   local db = ensureDb()
   local key = bareName(leaderName):lower()
@@ -1361,7 +1390,36 @@ local function nameKey(v)
   return bareName(s):lower()
 end
 
--- 本次登录内密语过的队长（只记内存，不落库），用于列表行换色
+-- 「申请过」的有效窗口：设置 → 寻求组队 可调（分钟），默认 10 分钟。
+-- 列表行变色与自动接受都只读这一个值，改完立即生效
+local DEFAULT_APPLY_WINDOW_MIN = 10
+
+local function clampApplyWindowMin(v)
+  local n = math.floor(tonumber(v) or DEFAULT_APPLY_WINDOW_MIN)
+  if n < 1 then n = 1 end
+  if n > 120 then n = 120 end
+  return n
+end
+
+local function applyWindowSeconds()
+  return clampApplyWindowMin(ensureDb().apply_window_minutes) * 60
+end
+
+function WGA.GetLfgApplyWindowMinutes()
+  return clampApplyWindowMin(ensureDb().apply_window_minutes)
+end
+
+function WGA.SetLfgApplyWindowMinutes(minutes)
+  local n = clampApplyWindowMin(minutes)
+  ensureDb().apply_window_minutes = n
+  -- 立即生效：在期面板重画一次，「已密语」行按新窗口复算
+  if lfgPanel and lfgPanel:IsShown() and paintResults then
+    paintResults(lfgPanel, { immediate = true })
+  end
+  return n
+end
+
+-- 本次登录内密语过的队长（只记内存，不落库）：值 = 密语时刻
 local whisperedLeaders = {}
 
 -- 队长名可能是 secret value：只取 publicString 的成功结果做键，读不到就不记不染色
@@ -1369,16 +1427,129 @@ local function whisperedKey(leaderName)
   return bareName(publicString(leaderName)):lower()
 end
 
-local function isWhispered(leaderName)
+--- 申请时刻：本次登录密语过、或落库的 db.contacted 里记过；超出窗口返回 nil
+local function appliedAt(leaderName)
   local key = whisperedKey(leaderName)
-  return key ~= "" and whisperedLeaders[key] == true
+  if key == "" then return nil end
+  local now = time()
+  local window = applyWindowSeconds()
+  local last = whisperedLeaders[key]
+  if type(last) == "number" then
+    if now - last < window then return last end
+    return nil
+  end
+  local t = tonumber(ensureDb().contacted[key]) or 0
+  if t > 0 and (now - t) < window then return t end
+  return nil
+end
+
+local function isWhispered(leaderName)
+  return appliedAt(leaderName) ~= nil
 end
 
 local function markWhispered(leaderName)
   local key = whisperedKey(leaderName)
   if key == "" then return end
-  whisperedLeaders[key] = true
+  whisperedLeaders[key] = time()
 end
+
+-- 邀请确认框：自动接受「本人申请过」的队长发来的邀请 + 把邀请框抬到 WGA 之上。
+-- WGA 主窗是 DIALOG + Toplevel，会把暴雪的入队确认框压到后面；原生 StaticPopup（PARTY_INVITE）
+-- 与 Group Finder 的 LFGInvitePopup 都要抬层，页面开着时才看得见、点得到。
+-- 本文件已贴着 Lua 5.1 的 200 局部变量上限，这里统一收进一个表，只占一个 local。
+local inviteGate = { strata = "FULLSCREEN_DIALOG", level = 800 }
+
+function inviteGate.raiseFrame(f)
+  if type(f) ~= "table" or not f.SetFrameStrata then return end
+  pcall(f.SetFrameStrata, f, inviteGate.strata)
+  if f.SetFrameLevel then pcall(f.SetFrameLevel, f, inviteGate.level) end
+end
+
+function inviteGate.hidePopups()
+  if type(StaticPopup_Hide) == "function" then pcall(StaticPopup_Hide, "PARTY_INVITE") end
+  local f = _G.LFGInvitePopup
+  if f and f.IsShown and f:IsShown() and type(StaticPopupSpecial_Hide) == "function" then
+    pcall(StaticPopupSpecial_Hide, f)
+  end
+end
+
+function inviteGate.visible(which)
+  if type(StaticPopup_FindVisible) ~= "function" then return nil end
+  local ok, dlg = pcall(StaticPopup_FindVisible, which)
+  return (ok and dlg) or nil
+end
+
+function inviteGate.raiseAll()
+  local f = _G.LFGInvitePopup
+  if f and f.IsShown and f:IsShown() then inviteGate.raiseFrame(f) end
+  for _, which in ipairs({ "PARTY_INVITE", "PARTY_INVITE_X" }) do
+    inviteGate.raiseFrame(inviteGate.visible(which))
+  end
+end
+
+-- Group Finder 的邀请框是 StaticPopupSpecial 且按需加载：弹出前拿不到句柄，
+-- 所以在显示接口上挂一层，之后每次弹出（StaticPopupSpecial_Show / OnShow / 事件后重试）都会抬层
+function inviteGate.hook()
+  if inviteGate.hooked then return end
+  inviteGate.hooked = true
+  local f = _G.LFGInvitePopup
+  if f and f.HookScript then
+    pcall(f.HookScript, f, "OnShow", function(self) inviteGate.raiseFrame(self) end)
+  end
+  if type(hooksecurefunc) == "function" then
+    pcall(hooksecurefunc, "StaticPopupSpecial_Show", function(frame) inviteGate.raiseFrame(frame) end)
+    pcall(hooksecurefunc, "StaticPopup_Show", function(which)
+      if type(which) ~= "string" or which:find("PARTY_INVITE", 1, true) ~= 1 then return end
+      inviteGate.raiseFrame(inviteGate.visible(which))
+    end)
+  end
+end
+
+-- 「申请过」= 密语申请窗口内联系过该队长（与列表行变色同一份判断，窗口可在设置里调）
+function inviteGate.hasAppliedTo(leaderName)
+  return appliedAt(leaderName) ~= nil
+end
+
+function inviteGate.tryAutoAccept(inviter)
+  if not autoAcceptInvite then return false end
+  if not inviteGate.hasAppliedTo(inviter) then return false end
+  -- 已在队伍里 / 战斗中交给玩家自己处理，避免顶掉现有队伍或失败后弹框消失
+  if IsInGroup and IsInGroup() then return false end
+  if InCombatLockdown and InCombatLockdown() then return false end
+  if type(AcceptGroup) ~= "function" then return false end
+  if not pcall(AcceptGroup) then return false end
+  inviteGate.hidePopups()
+  if C_Timer and C_Timer.After then C_Timer.After(0, inviteGate.hidePopups) end
+  local who = publicString(inviter)
+  print("|cff33ff99WGA|r 已自动接受" .. (who ~= "" and (" " .. who) or "") .. " 的组队邀请")
+  return true
+end
+
+function inviteGate.bind()
+  if inviteGate.watcher then return end
+  local watcher = CreateFrame("Frame")
+  inviteGate.watcher = watcher
+  watcher:RegisterEvent("PARTY_INVITE_REQUEST")
+  watcher:RegisterEvent("ADDON_LOADED")
+  watcher:SetScript("OnEvent", function(_, event, arg1)
+    if event == "ADDON_LOADED" then
+      if type(arg1) == "string" and arg1:find("Blizzard_GroupFinder", 1, true) then
+        inviteGate.hook()
+        inviteGate.raiseAll()
+      end
+      return
+    end
+    if event ~= "PARTY_INVITE_REQUEST" then return end
+    inviteGate.hook()
+    loadLfgPicks()
+    -- 弹框通常比事件晚一帧出现，自动接受之外都再抬一次，保证不被 WGA 挡住
+    if not inviteGate.tryAutoAccept(arg1) then
+      inviteGate.raiseAll()
+      if C_Timer and C_Timer.After then C_Timer.After(0, inviteGate.raiseAll) end
+    end
+  end)
+end
+inviteGate.bind()
 
 local function isSelfListing(info, rid)
   if type(info) ~= "table" then return false end
@@ -1440,7 +1611,7 @@ local function collectResults()
             info = info,
             leader = leader,
             age = tonumber(info.age) or 0,
-            contacted = isContacted(leader),
+            contacted = isWhispered(leader),
             actLevel = actLevel,
             selfParty = isSelfListing(info, rid) and 1 or 0,
           }
@@ -2345,7 +2516,11 @@ local function layoutLfgToolbar(p)
   if p.exactMatchCheck then
     p.exactMatchCheck:SetWidth(compact and lfgCheckWidth(p.exactMatchCheck, 74) or 96)
   end
+  if p.autoAcceptCheck then
+    p.autoAcceptCheck:SetWidth(compact and lfgCheckWidth(p.autoAcceptCheck, 92) or 116)
+  end
   local exactW = (p.exactMatchCheck and p.exactMatchCheck:GetWidth()) or 0
+  local autoW = (p.autoAcceptCheck and p.autoAcceptCheck:GetWidth()) or 0
   -- 窄窗：先压缩「活动」按钮，给搜索框留最小宽度，避免左右两组控件重叠
   if p.actBtn and p.actBtn:IsShown() then
     if not p.actBtn._baseW then
@@ -2358,6 +2533,7 @@ local function layoutLfgToolbar(p)
     local catW = p.catBtn._baseW or 120
     local fixed = 6
     if p.exactMatchCheck and p.exactMatchCheck:IsShown() then fixed = fixed + exactW + checkGap end
+    if p.autoAcceptCheck and p.autoAcceptCheck:IsShown() then fixed = fixed + autoW + checkGap end
     local rightW = 0
     if p.filterBtn and p.filterBtn:IsShown() then
       rightW = rightW + (p.filterBtn:GetWidth() or 64)
@@ -2408,6 +2584,14 @@ local function layoutLfgToolbar(p)
     if p.exactMatchCheck:IsShown() then
       p.exactMatchCheck:SetPoint("LEFT", prev, "RIGHT", checkGap, 0)
       prev = p.exactMatchCheck
+    end
+  end
+  if p.autoAcceptCheck then
+    p.autoAcceptCheck:SetHeight(TOOL_H)
+    p.autoAcceptCheck:ClearAllPoints()
+    if p.autoAcceptCheck:IsShown() then
+      p.autoAcceptCheck:SetPoint("LEFT", prev, "RIGHT", checkGap, 0)
+      prev = p.autoAcceptCheck
     end
   end
   if p.filterBtn then
@@ -2560,6 +2744,9 @@ local function syncLfgPickers(p)
   if p.exactMatchCheck and p.exactMatchCheck.SetChecked then
     p.exactMatchCheck:SetChecked(lfgFilter.exactMatch and true or false)
   end
+  if p.autoAcceptCheck and p.autoAcceptCheck.SetChecked then
+    p.autoAcceptCheck:SetChecked(autoAcceptInvite and true or false)
+  end
   local cat = currentCategory()
   setButtonLabel(p.catBtn, cat and cat.name or "选择类别")
   local prompt = cat and activityPrompt(cat.name) or nil
@@ -2596,6 +2783,7 @@ local function applyLfgCompact()
   if compact and categoryMenu and categoryMenu:IsShown() then categoryMenu:Hide() end
   -- 精确匹配小窗也显示
   if p.exactMatchCheck then p.exactMatchCheck:SetShown(true) end
+  if p.autoAcceptCheck then p.autoAcceptCheck:SetShown(true) end
   if p.searchBox then
     local box = p.searchBox._paper or p.searchBox
     if box ~= p.searchBox then p.searchBox:SetShown(not compact) end
@@ -3690,6 +3878,19 @@ function WGA.MountLfgPanel(parent)
   local exactTip = "只显示活动与已勾选项目完全一致的队伍（不多不少）。\n勾选多个活动时，队伍必须同时包含全部所选活动。"
   attachLfgTooltip(p.exactMatchCheck, "精确匹配", exactTip)
   attachLfgTooltip(p.exactMatchCheck.box, "精确匹配", exactTip)
+
+  -- 精确匹配右侧：自动接受密语申请窗口内（设置可调）的队长发来的邀请
+  p.autoAcceptCheck = Widgets:Check(p, "自动接受邀请")
+  p.autoAcceptCheck:SetSize(116, TOOL_H)
+  p.autoAcceptCheck:EnableMouse(true)
+  p.autoAcceptCheck:SetChecked(autoAcceptInvite and true or false)
+  p.autoAcceptCheck:SetOnClick(function()
+    autoAcceptInvite = p.autoAcceptCheck:GetChecked() and true or false
+    saveLfgPicks()
+  end)
+  local autoAcceptTip = "你申请过的队长邀请你时,自动接受邀请"
+  attachLfgTooltip(p.autoAcceptCheck, "自动接受邀请", autoAcceptTip)
+  attachLfgTooltip(p.autoAcceptCheck.box, "自动接受邀请", autoAcceptTip)
 
   p.filterBtn = Widgets:Button(p, "筛选", 64, TOOL_H)
   p.filterBtn:SetScript("OnClick", function()

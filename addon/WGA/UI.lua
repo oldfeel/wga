@@ -302,6 +302,9 @@ local function refreshConfig()
       if btn.SetSelected then btn:SetSelected(id == cur) end
     end
   end
+  if p.applyWindowBox and WGA.GetLfgApplyWindowMinutes then
+    p.applyWindowBox:SetText(tostring(WGA.GetLfgApplyWindowMinutes()))
+  end
 end
 
 
@@ -431,6 +434,7 @@ end
 local SETTINGS_GROUPS = {
   { id = "general", label = "通用" },
   { id = "lfg", label = "寻求组队" },
+  { id = "orders", label = "订单" },
   { id = "activity", label = "公会活动" },
   { id = "chat", label = "聊天" },
   { id = "chars", label = "角色" },
@@ -526,16 +530,16 @@ function WGA.MountSettingsPanel(parent)
     refreshConfig()
   end
 
-  -- 寻求组队：密语文本在筛选浮层里编辑；这里放角色附魔面板入口
-  local lfgPage = makePage("lfg")
-  pageTitle(lfgPage, "寻求组队")
-  pageSection(lfgPage, "附魔订单（公会频道）", -30)
-  local enchantIntro = Widgets:Text(lfgPage, "small",
+  -- 订单：附魔面板入口
+  local ordersPage = makePage("orders")
+  pageTitle(ordersPage, "订单")
+  pageSection(ordersPage, "附魔订单（公会频道）", -30)
+  local enchantIntro = Widgets:Text(ordersPage, "small",
     "附魔标记贴在「角色」页签的装备格旁（仅查看自己时显示）：点击标记选择附魔并生成草稿订单；订单只通过公会频道广播，单机验证可用测试模式（SAY）。", "muted")
   enchantIntro:SetPoint("TOPLEFT", 0, -46)
   enchantIntro:SetPoint("TOPRIGHT", 0, -46)
   enchantIntro:SetJustifyH("LEFT")
-  local enchantBtn = Widgets:Button(lfgPage, "打开角色附魔标记", 156, 30)
+  local enchantBtn = Widgets:Button(ordersPage, "打开角色附魔标记", 156, 30)
   enchantBtn:SetContained(true)
   enchantBtn:SetPoint("TOPLEFT", 0, -84)
   enchantBtn:SetScript("OnClick", function()
@@ -545,11 +549,40 @@ function WGA.MountSettingsPanel(parent)
       print("|cffff6666WGA|r 附魔标记未加载")
     end
   end)
-  local enchantHint = Widgets:Text(lfgPage, "small",
+  local enchantHint = Widgets:Text(ordersPage, "small",
     "/wga enchant 也能打开；/wga enchant test 切换测试模式；/wga orders 打开订单页。", "muted")
   enchantHint:SetPoint("TOPLEFT", 0, -124)
   enchantHint:SetPoint("TOPRIGHT", 0, -124)
   enchantHint:SetJustifyH("LEFT")
+
+  -- 寻求组队：密语文本在筛选浮层里编辑；这里放自动接受邀请
+  local lfgPage = makePage("lfg")
+  pageTitle(lfgPage, "寻求组队")
+
+  -- 自动接受邀请：密语申请后的有效窗口（分钟），列表行变色与自动接受共用这一个值
+  pageSection(lfgPage, "自动接受邀请", -30)
+  local applyIntro = Widgets:Text(lfgPage, "small",
+    "密语申请后这段时间内，该队长发来的入队邀请会自动接受；列表里「已密语」行也按这段时间变色。", "muted")
+  applyIntro:SetPoint("TOPLEFT", 0, -46)
+  applyIntro:SetPoint("TOPRIGHT", 0, -46)
+  applyIntro:SetJustifyH("LEFT")
+  local applyLabel = Widgets:Text(lfgPage, "body", "密语后有效", "text")
+  applyLabel:SetPoint("TOPLEFT", 0, -80)
+  local applyBox = Widgets:Input(lfgPage, 56, 22)
+  applyBox:SetPoint("LEFT", applyLabel, "RIGHT", 12, 0)
+  applyBox:SetNumeric(true)
+  applyBox:SetMaxLetters(3)
+  local function applyWindowValue(self)
+    if WGA.SetLfgApplyWindowMinutes then
+      self:SetText(tostring(WGA.SetLfgApplyWindowMinutes(self:GetText())))
+    end
+    self:ClearFocus()
+  end
+  applyBox:SetScript("OnEnterPressed", applyWindowValue)
+  applyBox:SetScript("OnEditFocusLost", applyWindowValue)
+  local applyUnit = Widgets:Text(lfgPage, "small", "分钟（默认 10）", "muted")
+  applyUnit:SetPoint("LEFT", applyBox, "RIGHT", 8, 0)
+  p.applyWindowBox = applyBox
 
   -- 公会活动 / 聊天 / 公会：暂无设置项
   emptyPage("activity", "公会活动")
@@ -880,6 +913,50 @@ local function shortCaptured(ts)
   if type(ts) ~= "string" or ts == "" then return "—" end
   if #ts > 19 then return ts:sub(1, 19) end
   return ts
+end
+
+--- ISO 快照时间 → 「2026年12月18日 21:46」（角色页展示用，不需要 os 库）
+local function formatCapturedCnShort(ts)
+  if type(ts) ~= "string" or ts == "" then return "—" end
+  local y, m, d, H, M = ts:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[T%s](%d%d):(%d%d)")
+  if not y then return shortCaptured(ts) end
+  return string.format("%d年%d月%d日 %d:%s",
+    tonumber(y) or 0, tonumber(m) or 0, tonumber(d) or 0, tonumber(H) or 0, tostring(M))
+end
+
+--- 公历日期 → 天数（相对 1970-01-01，纯整数运算；客户端没有 os 库）
+local function daysFromCivil(y, m, d)
+  y = y - ((m <= 2) and 1 or 0)
+  local era = math.floor(y / 400)
+  local yoe = y - era * 400
+  local mp = (m + 9) % 12
+  local doy = math.floor((153 * mp + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+end
+
+--- 快照时间的相对描述（「3 分钟前」之类），供悬停提示用；两端都按本地时间折算
+local function relativeCaptured(ts)
+  if type(ts) ~= "string" or ts == "" then return nil end
+  local y, m, d, H, M, S = ts:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[T%s](%d%d):(%d%d):(%d%d)")
+  if not y then
+    y, m, d, H, M = ts:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[T%s](%d%d):(%d%d)")
+    S = "0"
+  end
+  if not y or type(date) ~= "function" then return nil end
+  local ok, nowTab = pcall(date, "*t")
+  if not ok or type(nowTab) ~= "table" then return nil end
+  local thenSec = daysFromCivil(tonumber(y) or 0, tonumber(m) or 1, tonumber(d) or 1) * 86400
+    + (tonumber(H) or 0) * 3600 + (tonumber(M) or 0) * 60 + (tonumber(S) or 0)
+  local nowSec = daysFromCivil(tonumber(nowTab.year) or 1970, tonumber(nowTab.month) or 1,
+    tonumber(nowTab.day) or 1) * 86400
+    + (tonumber(nowTab.hour) or 0) * 3600 + (tonumber(nowTab.min) or 0) * 60 + (tonumber(nowTab.sec) or 0)
+  local diff = nowSec - thenSec
+  if diff < 0 then diff = 0 end
+  if diff < 60 then return "刚刚" end
+  if diff < 3600 then return string.format("%d 分钟前", math.floor(diff / 60)) end
+  if diff < 86400 then return string.format("%d 小时前", math.floor(diff / 3600)) end
+  return string.format("%d 天前", math.floor(diff / 86400))
 end
 
 
@@ -1327,9 +1404,11 @@ selectChar = function(summary)
   local setN = #((snap and snap.equipment_sets) or {})
   local talN = #(((snap and snap.talents and snap.talents.groups) or {}))
   if p.headMeta then
+    local capturedAt = snap and snap.captured_at or summary.captured_at
+    p.headMeta._capturedAt = capturedAt
     p.headMeta:SetText(string.format(
       "采集 %s · 装备 %d · 方案 %d · 天赋组 %d",
-      shortCaptured(snap and snap.captured_at or summary.captured_at),
+      formatCapturedCnShort(capturedAt),
       wornN, setN, talN
     ))
   end
@@ -1712,6 +1791,27 @@ function WGA.MountCharsPanel(parent)
   p.headMeta:SetPoint("TOPLEFT", 12, -62)
   p.headMeta:SetPoint("TOPRIGHT", -12, -62)
   p.headMeta:SetJustifyH("LEFT")
+  -- 日期用中文格式显示，相对时间（「3 分钟前」）放进悬停提示
+  p.headMeta:EnableMouse(true)
+  p.headMeta:SetScript("OnEnter", function(self)
+    local at = self._capturedAt
+    if type(at) ~= "string" or at == "" or not GameTooltip then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:ClearLines()
+    GameTooltip:AddLine("采集时间", 1, 0.82, 0)
+    GameTooltip:AddLine(formatCapturedCnShort(at), 0.72, 0.78, 0.85)
+    local relative = relativeCaptured(at)
+    if relative then
+      GameTooltip:AddLine("距现在：" .. relative, 0.6, 0.66, 0.72)
+    end
+    if shortCaptured(at) ~= formatCapturedCnShort(at) then
+      GameTooltip:AddLine("原始值：" .. shortCaptured(at), 0.55, 0.6, 0.66)
+    end
+    GameTooltip:Show()
+  end)
+  p.headMeta:SetScript("OnLeave", function()
+    if GameTooltip then GameTooltip:Hide() end
+  end)
 
   -- 装备方案 / 天赋（对齐桌面 SnapshotView tabs）
   p.tabBar = CreateFrame("Frame", nil, detail)

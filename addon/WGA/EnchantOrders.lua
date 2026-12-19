@@ -923,8 +923,20 @@ end
 function WGA.EnchantGetDisplay(enchantId, slot, kind)
   local data = WGA.ENCHANT_DATA
   if kind == "item" then
-    local item = type(data) == "table" and type(data.items) == "table" and data.items[enchantId] or nil
-    local name, icon = itemNameIcon(enchantId)
+    local items = type(data) == "table" and type(data.items) == "table" and data.items or nil
+    local item = items and items[enchantId] or nil
+    local resolvedId = enchantId
+    if type(item) ~= "table" and items then
+      -- 容错：调用方误传了附魔 ID（物品强化的 ench，如 8489）时，
+      -- 按 items[].ench 反查真实物品 ID，避免把附魔 ID 当物品 ID 取名字
+      for itemId, candidate in pairs(items) do
+        if type(candidate) == "table" and tonumber(candidate.ench) == tonumber(enchantId) then
+          item, resolvedId = candidate, itemId
+          break
+        end
+      end
+    end
+    local name, icon = itemNameIcon(resolvedId)
     -- 自建 / 未缓存物品：名称与图标回退到配方法术，避免「物品强化 #id」和空图标
     local spellId = type(item) == "table" and tonumber(item.spell) or nil
     local spellName
@@ -934,7 +946,9 @@ function WGA.EnchantGetDisplay(enchantId, slot, kind)
     end
     return {
       kind = "item",
-      name = name or spellName or ("物品强化 #" .. tostring(enchantId)),
+      id = resolvedId,
+      item_id = resolvedId,
+      name = name or spellName or ("物品强化 #" .. tostring(resolvedId)),
       icon = icon or "Interface\\Icons\\INV_Misc_QuestionMark",
       entry = item,
       recipe = item,
