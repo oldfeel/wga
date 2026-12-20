@@ -30,6 +30,29 @@ export const api = {
     }),
   captcha: () =>
     request<{ captcha_id: string; image: string }>("/auth/captcha"),
+  submitFeedback: (body: {
+    kind: "bug" | "suggestion";
+    addon_version: string;
+    body: string;
+    contact?: string;
+    captcha_id: string;
+    captcha_code: string;
+  }) =>
+    request<{ ok: boolean; id: string }>("/feedback", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  adminListFeedback: (token: string) =>
+    request<{
+      feedback: Array<{
+        id: string;
+        kind: string;
+        addon_version: string;
+        body: string;
+        contact: string;
+        created_at: string;
+      }>;
+    }>("/admin/feedback", { token }),
   register: (
     username: string,
     password: string,

@@ -17,6 +17,16 @@ export default function AdminGuildPage() {
       created_by?: string;
     }>
   >([]);
+  const [feedback, setFeedback] = useState<
+    Array<{
+      id: string;
+      kind: string;
+      addon_version: string;
+      body: string;
+      contact: string;
+      created_at: string;
+    }>
+  >([]);
   const [claims, setClaims] = useState<
     Array<{
       id: string;
@@ -30,12 +40,14 @@ export default function AdminGuildPage() {
     const me = await api.me(auth.token);
     auth.setIsAdmin(!!me.user?.is_admin);
     if (!me.user?.is_admin) return;
-    const [g, c] = await Promise.all([
+    const [g, c, f] = await Promise.all([
       api.adminListGuilds(auth.token),
       api.adminListClaims(auth.token),
+      api.adminListFeedback(auth.token),
     ]);
     setGuilds(g.guilds || []);
     setClaims(c.applications || []);
+    setFeedback(f.feedback || []);
   }
 
   useEffect(() => {
@@ -142,6 +154,23 @@ export default function AdminGuildPage() {
               >
                 拒绝
               </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section className="card">
+        <h2>意见反馈</h2>
+        {feedback.length === 0 && <p className="muted">无</p>}
+        <ul className="list">
+          {feedback.map((item) => (
+            <li key={item.id} className="act-row">
+              <span style={{ flex: 1 }}>
+                {item.kind === "suggestion" ? "建议" : "问题"}
+                {item.addon_version ? ` · ${item.addon_version}` : ""}
+                {item.contact ? ` · ${item.contact}` : ""}
+                <br />
+                {item.body}
+              </span>
             </li>
           ))}
         </ul>

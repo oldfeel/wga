@@ -112,7 +112,15 @@ end
 
 local function loadLastMainTab()
   local t = type(WGADB) == "table" and type(WGADB.ui) == "table" and WGADB.ui.last_main_tab
-  if t == "activity" or t == "lfg" or t == "orders" or t == "chat" or t == "chars" or t == "guild" or t == "settings" then
+  -- 旧记忆里的「公会活动」改到公会页的公会活动
+  if t == "activity" then
+    if type(WGADB) == "table" then
+      WGADB.ui = type(WGADB.ui) == "table" and WGADB.ui or {}
+      WGADB.ui.guild_inner_tab = "activity"
+    end
+    return "guild"
+  end
+  if t == "lfg" or t == "charity" or t == "orders" or t == "chat" or t == "chars" or t == "guild" or t == "settings" then
     return t
   end
   return "lfg"
@@ -125,6 +133,8 @@ local function rememberMainTab(tabId)
 end
 local createFrame
 local listActionBar
+local layoutCreatePanel
+local raiseActivityFrames
 local filterPanel
 local filterPanelOpen = false
 C.FILTER_PANEL_W = 268
@@ -136,6 +146,8 @@ local categoryMenu
 local categoryPickerBtn
 local syncCategoryPicker
 local layoutActivityToolbar
+local activityEmbedded = false
+local activityViewOpen = false
 local categoryFilter = "all" -- all | dungeon | raid | quest | battleground | custom
 local partyBar
 local partyBarLines = {}
@@ -514,7 +526,17 @@ syncCategoryPicker = function()
   sizePickerBtn(categoryPickerBtn, categoryFilterLabel(categoryFilter), 88, 120)
 end
 
+local function activityLeft()
+  if activityEmbedded then
+    return Theme.sizes.inset + 8 + 220 + 10
+  end
+  return Theme.sizes.inset
+end
+
 local function activityToolTop()
+  if activityEmbedded then
+    return Theme.sizes.headerHeight + 8 + 44
+  end
   return Theme.sizes.headerHeight + C.ACTIVITY_TOOL_PAD
 end
 
@@ -527,10 +549,15 @@ layoutActivityToolbar = function()
   local filterY = -activityToolTop()
   local prev = nil
   if guildPickerBtn then
-    guildPickerBtn:SetHeight(C.ACTIVITY_TOOL_BTN_H)
-    guildPickerBtn:ClearAllPoints()
-    guildPickerBtn:SetPoint("TOPLEFT", Theme.sizes.inset, filterY)
-    prev = guildPickerBtn
+    if activityEmbedded then
+      guildPickerBtn:Hide()
+    else
+      guildPickerBtn:Show()
+      guildPickerBtn:SetHeight(C.ACTIVITY_TOOL_BTN_H)
+      guildPickerBtn:ClearAllPoints()
+      guildPickerBtn:SetPoint("TOPLEFT", activityLeft(), filterY)
+      prev = guildPickerBtn
+    end
   end
   if categoryPickerBtn then
     categoryPickerBtn:SetHeight(C.ACTIVITY_TOOL_BTN_H)
@@ -538,7 +565,7 @@ layoutActivityToolbar = function()
     if prev then
       categoryPickerBtn:SetPoint("LEFT", prev, "RIGHT", 6, 0)
     else
-      categoryPickerBtn:SetPoint("TOPLEFT", Theme.sizes.inset, filterY)
+      categoryPickerBtn:SetPoint("TOPLEFT", activityLeft(), filterY)
     end
     prev = categoryPickerBtn
   end
@@ -552,7 +579,7 @@ layoutActivityToolbar = function()
     if prev then
       box:SetPoint("LEFT", prev, "RIGHT", 6, 0)
     else
-      box:SetPoint("TOPLEFT", Theme.sizes.inset, filterY)
+      box:SetPoint("TOPLEFT", activityLeft(), filterY)
     end
     if frame.createActBtn then
       box:SetPoint("RIGHT", frame.createActBtn, "LEFT", -8, 0)
@@ -854,7 +881,7 @@ end
 
 C.MAIN_TABS = {
   { id = "lfg", label = "寻求组队" },
-  { id = "activity", label = "公会活动" },
+  { id = "charity", label = "公益" },
   { id = "chars", label = "角色" },
   { id = "orders", label = "订单" },
   { id = "chat", label = "聊天" },
@@ -1197,11 +1224,26 @@ refreshPartyBar = function()
   end
 end
 
+local function layoutActivityPanels()
+  if detailPanel then
+    detailPanel:ClearAllPoints()
+    detailPanel:SetPoint("TOPLEFT", activityLeft(), -activityToolTop())
+    detailPanel:SetPoint("BOTTOMRIGHT", -Theme.sizes.inset, Theme.sizes.inset)
+  end
+  if filterPanel then
+    filterPanel:ClearAllPoints()
+    filterPanel:SetPoint("TOPRIGHT", -Theme.sizes.inset, -activityContentTop())
+    filterPanel:SetPoint("BOTTOMRIGHT", -Theme.sizes.inset, Theme.sizes.inset + 36)
+  end
+  if layoutCreatePanel then layoutCreatePanel() end
+  if layoutActivityToolbar then layoutActivityToolbar() end
+end
+
 local function layoutListArea()
   if not listHost then return end
   if refreshPartyBar then refreshPartyBar() end
   listHost:ClearAllPoints()
-  listHost:SetPoint("TOPLEFT", Theme.sizes.inset, -activityContentTop())
+  listHost:SetPoint("TOPLEFT", activityLeft(), -activityContentTop())
   local right = Theme.sizes.inset
   if filterPanelOpen then
     right = Theme.sizes.inset + C.FILTER_PANEL_W + 8
@@ -1542,11 +1584,11 @@ local function playerLevel()
   return 1
 end
 
-local function layoutCreatePanel()
+layoutCreatePanel = function()
   if not createPanel or not frame then return end
   -- 顶到工具行高度：公会/角色占用原「工具条」空档，不再空出一整行上边距
   createPanel:ClearAllPoints()
-  createPanel:SetPoint("TOPLEFT", Theme.sizes.inset, -activityToolTop())
+  createPanel:SetPoint("TOPLEFT", activityLeft(), -activityToolTop())
   createPanel:SetPoint("BOTTOMRIGHT", -Theme.sizes.inset, Theme.sizes.inset)
 end
 
@@ -4298,7 +4340,7 @@ end
 local function ensureDetail(parent)
   if detailPanel then return detailPanel end
   local p = Widgets:Panel(parent)
-  p:SetPoint("TOPLEFT", Theme.sizes.inset, -activityToolTop())
+  p:SetPoint("TOPLEFT", activityLeft(), -activityToolTop())
   p:SetPoint("BOTTOMRIGHT", -Theme.sizes.inset, Theme.sizes.inset)
   p:Hide()
   p.charLines = {}
@@ -4743,6 +4785,8 @@ openActivityDetail = function(row, rowBtn)
   local f = frame or createFrame()
   if not f then return end
   local p = ensureDetail(f)
+  layoutActivityPanels()
+  raiseActivityFrames()
   activityDetailOpen = true
   createOpen = false
   editReturnRow = nil
@@ -4848,10 +4892,10 @@ openActivityDetail = function(row, rowBtn)
   setDetailRightMode(p, "members")
   refreshDetailChat(p)
   p:Show()
-  activeTab = "activity"
-  for id, btn in pairs(mainTabButtons) do
-    if btn and btn.SetSelected then btn:SetSelected(id == "activity") end
-  end
+  activeTab = "guild"
+  activityViewOpen = true
+  activityEmbedded = true
+  syncMainTabs()
 end
 
 local function selectRow(row, rowBtn)
@@ -4895,7 +4939,7 @@ function WGA.RefreshActivityUI()
   if syncGuildPicker then syncGuildPicker() end
   if syncCategoryPicker then syncCategoryPicker() end
   if layoutActivityToolbar then layoutActivityToolbar() end
-  if createOpen or activityDetailOpen or activeTab ~= "activity" then return end
+  if createOpen or activityDetailOpen or not activityViewOpen then return end
   if listHost then listHost:Show() end
   local rows = WGA.ActivityListRows and WGA.ActivityListRows(filterMode) or {}
   local q = searchQuery
@@ -5093,11 +5137,14 @@ end
 local function hideAllContent()
   createOpen = false
   activityDetailOpen = false
+  activityViewOpen = false
+  activityEmbedded = false
   if createPanel then createPanel:Hide() end
   if charsPanel then charsPanel:Hide() end
   if guildPanel then guildPanel:Hide() end
   if WGA.HideSettingsPanel then WGA.HideSettingsPanel() end
   if WGA.HideEnchantOrdersPanel then WGA.HideEnchantOrdersPanel() end
+  if WGA.HideCharityPanel then WGA.HideCharityPanel() end
   if chatPanel then chatPanel:Hide() end
   if WGA.HideLfgPanel then WGA.HideLfgPanel() end
   if listHost then listHost:Hide() end
@@ -5109,15 +5156,42 @@ local function hideAllContent()
   setToolbarVisible(false)
 end
 
+raiseActivityFrames = function()
+  local level = 20
+  if guildPanel and guildPanel.GetFrameLevel then
+    level = (guildPanel:GetFrameLevel() or 1) + 8
+  end
+  local frames = { listHost, detailPanel, createPanel, filterPanel, listActionBar, guildPickerBtn, categoryPickerBtn, searchBox and (searchBox._paper or searchBox) }
+  if frame then
+    frames[#frames + 1] = frame.createActBtn
+    frames[#frames + 1] = frame.filterToggleBtn
+    frames[#frames + 1] = frame.refreshBtn
+  end
+  for _, fr in ipairs(frames) do
+    if fr and fr.SetFrameLevel then fr:SetFrameLevel(level) end
+  end
+end
+
 local function applyActivityListView()
   hideAllContent()
-  activeTab = "activity"
+  activeTab = "guild"
+  activityViewOpen = true
+  activityEmbedded = true
   activityDetailOpen = false
   syncMainTabs()
+  if not guildPanel and frame and WGA.MountGuildPanel then
+    guildPanel = WGA.MountGuildPanel(frame)
+  end
+  if guildPanel then
+    guildPanel:Show()
+    if WGA.ShowGuildActivityHost then WGA.ShowGuildActivityHost() end
+    if WGA.RefreshGuildPanel then WGA.RefreshGuildPanel() end
+  end
   setToolbarVisible(true)
   if syncGuildPicker then syncGuildPicker() end
   if syncCategoryPicker then syncCategoryPicker() end
   if layoutActivityToolbar then layoutActivityToolbar() end
+  layoutActivityPanels()
   if listHost then
     layoutListArea()
     listHost:Show()
@@ -5127,17 +5201,22 @@ local function applyActivityListView()
   if filterPanelOpen and filterPanel then
     filterPanel:Show()
   end
+  raiseActivityFrames()
   WGA.RefreshActivityUI()
 end
 
 function WGA.SetMainTab(tabId)
   local f = createFrame()
   if not f then return end
-  if tabId ~= "activity" and tabId ~= "lfg" and tabId ~= "orders" and tabId ~= "chat" and tabId ~= "chars" and tabId ~= "guild" and tabId ~= "settings" then
+  if tabId == "activity" then
+    if WGA.SetGuildInnerTab then WGA.SetGuildInnerTab("activity") end
+    tabId = "guild"
+  end
+  if tabId ~= "lfg" and tabId ~= "charity" and tabId ~= "orders" and tabId ~= "chat" and tabId ~= "chars" and tabId ~= "guild" and tabId ~= "settings" then
     tabId = "lfg"
   end
-  -- 订单/角色（附魔标记）只在大窗存在：小窗下先切回大窗，再进页签
-  if compactWindow and (tabId == "orders" or tabId == "chars") then
+  -- 订单/角色/公益/公会只在大窗存在：小窗下先切回大窗，再进页签
+  if compactWindow and (tabId == "orders" or tabId == "chars" or tabId == "charity" or tabId == "guild") then
     rememberWindowSize(f)
     compactWindow = false
     rememberCompactWindow(false)
@@ -5154,9 +5233,11 @@ function WGA.SetMainTab(tabId)
     f:Show()
   end
 
-  if tabId == "activity" then
-    applyActivityListView()
-    return
+  if tabId == "guild" and WGA.GetGuildInnerTab and WGA.GetGuildInnerTab() == "activity" then
+    if WGA.CurrentGuildName and WGA.CurrentGuildName() then
+      applyActivityListView()
+      return
+    end
   end
 
   hideAllContent()
@@ -5168,6 +5249,8 @@ function WGA.SetMainTab(tabId)
       if p then p:Show() end
     end
     if WGA.RefreshLfgPanel then WGA.RefreshLfgPanel() end
+  elseif tabId == "charity" then
+    if WGA.ShowCharityPanel then WGA.ShowCharityPanel(f) end
   elseif tabId == "orders" then
     if WGA.ShowEnchantOrdersPanel then WGA.ShowEnchantOrdersPanel(f) end
   elseif tabId == "chat" then
@@ -5195,6 +5278,15 @@ function WGA.SetMainTab(tabId)
     end
     if guildPanel then
       guildPanel:Show()
+      local inner = WGA.GetGuildInnerTab and WGA.GetGuildInnerTab() or "members"
+      local inGuild = WGA.CurrentGuildName and WGA.CurrentGuildName()
+      if inner == "activity" and not inGuild then
+        -- 未入会时活动列表不打开，但仍停在「公会活动」，并说明原因
+        if guildPanel.detailHost then guildPanel.detailHost:Show() end
+        if guildPanel.innerTabs then guildPanel.innerTabs:SetSelected("activity") end
+      elseif WGA.ShowGuildMembersHost then
+        WGA.ShowGuildMembersHost()
+      end
       if WGA.RefreshGuildPanel then WGA.RefreshGuildPanel() end
     end
   elseif tabId == "settings" then
@@ -5203,7 +5295,12 @@ function WGA.SetMainTab(tabId)
 end
 
 function WGA.ShowActivityList()
-  WGA.SetMainTab("activity")
+  if WGA.SetGuildInnerTab then WGA.SetGuildInnerTab("activity") end
+  WGA.SetMainTab("guild")
+end
+
+function WGA.ActivityViewOpen()
+  return activityViewOpen and true or false
 end
 
 local function findActivityInCache(id)
@@ -5239,9 +5336,19 @@ end
 function WGA.ShowActivityCreate()
   local f = createFrame()
   if not f then return end
-  activeTab = "activity"
+  activeTab = "guild"
+  if WGA.SetGuildInnerTab then WGA.SetGuildInnerTab("activity") end
   syncMainTabs()
   hideAllContent()
+  activityViewOpen = true
+  activityEmbedded = true
+  if not guildPanel and WGA.MountGuildPanel then
+    guildPanel = WGA.MountGuildPanel(f)
+  end
+  if guildPanel then
+    guildPanel:Show()
+    if WGA.ShowGuildActivityHost then WGA.ShowGuildActivityHost() end
+  end
   createOpen = true
   editReturnRow = nil
   local ok, cpOrErr = pcall(ensureCreatePanel, f)
@@ -5252,6 +5359,7 @@ function WGA.ShowActivityCreate()
   end
   local cp = cpOrErr
   layoutCreatePanel()
+  raiseActivityFrames()
   if cp.ResetForm then
     local rok, rerr = pcall(function() cp:ResetForm() end)
     if not rok then
@@ -5269,11 +5377,21 @@ function WGA.ShowActivityEdit(row, returnToDetail)
   end
   local f = createFrame()
   if not f then return end
-  activeTab = "activity"
+  activeTab = "guild"
+  if WGA.SetGuildInnerTab then WGA.SetGuildInnerTab("activity") end
   syncMainTabs()
   -- 先记下返回目标，再 hide（hide 会清详情态）
   editReturnRow = returnToDetail and row or nil
   hideAllContent()
+  activityViewOpen = true
+  activityEmbedded = true
+  if not guildPanel and WGA.MountGuildPanel then
+    guildPanel = WGA.MountGuildPanel(f)
+  end
+  if guildPanel then
+    guildPanel:Show()
+    if WGA.ShowGuildActivityHost then WGA.ShowGuildActivityHost() end
+  end
   createOpen = true
   local ok, cpOrErr = pcall(ensureCreatePanel, f)
   if not ok then
@@ -5284,6 +5402,7 @@ function WGA.ShowActivityEdit(row, returnToDetail)
   end
   local cp = cpOrErr
   layoutCreatePanel()
+  raiseActivityFrames()
   local lok, lerr = pcall(function() cp:LoadFromActivity(row) end)
   if not lok then
     print("|cffff6666WGA|r 载入活动失败: " .. tostring(lerr))
@@ -5396,9 +5515,9 @@ applyCompactLayout = function(f)
     if compactWindow then f.settingsBtn:Show() else f.settingsBtn:Hide() end
   end
   updateCompactResizeHint(f)
-  -- 按钮文案随当前模式：小窗显示「公会活动」，大窗显示「寻求组队」
+  -- 按钮文案随当前模式：小窗显示「完整窗口」，大窗显示「寻求组队」
   if windowToggleBtn then
-    setButtonLabel(windowToggleBtn, compactWindow and "公会活动" or "寻求组队")
+    setButtonLabel(windowToggleBtn, compactWindow and "完整窗口" or "寻求组队")
   end
   if WGA.SetLfgCompactMode then
     WGA.SetLfgCompactMode(compactWindow)
@@ -5418,8 +5537,8 @@ local function applyWindowResizeLayout()
     if WGA.RefreshLfgPanel then WGA.RefreshLfgPanel() end
     return
   end
-  if activeTab == "activity" then
-    if WGA.RefreshActivityUI then WGA.RefreshActivityUI() end
+  if activeTab == "charity" then
+    if WGA.RefreshCharityPanel then WGA.RefreshCharityPanel() end
   elseif activeTab == "lfg" then
     if WGA.RefreshLfgPanel then WGA.RefreshLfgPanel() end
   elseif activeTab == "chat" then
@@ -5428,6 +5547,7 @@ local function applyWindowResizeLayout()
     if WGA.RefreshCharsPanel then WGA.RefreshCharsPanel() end
   elseif activeTab == "guild" then
     if WGA.RefreshGuildPanel then WGA.RefreshGuildPanel() end
+    if activityViewOpen and WGA.RefreshActivityUI then WGA.RefreshActivityUI() end
   end
   if WGA.RefreshLfgFilterPosition then WGA.RefreshLfgFilterPosition() end
 end
@@ -5519,16 +5639,16 @@ createFrame = function()
     f.close:SetPoint("RIGHT", f.header, "RIGHT", -12, 0)
   end
 
-  -- 关闭按钮左侧：小窗 / 大窗切换（文案随当前模式变化，宽度容纳「公会活动」「寻求组队」）
-  windowToggleBtn = Widgets:Button(f.header, compactWindow and "公会活动" or "寻求组队", 88, 24)
+  -- 关闭按钮左侧：小窗 / 大窗切换（文案随当前模式变化，宽度容纳「完整窗口」「寻求组队」）
+  windowToggleBtn = Widgets:Button(f.header, compactWindow and "完整窗口" or "寻求组队", 88, 24)
   windowToggleBtn:SetPoint("RIGHT", f.close, "LEFT", -8, 0)
   windowToggleBtn:SetFrameLevel((f.header:GetFrameLevel() or 1) + 7)
   windowToggleBtn:HookScript("OnEnter", function(self)
     if not GameTooltip then return end
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
     if compactWindow then
-      GameTooltip:SetText("公会活动", 1, 1, 1)
-      GameTooltip:AddLine("切换到完整窗口：公会活动、寻求组队、聊天、角色与公会。设置按钮在标题栏。", 0.7, 0.75, 0.8, true)
+      GameTooltip:SetText("完整窗口", 1, 1, 1)
+      GameTooltip:AddLine("切换到完整窗口：寻求组队、公益、角色、订单、聊天、公会与设置。", 0.7, 0.75, 0.8, true)
     else
       GameTooltip:SetText("寻求组队", 1, 1, 1)
       GameTooltip:AddLine("切换到小窗口：只保留寻求组队列表。", 0.7, 0.75, 0.8, true)
@@ -5710,7 +5830,7 @@ createFrame = function()
   partyBar:Hide()
 
   listHost = CreateFrame("Frame", nil, f)
-  listHost:SetPoint("TOPLEFT", Theme.sizes.inset, -activityContentTop())
+  listHost:SetPoint("TOPLEFT", activityLeft(), -activityContentTop())
   listHost:SetPoint("BOTTOMRIGHT", -Theme.sizes.inset, Theme.sizes.inset + 36)
 
   ensureDetail(f)
@@ -5723,7 +5843,7 @@ createFrame = function()
     if syncGuildPicker then syncGuildPicker() end
     if syncCategoryPicker then syncCategoryPicker() end
     if layoutActivityToolbar then layoutActivityToolbar() end
-    if createOpen and activeTab == "activity" then
+    if createOpen and activityViewOpen then
       return
     end
     WGA.SetMainTab(activeTab or loadLastMainTab())
@@ -5767,8 +5887,8 @@ createFrame = function()
         if WGA.RefreshLfgPanel then WGA.RefreshLfgPanel() end
         return
       end
-      if activeTab == "activity" then
-        if WGA.RefreshActivityUI then WGA.RefreshActivityUI() end
+      if activeTab == "charity" then
+        if WGA.RefreshCharityPanel then WGA.RefreshCharityPanel() end
       elseif activeTab == "lfg" then
         if WGA.RefreshLfgPanel then WGA.RefreshLfgPanel() end
       elseif activeTab == "chat" then
@@ -5777,6 +5897,7 @@ createFrame = function()
         if WGA.RefreshCharsPanel then WGA.RefreshCharsPanel() end
       elseif activeTab == "guild" then
         if WGA.RefreshGuildPanel then WGA.RefreshGuildPanel() end
+        if activityViewOpen and WGA.RefreshActivityUI then WGA.RefreshActivityUI() end
       elseif activeTab == "settings" then
         if WGA.RefreshSettingsPanel then WGA.RefreshSettingsPanel() end
       end

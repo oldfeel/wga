@@ -48,6 +48,23 @@ const MANUAL_ITEM_ENHANCEMENTS = [
   // { item: 12345, slots: ["FEET"], mats: [[12345, 1]], skill: [0, 0], ench: 0, manual: true },
 ];
 
+// 圣典秘药没有制造配方：按「使用物品 → 永久附魔 → 可附部位」收录。
+// 材料是兑换任务需要的东西，不是成品秘药。祖尔格拉布头腿附魔和野性戒卫未开放，不进表。
+const ARCANUM_ITEMS = [
+  { item: 11642, req: 50, mats: [[11754, 1], [8411, 1], [11733, 1], [11952, 4]] },
+  { item: 11643, req: 50, mats: [[11754, 1], [11734, 1], [11564, 4], [11753, 1]] },
+  { item: 11644, req: 50, mats: [[11754, 1], [11567, 4], [11751, 1], [11736, 1]] },
+  { item: 11622, req: 50, mats: [[11754, 1], [11752, 1], [8424, 1], [11732, 1]] },
+  { item: 11645, req: 50, mats: [[11754, 1], [11737, 1], [11951, 4], [11563, 4]] },
+  { item: 11646, req: 50, mats: [[11754, 1], [11737, 1], [11951, 4], [11563, 4]] },
+  { item: 11647, req: 50, mats: [[11754, 1], [11737, 1], [11951, 4], [11563, 4]] },
+  { item: 11648, req: 50, mats: [[11754, 1], [11737, 1], [11951, 4], [11563, 4]] },
+  { item: 11649, req: 50, mats: [[11754, 1], [11737, 1], [11951, 4], [11563, 4]] },
+  { item: 18330, req: 54, mats: [[18333, 1], [18335, 1], [14344, 4], [12753, 2]] },
+  { item: 18329, req: 54, mats: [[18332, 1], [18335, 1], [14344, 2], [12938, 2]] },
+  { item: 18331, req: 54, mats: [[18334, 1], [18335, 1], [14344, 2], [12735, 1]] },
+];
+
 // 未开放内容：依赖未开放副本掉落材料的配方一律过滤（附魔与物品强化都适用）。
 // 副本开放后把对应条目的 open 改成 true 即可放开，不需要改其它代码。
 // 材料 ID 取自客户端 ItemSparse：MC = 炽热之核 / 熔岩之核 / 熔岩之核兽皮（Core Leather，熔火犬剥皮）；
@@ -536,6 +553,11 @@ function effectText(row, effectsBySpell) {
   }
   const text = joinUnique(parts, "；");
   if (text) return text;
+  const named = String(row.Name_lang || "");
+  const hp = named.match(/^HP \+(\d+)$/i);
+  if (hp) return `生命值+${hp[1]}`;
+  const mana = named.match(/^Mana \+(\d+)$/i);
+  if (mana) return `法力值+${mana[1]}`;
   // 引用了法术但一条都解析不出来：按效果类别给出结构化兜底，绝不能退回配方/材料文案
   if (kinds.has(ENCHANT_EFFECT_PROC)) return "攻击时可能触发额外效果";
   if (kinds.has(ENCHANT_EFFECT_USE)) return "使用后获得额外强化效果";
@@ -785,6 +807,49 @@ async function main() {
       manual: false,
     });
   }
+  for (const arcanum of ARCANUM_ITEMS) {
+    const itemId = Number(arcanum.item);
+    let useSpell = null;
+    let enchantId = null;
+    for (const spell of useSpellsByItem.get(String(itemId)) || useSpellsByItem.get(itemId) || []) {
+      const found = useEnchantBySpell.get(spell) || useEnchantBySpell.get(String(spell));
+      if (found) {
+        useSpell = spell;
+        enchantId = found;
+        break;
+      }
+    }
+    if (!enchantId) {
+      console.log(`秘药 ${itemId} 没有永久附魔使用法术，跳过`);
+      continue;
+    }
+    const { slots } = decodeSlots(equippedBySpell.get(String(useSpell)) || equippedBySpell.get(useSpell));
+    if (!slots.length) {
+      console.log(`秘药 ${itemId} 没有可附部位，跳过`);
+      continue;
+    }
+    const mats = (arcanum.mats || []).map(([id, n]) => [Number(id), Number(n)]);
+    const missing = [];
+    if (!namedItems.has(itemId)) missing.push(itemId);
+    for (const [reagentId] of mats) {
+      if (!namedItems.has(Number(reagentId))) missing.push(Number(reagentId));
+    }
+    if (missing.length) {
+      filteredItems.push({ item: itemId, craft: useSpell, missing });
+      continue;
+    }
+    itemById.set(itemId, {
+      item: itemId,
+      spell: Number(useSpell),
+      ench: Number(enchantId),
+      slots: new Set(slots),
+      mats,
+      skill: null,
+      req_level: Number(arcanum.req) || 0,
+      manual: false,
+    });
+  }
+
   for (const manual of MANUAL_ITEM_ENHANCEMENTS) {
     itemById.set(Number(manual.item), {
       item: Number(manual.item),
@@ -898,6 +963,7 @@ async function main() {
     const mats = luaMats(entry.mats);
     if (mats) fields.push(`mats = ${mats}`);
     if (entry.skill) fields.push(`skill = { ${entry.skill[0]}, ${entry.skill[1]} }`);
+    if (entry.req_level) fields.push(`req_level = ${entry.req_level}`);
     if (entry.ench) {
       const enchantRow = enchantById.get(String(entry.ench)) || {};
       const effect = effectText(enchantRow, effectsBySpell);

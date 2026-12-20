@@ -462,6 +462,8 @@ frame:SetScript("OnEvent", function(_, event, arg1)
     if WGA.InitActivity then pcall(WGA.InitActivity) end
     if WGA.InitChatStore then pcall(WGA.InitChatStore) end
     if WGA.InitEnchantOrders then pcall(WGA.InitEnchantOrders) end
+    if WGA.InitCharity then pcall(WGA.InitCharity) end
+    if WGA.InitUpgrade then pcall(WGA.InitUpgrade) end
     if WGA.InitLfgUI then pcall(WGA.InitLfgUI) end
     if WGA.InitActivityUI then pcall(WGA.InitActivityUI) end
     markDirty("login")

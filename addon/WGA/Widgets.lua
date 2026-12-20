@@ -263,6 +263,21 @@ function Widgets:Input(parent, width, height)
   return box
 end
 
+--- 只读输入框：内容不可改，仍可选中复制
+function Widgets:ReadOnlyInput(parent, width, height, text)
+  local box = Widgets:Input(parent, width, height)
+  local locked = tostring(text or "")
+  box._readonlyText = locked
+  box:SetText(locked)
+  box:SetScript("OnTextChanged", function(self)
+    if self:GetText() ~= self._readonlyText then
+      self:SetText(self._readonlyText)
+    end
+  end)
+  box:SetScript("OnChar", function() end)
+  return box
+end
+
 --- 按顺序接通 Tab / Shift+Tab
 function Widgets:LinkTabOrder(boxes)
   if type(boxes) ~= "table" or #boxes == 0 then return end

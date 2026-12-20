@@ -1,0 +1,472 @@
+--[[ 公益：密语排队、预计等待、自建频道心跳。数据只留在本机。 ]]
+
+WGA = WGA or {}
+
+local PREFIX = "WGAC1"
+local CHANNEL = "WGA公益"
+local HEARTBEAT = 30
+local OFFLINE_AFTER = 120
+
+local SERVICES = {
+  buff = { label = "Buff", words = { "buff", "增益", "智慧", "耐力", "真言" }, slow = false },
+  portal = { label = "开门", words = { "开门", "传送门", "portal" }, slow = false },
+  teleport = { label = "传送", words = { "传送", "teleport" }, slow = false },
+  lockbox = { label = "开箱子", words = { "开锁", "开箱子", "箱子", "lock" }, slow = true },
+  layer = { label = "切位面", words = { "位面", "切位面", "layer" }, slow = true },
+}
+
+local queue = {} -- { name, service, at }
+local peers = {} -- key -> { name, zone, duty, services, guild, seen }
+local durations = {} -- service -> { seconds, ... }
+local eventFrame
+local ticker
+local lastBeat = 0
+
+local function db()
+  WGADB = WGADB or {}
+  if type(WGADB.charity) ~= "table" then WGADB.charity = {} end
+  local c = WGADB.charity
+  if c.enabled == nil then c.enabled = false end
+  if type(c.services) ~= "table" then
+    c.services = { buff = false, portal = false, teleport = false, lockbox = false, layer = false }
+  end
+  if c.scope ~= "guild" and c.scope ~= "all" then c.scope = "all" end
+  if c.public_duty == nil then c.public_duty = false end
+  if type(c.syntax) ~= "string" or c.syntax == "" then c.syntax = "公益" end
+  if type(c.overlay) ~= "table" then c.overlay = {} end
+  return c
+end
+
+local function trim(s)
+  return (tostring(s or ""):match("^%s*(.-)%s*$")) or ""
+end
+
+local function keyOf(name)
+  local n = trim(name)
+  n = n:match("^([^%-]+)") or n
+  return string.lower(n)
+end
+
+local function playerName()
+  return (UnitName and UnitName("player")) or ""
+end
+
+local function now()
+  return (GetTime and GetTime()) or 0
+end
+
+local function zoneName()
+  if GetRealZoneText then
+    local z = GetRealZoneText()
+    if type(z) == "string" and z ~= "" then return z end
+  end
+  if GetZoneText then return GetZoneText() or "" end
+  return ""
+end
+
+local function inGuildName(name)
+  if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then return false end
+  local want = keyOf(name)
+  local total = tonumber(GetNumGuildMembers()) or 0
+  for i = 1, total do
+    local full = GetGuildRosterInfo(i)
+    if type(full) == "string" and keyOf(full) == want then return true end
+  end
+  return false
+end
+
+local function serviceOn(id)
+  local c = db()
+  return c.enabled and c.services[id] == true
+end
+
+function WGA.CharityDB()
+  return db()
+end
+
+function WGA.CharityChannelName()
+  return CHANNEL
+end
+
+function WGA.CharityServices()
+  return SERVICES
+end
+
+local function channelBase(name)
+  name = trim(name)
+  name = name:gsub("%s*%-%s*.+$", "")
+  name = name:gsub("%s+%d+$", "")
+  return name
+end
+
+local function findChannelId(want)
+  want = channelBase(want)
+  if type(GetChannelList) ~= "function" then return nil, nil end
+  local ok, pack = pcall(function() return { GetChannelList() } end)
+  if not ok or type(pack) ~= "table" then return nil, nil end
+  local i = 1
+  while i + 1 <= #pack do
+    local a, b = pack[i], pack[i + 1]
+    if type(a) == "number" and type(b) == "string" then
+      if channelBase(b) == want then return b, a end
+      i = i + 3
+    else
+      i = i + 1
+    end
+  end
+  if type(GetChannelName) == "function" then
+    local okId, id = pcall(GetChannelName, want)
+    if okId and type(id) == "number" and id > 0 then return want, id end
+  end
+  return nil, nil
+end
+
+function WGA.CharityJoinChannel()
+  if WGA.JoinChatChannel then
+    return WGA.JoinChatChannel(CHANNEL)
+  end
+  return false, "no_join"
+end
+
+local function sendAddon(msg)
+  local _, id = findChannelId(CHANNEL)
+  if not id then return false end
+  if C_ChatInfo and C_ChatInfo.SendAddonMessage then
+    local ok = pcall(C_ChatInfo.SendAddonMessage, PREFIX, msg, "CHANNEL", id)
+    return ok
+  end
+  if SendAddonMessage then
+    local ok = pcall(SendAddonMessage, PREFIX, msg, "CHANNEL", id)
+    return ok
+  end
+  return false
+end
+
+local function offeredServices()
+  local bits = {}
+  for id, def in pairs(SERVICES) do
+    if serviceOn(id) then bits[#bits + 1] = id end
+  end
+  table.sort(bits)
+  return table.concat(bits, ",")
+end
+
+function WGA.CharityHeartbeat()
+  local c = db()
+  if not c.enabled or not c.public_duty then return end
+  if offeredServices() == "" then return end
+  local msg = table.concat({
+    "H",
+    playerName(),
+    zoneName(),
+    "1",
+    offeredServices(),
+  }, "\t")
+  sendAddon(msg)
+  lastBeat = now()
+end
+
+local function whisper(name, text)
+  if type(SendChatMessage) ~= "function" then return end
+  pcall(SendChatMessage, text, "WHISPER", nil, name)
+end
+
+local function avgSeconds(service)
+  local list = durations[service]
+  if type(list) == "table" and #list > 0 then
+    local sum = 0
+    for _, n in ipairs(list) do sum = sum + n end
+    return sum / #list
+  end
+  local def = SERVICES[service]
+  return (def and def.slow) and 60 or 15
+end
+
+local function formatWait(ahead, service)
+  if ahead <= 0 then
+    return "前面没有人，预计马上处理。"
+  end
+  local sec = math.floor(ahead * avgSeconds(service) + 0.5)
+  if sec < 60 then
+    return string.format("前面还有 %d 人，预计约 %d 秒。", ahead, math.max(1, sec))
+  end
+  local mins = math.max(1, math.floor((sec + 30) / 60))
+  return string.format("前面还有 %d 人，预计约 %d 分钟。", ahead, mins)
+end
+
+local function queueIndex(name, service)
+  local want = keyOf(name)
+  for i, item in ipairs(queue) do
+    if keyOf(item.name) == want and (not service or item.service == service) then
+      return i, item
+    end
+  end
+  return nil
+end
+
+local function parseService(text)
+  local low = string.lower(text)
+  local best, bestLen = nil, 0
+  for id, def in pairs(SERVICES) do
+    for _, word in ipairs(def.words) do
+      local hit = low:find(string.lower(word), 1, true) or text:find(word, 1, true)
+      if hit and #word > bestLen then
+        best, bestLen = id, #word
+      end
+    end
+  end
+  return best
+end
+
+local function allowedRequester(name)
+  local c = db()
+  if c.scope == "guild" then
+    return inGuildName(name)
+  end
+  return true
+end
+
+local function enqueue(name, service)
+  if not serviceOn(service) then
+    whisper(name, "这项公益现在没有开放。")
+    return
+  end
+  if service == "layer" and WGA.CharityLayerBlocked and WGA.CharityLayerBlocked() then
+    whisper(name, "现在不能接切位面：战斗中、死亡、副本内或排队中。")
+    return
+  end
+  if not allowedRequester(name) then
+    whisper(name, "这项公益目前只对本会开放。")
+    return
+  end
+  local idx = queueIndex(name)
+  if idx then
+    whisper(name, formatWait(idx - 1, queue[idx].service))
+    return
+  end
+  local item = { name = name, service = service, at = now() }
+  queue[#queue + 1] = item
+  if #queue == 1 then item.readyAt = now() end
+  local pos = #queue
+  whisper(name, formatWait(pos - 1, service))
+  if WGA.RefreshCharityOverlay then WGA.RefreshCharityOverlay() end
+  if WGA.RefreshCharityPanel then WGA.RefreshCharityPanel() end
+end
+
+function WGA.CharityQueue()
+  return queue
+end
+
+function WGA.CharityHandleCurrent()
+  local item = queue[1]
+  if not item then return false, "empty" end
+  local started = item.readyAt or item.at or now()
+  table.remove(queue, 1)
+  local spent = math.max(1, now() - started)
+  if queue[1] then queue[1].readyAt = now() end
+  durations[item.service] = durations[item.service] or {}
+  local list = durations[item.service]
+  list[#list + 1] = spent
+  while #list > 5 do table.remove(list, 1) end
+  if item.service == "layer" then
+    if C_PartyInfo and C_PartyInfo.InviteUnit then
+      pcall(C_PartyInfo.InviteUnit, item.name)
+    elseif InviteUnit then
+      pcall(InviteUnit, item.name)
+    end
+  elseif WGA.CharityPerform then
+    WGA.CharityPerform(item)
+  end
+  if queue[1] then
+    whisper(queue[1].name, "轮到你了。")
+  end
+  if WGA.RefreshCharityOverlay then WGA.RefreshCharityOverlay() end
+  return true, item
+end
+
+local BUFF_SPELLS = {
+  MAGE = { "奥术智慧", "Arcane Intellect" },
+  PRIEST = { "真言术：韧", "Power Word: Fortitude", "神圣之灵", "Divine Spirit" },
+  DRUID = { "野性印记", "Mark of the Wild" },
+  PALADIN = { "王者祝福", "Blessing of Kings", "力量祝福", "Blessing of Might" },
+}
+
+local PORTAL_SPELLS = {
+  "传送门：暴风城", "传送门：铁炉堡", "传送门：达纳苏斯", "传送门：奥格瑞玛",
+  "传送门：幽暗城", "传送门：雷霆崖", "Portal: Stormwind", "Portal: Ironforge",
+}
+
+local TELEPORT_SPELLS = {
+  "传送：暴风城", "传送：铁炉堡", "传送：达纳苏斯", "传送：奥格瑞玛",
+  "传送：幽暗城", "传送：雷霆崖", "Teleport: Stormwind", "Teleport: Ironforge",
+}
+
+local function knownSpell(names)
+  for _, spell in ipairs(names) do
+    if IsSpellKnown then
+      -- 经典客户端没有统一的 known 接口时，后面直接尝试施放
+    end
+    if GetSpellInfo then
+      local n = GetSpellInfo(spell)
+      if n then return spell end
+    end
+  end
+  return names[1]
+end
+
+function WGA.CharityPerform(item)
+  if type(item) ~= "table" then return end
+  if item.name and TargetUnit then
+    pcall(TargetUnit, item.name)
+  end
+  local _, classFile = UnitClass("player")
+  if item.service == "buff" then
+    local spell = knownSpell(BUFF_SPELLS[classFile or ""] or { "奥术智慧" })
+    if CastSpellByName then pcall(CastSpellByName, spell, item.name) end
+    print("|cff33ff99WGA|r 已处理 " .. tostring(item.name) .. " 的 Buff。")
+  elseif item.service == "portal" then
+    local spell = knownSpell(PORTAL_SPELLS)
+    if CastSpellByName then pcall(CastSpellByName, spell) end
+    print("|cff33ff99WGA|r 已处理 " .. tostring(item.name) .. " 的开门。")
+  elseif item.service == "teleport" then
+    local spell = knownSpell(TELEPORT_SPELLS)
+    if CastSpellByName then pcall(CastSpellByName, spell) end
+    print("|cff33ff99WGA|r 已处理 " .. tostring(item.name) .. " 的传送。")
+  elseif item.service == "lockbox" then
+    print("|cff33ff99WGA|r 请让对方把箱子放进交易窗「不会被交易」的格子，然后开锁。当前开锁后物品会进入你的背包，需要当面退还。")
+  end
+end
+
+function WGA.CharityLockpickingRank()
+  if not GetProfessions or not GetProfessionInfo then return 0 end
+  local p1, p2, _, _, _, cooking = GetProfessions()
+  for _, idx in ipairs({ p1, p2, cooking }) do
+    if idx then
+      local name, _, rank = GetProfessionInfo(idx)
+      if name == "开锁" or name == "Lockpicking" then
+        return tonumber(rank) or 0
+      end
+    end
+  end
+  -- 潜行者开锁也可能不在专业栏，退回技能书
+  if GetSpellInfo and GetSpellInfo("开锁") then
+    return 1
+  end
+  return 0
+end
+
+function WGA.CharityLayerBlocked()
+  if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return true end
+  if InCombatLockdown and InCombatLockdown() then return true end
+  if UnitAffectingCombat and UnitAffectingCombat("player") then return true end
+  if IsInInstance then
+    local inside, kind = IsInInstance()
+    if inside and kind ~= "none" then return true end
+  end
+  if C_LFGList and C_LFGList.GetActiveEntryInfo then
+    local ok, info = pcall(C_LFGList.GetActiveEntryInfo)
+    if ok and info then return true end
+  end
+  return false
+end
+
+function WGA.CharityRequestLayer(name)
+  if not name or name == "" then return end
+  local msg = "L\t" .. playerName() .. "\t" .. zoneName()
+  -- 点名请求走密语旁的插件消息；对方不在同频道时退回密语提示
+  if C_ChatInfo and C_ChatInfo.SendAddonMessage then
+    pcall(C_ChatInfo.SendAddonMessage, PREFIX, msg, "WHISPER", name)
+  elseif SendAddonMessage then
+    pcall(SendAddonMessage, PREFIX, msg, "WHISPER", name)
+  end
+  whisper(name, "我想请你邀请我，方便切到你所在的位面。")
+end
+
+function WGA.CharityPeers(filter)
+  local out = {}
+  local t = now()
+  for _, peer in pairs(peers) do
+    if t - (peer.seen or 0) <= OFFLINE_AFTER then
+      local ok = true
+      if filter == "guild" then
+        ok = inGuildName(peer.name)
+      end
+      if ok then out[#out + 1] = peer end
+    end
+  end
+  table.sort(out, function(a, b) return tostring(a.name) < tostring(b.name) end)
+  return out
+end
+
+local function onAddon(prefix, text, channel, sender)
+  if prefix ~= PREFIX then return end
+  text = trim(text)
+  sender = trim(sender)
+  if text == "" or sender == "" then return end
+  if keyOf(sender) == keyOf(playerName()) then return end
+  local kind, a, b, c, d = text:match("^(%S+)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t?(.*)$")
+  if kind == "H" then
+    peers[keyOf(a ~= "" and a or sender)] = {
+      name = a ~= "" and a or sender,
+      zone = b,
+      duty = c == "1",
+      services = d,
+      seen = now(),
+    }
+    if WGA.RefreshCharityPanel then WGA.RefreshCharityPanel() end
+  elseif kind == "L" then
+    local myZone = zoneName()
+    if b ~= "" and myZone ~= "" and b ~= myZone then
+      whisper(sender, "我们不在同一区域，没法帮你切位面。")
+    elseif serviceOn("layer") and not WGA.CharityLayerBlocked() then
+      enqueue(sender, "layer")
+    end
+  end
+end
+
+local function onWhisper(text, author)
+  local c = db()
+  if not c.enabled then return end
+  text = trim(text)
+  author = trim(author)
+  if text == "" or author == "" then return end
+  local syntax = c.syntax or "公益"
+  if text:sub(1, #syntax) ~= syntax and not text:find(syntax, 1, true) then
+    -- 也接受直接说服务名，但必须带语法前缀，避免误收普通密语
+    return
+  end
+  local service = parseService(text)
+  if not service then
+    whisper(author, "请按语法密语，例如：" .. syntax .. " buff / " .. syntax .. " 开门 / " .. syntax .. " 传送 / " .. syntax .. " 开锁 / " .. syntax .. " 位面")
+    return
+  end
+  enqueue(author, service)
+end
+
+function WGA.InitCharity()
+  db()
+  if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
+    pcall(C_ChatInfo.RegisterAddonMessagePrefix, PREFIX)
+  elseif RegisterAddonMessagePrefix then
+    pcall(RegisterAddonMessagePrefix, PREFIX)
+  end
+  if eventFrame or not CreateFrame then return end
+  eventFrame = CreateFrame("Frame")
+  eventFrame:RegisterEvent("CHAT_MSG_WHISPER")
+  eventFrame:RegisterEvent("CHAT_MSG_ADDON")
+  eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+  eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
+    if event == "CHAT_MSG_WHISPER" then
+      pcall(onWhisper, arg1, arg2)
+    elseif event == "CHAT_MSG_ADDON" then
+      pcall(onAddon, arg1, arg2, arg3, arg4)
+    end
+  end)
+  if C_Timer and C_Timer.NewTicker then
+    ticker = C_Timer.NewTicker(HEARTBEAT, function()
+      pcall(WGA.CharityHeartbeat)
+      if WGA.RefreshCharityPanel then pcall(WGA.RefreshCharityPanel) end
+    end)
+  end
+  if WGA.RefreshCharityOverlay then pcall(WGA.RefreshCharityOverlay) end
+end

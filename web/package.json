@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "dev": "node ./run-vite.mjs",
+    "build": "tsc -b && node ./run-vite.mjs build",
+    "preview": "node ./run-vite.mjs preview"
   },
   "dependencies": {
     "@emotion/react": "11.14.0",

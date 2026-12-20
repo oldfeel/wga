@@ -32,5 +32,10 @@ TalentUI.lua
 ChatHubUI.lua
 MemberPaint.lua
 LfgUI.lua
+Charity.lua
+CharityUI.lua
+UpgradeData.lua
+Upgrade.lua
+UpgradeUI.lua
 ActivityUI.lua
 UI.lua

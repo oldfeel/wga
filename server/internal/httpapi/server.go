@@ -9,14 +9,15 @@ import (
 )
 
 type Server struct {
-	cfg     config.Config
-	pool    *pgxpool.Pool
-	tokens  *auth.TokenService
-	captcha *captchaStore
+	cfg           config.Config
+	pool          *pgxpool.Pool
+	tokens        *auth.TokenService
+	captcha       *captchaStore
+	feedbackLimit *feedbackLimiter
 }
 
 func New(cfg config.Config, pool *pgxpool.Pool, tokens *auth.TokenService) *Server {
-	return &Server{cfg: cfg, pool: pool, tokens: tokens, captcha: newCaptchaStore()}
+	return &Server{cfg: cfg, pool: pool, tokens: tokens, captcha: newCaptchaStore(), feedbackLimit: newFeedbackLimiter()}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -24,6 +25,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /health", s.handleHealth)
 
 	mux.HandleFunc("GET /api/v1/auth/captcha", s.handleCaptcha)
+	mux.HandleFunc("POST /api/v1/feedback", s.handleCreateFeedback)
+	mux.HandleFunc("GET /api/v1/admin/feedback", s.requireAdmin(s.handleAdminListFeedback))
 	mux.HandleFunc("POST /api/v1/auth/register", s.handleRegister)
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	mux.HandleFunc("GET /api/v1/auth/me", s.requireAuth(s.handleMe))

@@ -10,6 +10,7 @@ import Toolbar from "@mui/material/Toolbar";
 import Typography from "@mui/material/Typography";
 import { api } from "./api";
 import { useAuth } from "./auth";
+import SiteFooter from "./components/SiteFooter";
 
 const LoginPage = lazy(() => import("./pages/LoginPage"));
 const RegisterPage = lazy(() => import("./pages/RegisterPage"));
@@ -19,6 +20,7 @@ const CharactersPage = lazy(() => import("./pages/CharactersPage"));
 const CharacterDetailPage = lazy(() => import("./pages/CharacterDetailPage"));
 const ActivitiesPage = lazy(() => import("./pages/ActivitiesPage"));
 const ActivityDetailPage = lazy(() => import("./pages/ActivityDetailPage"));
+const FeedbackPage = lazy(() => import("./pages/FeedbackPage"));
 
 function PageFallback() {
   return (
@@ -53,6 +55,9 @@ function Shell({ children }: { children: React.ReactNode }) {
             <Button component={RouterLink} to="/guild" color="inherit" size="small">
               公会
             </Button>
+            <Button component={RouterLink} to="/feedback" color="inherit" size="small">
+              反馈
+            </Button>
             {auth.isAdmin ? (
               <Button component={RouterLink} to="/admin/guilds" color="inherit" size="small">
                 管理
@@ -69,6 +74,7 @@ function Shell({ children }: { children: React.ReactNode }) {
       </AppBar>
       <Container maxWidth="md" sx={{ py: 2.5 }}>
         {children}
+        <SiteFooter />
       </Container>
     </Box>
   );
@@ -105,6 +111,7 @@ export default function App() {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
+        <Route path="/feedback" element={<FeedbackPage />} />
         <Route
           path="/"
           element={

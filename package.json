@@ -11,6 +11,7 @@
     "dev:desktop": "npm run tauri:dev -w wga-desktop",
     "build:web": "npm run build -w wga-web",
     "build:desktop": "npm run build -w wga-desktop",
-    "gen:enchant-data": "node scripts/gen-enchant-data.mjs"
+    "gen:enchant-data": "node scripts/gen-enchant-data.mjs",
+    "gen:upgrade-data": "node scripts/gen-upgrade-data.mjs"
   }
 }

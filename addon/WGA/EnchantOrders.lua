@@ -5,7 +5,7 @@
       - 订单 ID：16 位十六进制（内部恒为小写）
       - 材料：1 = 发布者自带材料；0 = 需要制作者提供
       - 部位：HEAD/NECK/…/RELIC（见 SLOT_ORDER）
-  传播只用 CHAT_MSG_GUILD / SendChatMessage(..., "GUILD")，不接交易频道或其它公开频道。
+  传播：公会、说、喊、交易、大脚、自建订单频道。公开频道只解析带订单协议的消息。
 ]]
 
 WGA = WGA or {}
@@ -614,9 +614,28 @@ local function acceptOwnOrder(db, parsed, who, key, t, body)
   notifyRefresh()
 end
 
---- 处理一条聊天消息（公会频道；测试模式下还有 SAY）：订单入库 / 普通留言进备注缓冲
+local function addOrderSource(order, source)
+  if type(order) ~= "table" or type(source) ~= "string" or source == "" then return end
+  order.sources = type(order.sources) == "table" and order.sources or {}
+  order.sources[source] = true
+end
+
+function WGA.EnchantOrderSourceText(order)
+  if type(order) ~= "table" or type(order.sources) ~= "table" then
+    return order and order.test and "测试" or "公会"
+  end
+  local names = {}
+  for name in pairs(order.sources) do names[#names + 1] = name end
+  table.sort(names)
+  if #names == 0 then return "公会" end
+  return table.concat(names, "、")
+end
+
+--- 处理一条聊天消息：订单入库。公开频道不把前后闲聊收成备注。
 --- @param isTest boolean 是否来自测试模式（SAY）
-local function processChat(text, author, isTest)
+--- @param source string 来源频道显示名
+--- @param public boolean 是否来自公开频道
+local function processChat(text, author, isTest, source, public)
   local body = plainString(text)
   local who = plainString(author)
   if not body or not who then
@@ -639,6 +658,7 @@ local function processChat(text, author, isTest)
       tostring(who), #body, body:sub(1, 200)))
   end
   if not WGA.EnchantIsOrderText(body) then
+    if public then return end
     pushRing(key, who, body, t, isTest)
     return
   end
@@ -660,6 +680,7 @@ local function processChat(text, author, isTest)
   local mine = playerNameKey()
   if not isTest and mine and key == mine then
     acceptOwnOrder(db, parsed, who, key, t, body)
+    addOrderSource(db.orders[parsed.id], source or "公会")
     return
   end
 
@@ -673,7 +694,11 @@ local function processChat(text, author, isTest)
       drop("test_conflict")
       return
     end
-    if t - (tonumber(existing.received_at) or 0) < 30 then return end
+    addOrderSource(existing, source or (public and "频道" or "公会"))
+    if t - (tonumber(existing.received_at) or 0) < 30 then
+      notifyRefresh()
+      return
+    end
     existing.received_at = t
     existing.expires_at = t + ttlSeconds()
     if existing.status ~= "done" then existing.status = "open" end
@@ -726,8 +751,9 @@ local function processChat(text, author, isTest)
     status = "open",
     broadcasts = 0,
     test = isTest and true or false,
-    note = notes,
-    note_truncated = noteTruncated,
+    note = public and {} or notes,
+    note_truncated = public and false or noteTruncated,
+    sources = { [source or (public and "频道" or "公会")] = true },
   }
 
   db.orders[parsed.id] = order
@@ -735,7 +761,7 @@ local function processChat(text, author, isTest)
   if WGA.EnchantUiLog then
     WGA.EnchantUiLog("chat-order", string.format("id=%s mine=no author=%s", tostring(order.id), tostring(who)))
   end
-  if settings.capture_notes ~= false then
+  if not public and settings.capture_notes ~= false then
     afterCtx = {
       id = parsed.id,
       key = key,
@@ -775,6 +801,7 @@ local CHANNELS = {
   GUILD = { label = "公会", status = "公会频道", chatType = "GUILD" },
   TRADE = { label = "交易", status = "交易频道", names = { "交易", "Trade" } },
   DAJIAO = { label = "大脚", status = "大脚频道", names = { "大脚", "大脚世界频道", "DaJiao" } },
+  ORDER = { label = "订单", status = "订单频道", names = { "WGA订单" } },
 }
 
 --- 按频道名查找已加入的频道（交易频道名可能带「 - 城市」后缀），返回 频道名, 频道索引
@@ -785,6 +812,7 @@ local function resolveChannel(names)
       for _, raw in ipairs(list) do
         local name = tostring(raw or "")
         local base = ((name:match("^(.-)%s*%-%s*") or name):gsub("%s+$", ""))
+        base = (base:gsub("%s+%d+$", ""))
         for _, want in ipairs(names) do
           if base == want then
             local id
@@ -833,10 +861,16 @@ function WGA.EnchantSay(orderId, channelKey)
 
   -- 解析实际聊天类型：交易/大脚要按频道名找到已加入的频道索引
   local chatType, channelName, channelId = def.chatType, nil, nil
-  if channelKey == "TRADE" or channelKey == "DAJIAO" then
+  if channelKey == "TRADE" or channelKey == "DAJIAO" or channelKey == "ORDER" then
+    if channelKey == "ORDER" and WGA.EnchantJoinOrderChannel then
+      WGA.EnchantJoinOrderChannel()
+    end
     channelName, channelId = resolveChannel(def.names)
     if not channelId then
-      return false, channelKey == "TRADE" and "no_trade" or "no_dajiao", def.status
+      local miss = "no_dajiao"
+      if channelKey == "TRADE" then miss = "no_trade" end
+      if channelKey == "ORDER" then miss = "no_order" end
+      return false, miss, def.status
     end
     chatType = "CHANNEL"
   elseif channelKey == "GUILD" and type(IsInGuild) == "function" then
@@ -1050,15 +1084,37 @@ function WGA.EnchantActiveCount()
 end
 
 --- 排序后的订单数组（mine=true 只返回自己发起的；已完成的订单不再返回）
+local function orderHeardOn(order, want)
+  local sources = type(order.sources) == "table" and order.sources or nil
+  if want == "guild" then
+    if not sources then return true end
+    return sources["公会"] or sources["公会频道"]
+  end
+  if not sources then return false end
+  for name in pairs(sources) do
+    if name ~= "公会" and name ~= "公会频道" and name ~= "测试" then return true end
+  end
+  return false
+end
+
 function WGA.EnchantListOrders(mine)
   local db = getDB()
   if not db then return {} end
   local testMode = settingsOf(db).test_mode == true
+  local scope = mine
+  if mine == true then scope = "mine" end
+  if mine == false then scope = "guild" end
   local list = {}
   for _, order in pairs(db.orders) do
-    if (order.mine and true or false) == (mine and true or false)
-      and order.status ~= "done"
-      and (testMode or not order.test) then
+    local keep = false
+    if scope == "mine" then
+      keep = order.mine and true or false
+    elseif scope == "channel" then
+      keep = not order.mine and orderHeardOn(order, "channel")
+    else
+      keep = not order.mine and orderHeardOn(order, "guild")
+    end
+    if keep and order.status ~= "done" and (testMode or not order.test) then
       list[#list + 1] = order
     end
   end
@@ -1299,15 +1355,34 @@ function WGA.EnchantCanWhisper(name)
   return cache.map[name] == true
 end
 
+local function channelSourceName(channelName)
+  local name = tostring(channelName or "")
+  name = (name:match("^(.-)%s*%-%s*") or name):gsub("%s+$", "")
+  name = name:gsub("%s+%d+$", "")
+  if name == "交易" or name == "Trade" then return "交易" end
+  if name == "大脚" or name == "大脚世界频道" or name == "DaJiao" then return "大脚" end
+  if name == "WGA订单" then return "WGA订单" end
+  return nil
+end
+
+function WGA.EnchantJoinOrderChannel()
+  if WGA.JoinChatChannel then
+    return WGA.JoinChatChannel("WGA订单")
+  end
+  return false, "no_join"
+end
+
 local function ensureListener()  if listenerFrame then return end
   if type(CreateFrame) ~= "function" then return end
   listenerFrame = CreateFrame("Frame")
   listenerFrame:RegisterEvent("CHAT_MSG_GUILD")
   listenerFrame:RegisterEvent("CHAT_MSG_SAY")
+  listenerFrame:RegisterEvent("CHAT_MSG_YELL")
+  listenerFrame:RegisterEvent("CHAT_MSG_CHANNEL")
   listenerFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-  listenerFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
+  listenerFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
     if event == "CHAT_MSG_GUILD" then
-      local ok, err = pcall(processChat, arg1, arg2, false)
+      local ok, err = pcall(processChat, arg1, arg2, false, "公会", false)
       if not ok then
         drop("error")
         local db = getDB()
@@ -1315,6 +1390,11 @@ local function ensureListener()  if listenerFrame then return end
           print("|cffff6666WGA|r 附魔订单解析异常: " .. tostring(err))
         end
       end
+    elseif event == "CHAT_MSG_YELL" then
+      pcall(processChat, arg1, arg2, false, "喊", true)
+    elseif event == "CHAT_MSG_CHANNEL" then
+      local source = channelSourceName(arg4)
+      if source then pcall(processChat, arg1, arg2, false, source, true) end
     elseif event == "CHAT_MSG_SAY" then
       if sayProbe and (now() - (sayProbe.at or 0)) <= 10 then
         local echoed = plainString(arg1)
@@ -1329,10 +1409,12 @@ local function ensureListener()  if listenerFrame then return end
         end
         sayProbe = nil
       end
-      -- SAY 只在测试模式解析，平时完全不看
       local db = getDB()
+      if not (db and settingsOf(db).test_mode == true) then
+        pcall(processChat, arg1, arg2, false, "说", true)
+      end
       if db and settingsOf(db).test_mode == true then
-        local ok, err = pcall(processChat, arg1, arg2, true)
+        local ok, err = pcall(processChat, arg1, arg2, true, "测试", false)
         if not ok then
           drop("error")
           if settingsOf(db).debug then

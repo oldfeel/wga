@@ -584,7 +584,8 @@ local function populateRow(row, order, bagCounts)
   local display = WGA.EnchantOrderDisplay(order)
   row.icon:SetTexture(display.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
   local kindTag = order.kind == "item" and "[物品] " or ""
-  row.title:SetText(string.format("%s%s%s · %s", kindTag, order.test and "[测试] " or "", slotLabel(order.slot), display.name))
+  local source = (WGA.EnchantOrderSourceText and WGA.EnchantOrderSourceText(order)) or ""
+  row.title:SetText(string.format("%s%s%s · %s%s", kindTag, order.test and "[测试] " or "", slotLabel(order.slot), display.name, source ~= "" and (" · " .. source) or ""))
 
   local enough = orderMaterialBagStatus(order, bagCounts)
   row._matEnough = enough
@@ -667,7 +668,10 @@ local function renderList(col, orders, mine, showExpired, autoFirst)
     col.count:SetText(string.format("%d 条", total))
   end
   if total == 0 then
-    col.empty:SetText(mine and "还没有我发起的订单。" or "还没有收到公会订单。")
+    local emptyText = "还没有收到公会订单。"
+    if mine == "channel" or col._channel then emptyText = "还没有从交易、大脚、订单、说、喊听到订单。"
+    elseif mine then emptyText = "还没有我发起的订单。" end
+    col.empty:SetText(emptyText)
     col.empty:Show()
   else
     col.empty:Hide()
@@ -681,9 +685,14 @@ refreshPanel = function()
   local showExpired = db.ui.show_expired == true
   if hookAuctionHouse then hookAuctionHouse() end
   -- 左侧列表用 Tab 切换：同一时间只显示当前 Tab 的列表，右侧详情固定显示
-  local activeTab = (db.ui.orders_tab == "guild") and "guild" or "mine"
-  renderList(panel.mineCol, WGA.EnchantListOrders(true), true, showExpired, activeTab == "mine")
-  renderList(panel.guildCol, WGA.EnchantListOrders(false), false, showExpired, activeTab == "guild")
+  local activeTab = db.ui.orders_tab
+  if activeTab ~= "guild" and activeTab ~= "channel" then activeTab = "mine" end
+  renderList(panel.mineCol, WGA.EnchantListOrders("mine"), true, showExpired, activeTab == "mine")
+  renderList(panel.guildCol, WGA.EnchantListOrders("guild"), false, showExpired, activeTab == "guild")
+  if panel.channelCol then
+    panel.channelCol._channel = true
+    renderList(panel.channelCol, WGA.EnchantListOrders("channel"), "channel", showExpired, activeTab == "channel")
+  end
   local testMode = db.settings and db.settings.test_mode == true
   local f = getFilter()
   panel.sub:SetText(string.format("进行中 %d 条%s%s",
@@ -696,11 +705,14 @@ refreshPanel = function()
   end
   panel.showExpired:SetChecked(showExpired)
   if panel.tabs then panel.tabs:SetSelected(activeTab) end
+  panel.mineCol:Hide()
+  panel.guildCol:Hide()
+  if panel.channelCol then panel.channelCol:Hide() end
   if activeTab == "guild" then
-    panel.mineCol:Hide()
     panel.guildCol:Show()
+  elseif activeTab == "channel" and panel.channelCol then
+    panel.channelCol:Show()
   else
-    panel.guildCol:Hide()
     panel.mineCol:Show()
   end
   if renderOrderDetail then renderOrderDetail() end
@@ -762,6 +774,8 @@ local function sendCurrentOrder(channelKey)
     print("|cffff6666WGA|r 未加入交易频道，请先 /join 交易")
   elseif info == "no_dajiao" then
     print("|cffff6666WGA|r 未找到大脚频道，请先加入大脚世界频道")
+  elseif info == "no_order" then
+    print("|cffff6666WGA|r 还没加入订单频道，请先加入 WGA订单")
   elseif info == "no_guild" then
     print("|cffff6666WGA|r 你不在公会中，无法发送到公会频道")
   elseif info == "not_mine" then
@@ -826,6 +840,7 @@ local function makeDetail(parent)
     { key = "GUILD", text = "公会", width = 48, tone = "accent", contained = true, tip = "发到公会频道" },
     { key = "TRADE", text = "交易", width = 48, tone = "secondary", tip = "按频道名「交易」查找并发送（需已加入交易频道）" },
     { key = "DAJIAO", text = "大脚", width = 48, tone = "secondary", tip = "按频道名「大脚」查找并发送（需已加入大脚世界频道）" },
+    { key = "ORDER", text = "订单", width = 48, tone = "secondary", tip = "发到自建频道 WGA订单。没加入时会先尝试加入。" },
   }) do
     local btn = Widgets:Button(d, def.text, def.width, 22)
     btn:SetTone(def.tone)
@@ -879,6 +894,24 @@ local function makeDetail(parent)
   end)
   addTip(whisper)
   d.whisperBtn = whisper
+
+  local copyBtn = Widgets:Button(d, "复制", 42, 22)
+  copyBtn:SetScript("OnClick", function()
+    local order = currentOrder()
+    if not order then return end
+    local text = WGA.EnchantOrderMessage and WGA.EnchantOrderMessage(order) or ""
+    if text == "" then return end
+    if ChatFrameUtil and ChatFrameUtil.OpenChat then
+      ChatFrameUtil.OpenChat(text)
+    elseif ChatFrame_OpenChat then
+      ChatFrame_OpenChat(text)
+    else
+      print(text)
+    end
+  end)
+  copyBtn._tip = "把订单原文放到聊天输入框，方便复制"
+  addTip(copyBtn)
+  d.copyBtn = copyBtn
 
   -- 发起交易：当前目标是玩家时可用；材料自动放入受限时在聊天里逐条说明
   local trade = Widgets:Button(d, "发起交易", 64, 22)
@@ -1444,12 +1477,14 @@ local function updateDetailActions()
   d.doneBtn:Hide()
   d.delBtn:Hide()
   d.whisperBtn:Hide()
+  if d.copyBtn then d.copyBtn:Hide() end
   d.searchBtn:Hide()
   if d.searchHint then d.searchHint:Hide() end
   d.tradeBtn:Hide()
   local order = currentOrder()
   if order then
     d.delBtn:Show()
+    if d.copyBtn then d.copyBtn:Show() end
     d.tradeBtn:Show()
     updateTradeButton(order)
     d.searchBtn:Show()
@@ -1482,7 +1517,7 @@ local function updateDetailActions()
     end
   end
   local r = 8
-  for _, btn in ipairs({ d.tradeBtn, d.whisperBtn }) do
+  for _, btn in ipairs({ d.tradeBtn, d.whisperBtn, d.copyBtn }) do
     if btn:IsShown() then
       btn:ClearAllPoints()
       btn:SetPoint("BOTTOMRIGHT", -r, 10)
@@ -1535,6 +1570,7 @@ renderOrderDetail = function()
     detailAdd(lines, string.format("%s · 部位：%s", kindLabel, slotLabel(order.slot)), "muted")
     detailAdd(lines, "状态：" .. statusOf(order), "text")
     detailAdd(lines, "发起人：" .. (order.mine and "自己" or tostring(order.author or "?")), "text")
+    detailAdd(lines, "来源频道：" .. ((WGA.EnchantOrderSourceText and WGA.EnchantOrderSourceText(order)) or "公会"), "muted")
     detailAdd(lines, "时间：" .. fmtAgo(order.mine and order.created_at or order.received_at), "muted")
     detailAdd(lines, "自带材料：" .. (order.mats and "是（发布者自带）" or "否（需要制作者提供）"),
       order.mats and "text" or "warning", true)
@@ -1700,7 +1736,7 @@ layoutOrders = function()
   p.detail:SetHeight(detailH)
   p.detail:Show()
 
-  for _, col in ipairs({ p.mineCol, p.guildCol }) do
+  for _, col in ipairs({ p.mineCol, p.guildCol, p.channelCol }) do
     col:ClearAllPoints()
     col:SetPoint("TOPLEFT", 8, -listTop)
     col:SetWidth(listW)
@@ -1996,10 +2032,12 @@ function WGA.MountEnchantOrdersPanel(parent)
 
   -- 左侧列表：Tab 切换「我发起的」/「公会订单」，只显示当前 Tab 的列表
   local db0 = WGA.EnchantGetDB and WGA.EnchantGetDB()
-  local tabId = (db0 and db0.ui and db0.ui.orders_tab == "guild") and "guild" or "mine"
+  local tabId = db0 and db0.ui and db0.ui.orders_tab or "mine"
+  if tabId ~= "guild" and tabId ~= "channel" then tabId = "mine" end
   local tabs = Widgets:TabBar(p, {
     { id = "mine", label = "我发起的" },
     { id = "guild", label = "公会订单" },
+    { id = "channel", label = "频道订单" },
   })
   tabs:SetPoint("TOPLEFT", 12, -78)
   tabs:SetSelected(tabId)
@@ -2015,6 +2053,10 @@ function WGA.MountEnchantOrdersPanel(parent)
 
   local guildCol = makeColumn(p)
   p.guildCol = guildCol
+
+  local channelCol = makeColumn(p)
+  channelCol._channel = true
+  p.channelCol = channelCol
 
   local detail = makeDetail(p)
   p.detail = detail
@@ -2032,6 +2074,7 @@ end
 function WGA.ShowEnchantOrdersPanel(frame)
   local p = WGA.MountEnchantOrdersPanel(frame or (UIParent and UIParent))
   if not p then return end
+  if WGA.EnchantJoinOrderChannel then WGA.EnchantJoinOrderChannel() end
   p:Show()
   refreshPanel()
 end

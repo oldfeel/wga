@@ -305,6 +305,14 @@ local function refreshConfig()
   if p.applyWindowBox and WGA.GetLfgApplyWindowMinutes then
     p.applyWindowBox:SetText(tostring(WGA.GetLfgApplyWindowMinutes()))
   end
+  if p.aboutBoxes then
+    for _, box in ipairs(p.aboutBoxes) do
+      if box._readonlyText and box:GetText() ~= box._readonlyText then
+        box:SetText(box._readonlyText)
+      end
+    end
+  end
+  if WGA.RefreshCharitySettings then WGA.RefreshCharitySettings() end
 end
 
 
@@ -434,10 +442,10 @@ end
 local SETTINGS_GROUPS = {
   { id = "general", label = "通用" },
   { id = "lfg", label = "寻求组队" },
-  { id = "orders", label = "订单" },
-  { id = "activity", label = "公会活动" },
-  { id = "chat", label = "聊天" },
+  { id = "charity", label = "公益" },
   { id = "chars", label = "角色" },
+  { id = "orders", label = "订单" },
+  { id = "chat", label = "聊天" },
   { id = "guild", label = "公会" },
 }
 
@@ -535,7 +543,7 @@ function WGA.MountSettingsPanel(parent)
   pageTitle(ordersPage, "订单")
   pageSection(ordersPage, "附魔订单（公会频道）", -30)
   local enchantIntro = Widgets:Text(ordersPage, "small",
-    "附魔标记贴在「角色」页签的装备格旁（仅查看自己时显示）：点击标记选择附魔并生成草稿订单；订单只通过公会频道广播，单机验证可用测试模式（SAY）。", "muted")
+    "附魔标记贴在「角色」页签的装备格旁（仅查看自己时显示）：点击标记选择附魔并生成草稿订单。订单可发到说、喊、公会、交易、大脚和订单频道；公开频道上的单，装了插件的人都能看到。单机验证可用测试模式（SAY）。", "muted")
   enchantIntro:SetPoint("TOPLEFT", 0, -46)
   enchantIntro:SetPoint("TOPRIGHT", 0, -46)
   enchantIntro:SetJustifyH("LEFT")
@@ -584,16 +592,36 @@ function WGA.MountSettingsPanel(parent)
   applyUnit:SetPoint("LEFT", applyBox, "RIGHT", 8, 0)
   p.applyWindowBox = applyBox
 
-  -- 公会活动 / 聊天 / 公会：暂无设置项
-  emptyPage("activity", "公会活动")
+  -- 聊天暂无设置；公会活动的设置放在「公会」
   emptyPage("chat", "聊天")
-  emptyPage("guild", "公会")
+  local guildSettings = makePage("guild")
+  pageTitle(guildSettings, "公会")
+  local guildHint = Widgets:Text(guildSettings, "small",
+    "公会页左侧选公会，右侧可切换「成员」和「公会活动」。未入会时无法查看活动和名册。公会活动目前没有单独开关。", "muted")
+  guildHint:SetPoint("TOPLEFT", 0, -36)
+  guildHint:SetPoint("TOPRIGHT", 0, -36)
+  guildHint:SetJustifyH("LEFT")
+  if guildHint.SetWordWrap then guildHint:SetWordWrap(true) end
 
-  -- 通用：界面皮肤、小地图按钮
+  local charitySettings = makePage("charity")
+  pageTitle(charitySettings, "公益")
+  if WGA.MountCharitySettings then
+    WGA.MountCharitySettings(charitySettings)
+  else
+    local fs = Widgets:Text(charitySettings, "body", "公益模块未加载", "muted")
+    fs:SetPoint("TOPLEFT", 0, -36)
+  end
+
+  -- 通用：界面皮肤、小地图按钮、关于。内容高于窗口时滚动。
   local generalPage = makePage("general")
   pageTitle(generalPage, "通用")
+  local generalScroll = Widgets:ScrollArea(generalPage, 400, 400)
+  generalScroll:SetPoint("TOPLEFT", 0, -28)
+  generalScroll:SetPoint("BOTTOMRIGHT", 0, 0)
+  generalScroll:SetContentHeight(760)
+  generalPage = generalScroll.child
 
-  pageSection(generalPage, "界面皮肤", -30)
+  pageSection(generalPage, "界面皮肤", -8)
   local prevSkinBtn
   p.skinButtons = {}
   for _, opt in ipairs(Theme:GetSkinOptions()) do
@@ -601,7 +629,7 @@ function WGA.MountSettingsPanel(parent)
     if prevSkinBtn then
       btn:SetPoint("LEFT", prevSkinBtn, "RIGHT", 6, 0)
     else
-      btn:SetPoint("TOPLEFT", 0, -46)
+      btn:SetPoint("TOPLEFT", 0, -24)
     end
     btn:SetScript("OnClick", function()
       if WGA.SetSkin then WGA.SetSkin(opt.id) end
@@ -624,18 +652,57 @@ function WGA.MountSettingsPanel(parent)
     prevSkinBtn = btn
   end
   local skinTip = Widgets:Text(generalPage, "small", "选中立即生效，保存在本地设置。", "muted")
-  skinTip:SetPoint("TOPLEFT", 0, -80)
+  skinTip:SetPoint("TOPLEFT", 0, -58)
 
-  pageSeparator(generalPage, -100)
-  pageSection(generalPage, "小地图", -112)
+  pageSeparator(generalPage, -78)
+  pageSection(generalPage, "小地图", -90)
   local hideRow = Widgets:Check(generalPage, "隐藏小地图按钮")
-  hideRow:SetPoint("TOPLEFT", 0, -128)
+  hideRow:SetPoint("TOPLEFT", 0, -106)
   hideRow:SetOnClick(function(self)
     local db = ensureDB()
     db.hide = self:GetChecked() and true or false
     applyMinimapVisibility()
   end)
   p.hideMini = hideRow
+
+  pageSeparator(generalPage, -146)
+  pageSection(generalPage, "关于", -158)
+  local aboutIntro = Widgets:Text(generalPage, "small",
+    "联系方式只用于报错和功能建议。意见反馈请写清版本和复现步骤。", "muted")
+  aboutIntro:SetPoint("TOPLEFT", 0, -176)
+  aboutIntro:SetPoint("TOPRIGHT", 0, -176)
+  aboutIntro:SetJustifyH("LEFT")
+
+  local aboutRows = {
+    { "插件名", "WGA Guild Assistant" },
+    { "适用", "魔兽世界：无限（Forever）" },
+    { "作者", "宜阳县树皮软件开发工作室" },
+    { "协议", "MIT" },
+    { "版本", tostring(WGA.VERSION or "") },
+    { "意见反馈", "https://wga.datakeep.site/feedback" },
+    { "CurseForge", "https://www.curseforge.com/wow/addons/wga-guild-assistant" },
+    { "示例网站", "https://wga.datakeep.site/" },
+    { "源码", "https://github.com/oldfeel/wga" },
+    { "微信", "oldfeel" },
+    { "邮箱", "hyt5926@163.com" },
+  }
+  local aboutY = -200
+  p.aboutBoxes = {}
+  for _, row in ipairs(aboutRows) do
+    local label = Widgets:Text(generalPage, "small", row[1], "muted")
+    label:SetPoint("TOPLEFT", 0, aboutY - 4)
+    label:SetWidth(72)
+    local box = Widgets:ReadOnlyInput(generalPage, 360, 20, row[2])
+    box:SetPoint("TOPLEFT", 80, aboutY)
+    p.aboutBoxes[#p.aboutBoxes + 1] = box
+    aboutY = aboutY - 30
+  end
+  local disclaimer = Widgets:Text(generalPage, "small",
+    "本工具由宜阳县树皮软件开发工作室以 MIT 协议开源提供，并非暴雪娱乐或网易官方产品。使用产生的账号风险由使用者自行承担。禁止利用本工具从事有偿代练、雇佣打手、账号或虚拟物品交易及相关撮合。", "muted")
+  disclaimer:SetPoint("TOPLEFT", 0, aboutY - 4)
+  disclaimer:SetPoint("TOPRIGHT", 0, aboutY - 4)
+  disclaimer:SetJustifyH("LEFT")
+  if disclaimer.SetWordWrap then disclaimer:SetWordWrap(true) end
 
   -- 角色：快照与自动保存
   local charPage = makePage("chars")
@@ -1159,6 +1226,7 @@ selectSnapTab = function(key)
   if not hit then hit = tabs[1] end
   if not hit then return end
   p.snapTabKey = hit.key
+  if WGA.HideUpgradePanel then WGA.HideUpgradePanel() end
   for _, btn in ipairs(p.tabBtns or {}) do
     btn:SetSelected(btn._tabKey == hit.key)
   end
@@ -1414,6 +1482,10 @@ selectChar = function(summary)
     ))
   end
   syncRulesetLabel(region)
+  if p.upgradeBtn then
+    if isSelfSummary(summary) then p.upgradeBtn:Show() else p.upgradeBtn:Hide() end
+  end
+  if WGA.HideUpgradePanel then WGA.HideUpgradePanel() end
   rebuildSnapTabs(snap, summary)
 
   local profLines = {}
@@ -1575,6 +1647,10 @@ end
 
 
 
+function WGA.GetCharsDetailHost()
+  return charsPanel and charsPanel.detailHost or nil
+end
+
 function WGA.MountCharsPanel(parent)
   if charsPanel then return charsPanel end
   if not Widgets or not Theme then return nil end
@@ -1735,7 +1811,7 @@ function WGA.MountCharsPanel(parent)
   p.backBtn:SetPoint("TOPRIGHT", -12, -8)
   p.backBtn:Hide()
   p.backBtn:SetScript("OnClick", function()
-    local tab = WGA._charsReturnTab or "activity"
+    local tab = WGA._charsReturnTab or "guild"
     WGA._charsReturnTab = nil
     WGA._charsFocusName = nil
     WGA._charsFocusRealm = nil
@@ -1815,9 +1891,16 @@ function WGA.MountCharsPanel(parent)
   end)
 
   -- 装备方案 / 天赋（对齐桌面 SnapshotView tabs）
+  p.upgradeBtn = Widgets:Button(detail, "装备提升", 84, 22)
+  p.upgradeBtn:SetPoint("TOPRIGHT", -12, -78)
+  p.upgradeBtn:SetScript("OnClick", function()
+    if WGA.ShowUpgradePanel then WGA.ShowUpgradePanel() end
+  end)
+  p.upgradeBtn:Hide()
+
   p.tabBar = CreateFrame("Frame", nil, detail)
   p.tabBar:SetPoint("TOPLEFT", 12, -80)
-  p.tabBar:SetPoint("TOPRIGHT", -12, -80)
+  p.tabBar:SetPoint("TOPRIGHT", p.upgradeBtn, "TOPLEFT", -8, 0)
   p.tabBar:SetHeight(24)
   p.tabBtns = {}
   p._tabLabels = {}
@@ -1931,7 +2014,7 @@ function WGA.ApplyCharsNavMode()
   local returning = WGA._charsReturnTab ~= nil
   if p.backBtn then
     if returning then
-      local label = (WGA._charsReturnTab == "guild") and "← 返回公会" or "← 返回活动"
+      local label = (WGA._charsReturnTab == "guild" or WGA._charsReturnTab == "activity") and ((WGA._charsReturnTab == "guild") and "← 返回公会" or "← 返回活动") or "← 返回"
       p.backBtn:SetLabel(label)
       p.backBtn:Show()
     else
@@ -2022,6 +2105,37 @@ end
 local guildPanel
 local selectGuild
 local refreshGuildPanel
+
+function WGA.GetGuildInnerTab()
+  WGADB = WGADB or {}
+  WGADB.ui = type(WGADB.ui) == "table" and WGADB.ui or {}
+  if WGADB.ui.guild_inner_tab == "activity" then return "activity" end
+  return "members"
+end
+
+function WGA.SetGuildInnerTab(id)
+  WGADB = WGADB or {}
+  WGADB.ui = type(WGADB.ui) == "table" and WGADB.ui or {}
+  WGADB.ui.guild_inner_tab = (id == "activity") and "activity" or "members"
+  if guildPanel and guildPanel.innerTabs then
+    guildPanel.innerTabs:SetSelected(WGADB.ui.guild_inner_tab)
+  end
+  return WGADB.ui.guild_inner_tab
+end
+
+function WGA.ShowGuildActivityHost()
+  local p = guildPanel
+  if not p then return end
+  if p.detailHost then p.detailHost:Hide() end
+  if p.innerTabs then p.innerTabs:SetSelected("activity") end
+end
+
+function WGA.ShowGuildMembersHost()
+  local p = guildPanel
+  if not p then return end
+  if p.detailHost then p.detailHost:Show() end
+  if p.innerTabs then p.innerTabs:SetSelected("members") end
+end
 
 local function guildNameKey(name)
   if type(name) ~= "string" then return "" end
@@ -2151,11 +2265,32 @@ selectGuild = function(g)
     line:SetSelected(hit)
   end
 
+  if g and WGA.SetActivityViewGuild and WGA.GetGuildInnerTab and WGA.GetGuildInnerTab() == "activity" then
+    WGA.SetActivityViewGuild(g.name)
+  end
+
   if not g then
+    local inGuild = WGA.CurrentGuildName and WGA.CurrentGuildName()
+    if not inGuild then
+      if p.headTitle then p.headTitle:SetText("公会") end
+      if p.summary then p.summary:SetText("加入公会后才能看活动和名册。") end
+      if p.syncBtn then p.syncBtn:Hide() end
+      paintGuildMembers(p, {}, "加入公会后才能看活动和名册。")
+      return
+    end
     if p.headTitle then p.headTitle:SetText("选择左侧公会") end
     if p.summary then p.summary:SetText("已知公会来自本角色、各角色快照与活动缓存。") end
     if p.syncBtn then p.syncBtn:Hide() end
     paintGuildMembers(p, {}, "请选择左侧公会")
+    return
+  end
+
+  local inGuild = WGA.CurrentGuildName and WGA.CurrentGuildName()
+  if not inGuild then
+    if p.headTitle then p.headTitle:SetText(tostring(g.name)) end
+    if p.summary then p.summary:SetText("加入公会后才能看活动和名册。") end
+    if p.syncBtn then p.syncBtn:Hide() end
+    paintGuildMembers(p, {}, "加入公会后才能看活动和名册。")
     return
   end
 
@@ -2247,7 +2382,11 @@ refreshGuildPanel = function()
   end
   if #list == 0 then
     if p.emptySide then
-      p.emptySide:SetText("尚无已知公会。\n请先用各角色 /wga snapshot，\n或同步本角色公会名册。")
+      local tip = "尚无已知公会。\n请先用各角色 /wga snapshot，\n或同步本角色公会名册。"
+      if not (WGA.CurrentGuildName and WGA.CurrentGuildName()) then
+        tip = "加入公会后才能看活动和名册。"
+      end
+      p.emptySide:SetText(tip)
       p.emptySide:Show()
     end
     if p.sideList then p.sideList:SetContentHeight(1) end
@@ -2326,8 +2465,20 @@ function WGA.MountGuildPanel(parent)
   p.emptySide:SetJustifyH("LEFT")
   if p.emptySide.SetWordWrap then p.emptySide:SetWordWrap(true) end
 
+  local inner = Widgets:TabBar(p, {
+    { id = "members", label = "成员" },
+    { id = "activity", label = "公会活动" },
+  })
+  inner:SetPoint("TOPLEFT", side, "TOPRIGHT", gap, 0)
+  inner:SetSelected(WGA.GetGuildInnerTab())
+  inner:OnChange(function(id)
+    WGA.SetGuildInnerTab(id)
+    if WGA.SetMainTab then WGA.SetMainTab("guild") end
+  end)
+  p.innerTabs = inner
+
   local detail = Widgets:Panel(p)
-  detail:SetPoint("TOPLEFT", side, "TOPRIGHT", gap, 0)
+  detail:SetPoint("TOPLEFT", inner, "BOTTOMLEFT", 0, -8)
   detail:SetPoint("BOTTOMRIGHT", -8, 8)
   p.detailHost = detail
 

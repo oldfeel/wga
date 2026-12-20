@@ -10,6 +10,7 @@ import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { api } from "../api";
 import { useAuth } from "../auth";
+import SiteFooter from "../components/SiteFooter";
 
 export default function LoginPage() {
   const auth = useAuth();
@@ -43,7 +44,7 @@ export default function LoginPage() {
   }
 
   return (
-    <Box sx={{ minHeight: "100vh", display: "grid", placeItems: "center", p: 3 }}>
+    <Box sx={{ minHeight: "100vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", p: 3 }}>
       <Paper component="form" onSubmit={submit} sx={{ width: "min(400px, 100%)", p: 3 }}>
         <Typography variant="h5" gutterBottom>
           登录
@@ -83,6 +84,7 @@ export default function LoginPage() {
           </Stack>
         </Stack>
       </Paper>
+      <SiteFooter />
     </Box>
   );
 }

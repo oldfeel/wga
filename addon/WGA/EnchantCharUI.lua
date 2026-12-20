@@ -1,5 +1,5 @@
 --[[ 角色附魔区块（嵌入「角色」页签，P2/P3）：按装备部位列出当前附魔，选择附魔生成草稿订单
-     样式全部走 Theme / Widgets；订单只走公会频道（测试模式走 SAY）]]
+     样式全部走 Theme / Widgets；订单可发到公会和已监听的公开频道（测试模式走 SAY）]]
 
 WGA = WGA or {}
 local Theme = WGA.Theme
@@ -77,13 +77,25 @@ local function slotOptions(slotKey)
 end
 
 --- 该部位是否有可用附魔或物品强化（都没有就不画标记，避免无效加号）
+local function itemAllowed(entry)
+  local need = type(entry) == "table" and tonumber(entry.req_level) or nil
+  if not need or need <= 0 then return true end
+  local lvl = (UnitLevel and tonumber(UnitLevel("player"))) or 60
+  return lvl >= need
+end
+
 local function slotHasOptions(slotKey)
   local data = WGA.ENCHANT_DATA
   if type(data) ~= "table" then return false end
   local enchants = type(data.bySlot) == "table" and data.bySlot[slotKey] or nil
   if type(enchants) == "table" and #enchants > 0 then return true end
   local items = type(data.itemBySlot) == "table" and data.itemBySlot[slotKey] or nil
-  return type(items) == "table" and #items > 0
+  if type(items) ~= "table" or #items == 0 then return false end
+  local itemData = type(data.items) == "table" and data.items or nil
+  for _, itemId in ipairs(items) do
+    if itemAllowed(itemData and itemData[itemId]) then return true end
+  end
+  return false
 end
 
 --- 从物品链接解析附魔 ID（item:物品ID:附魔ID:...）
@@ -325,7 +337,10 @@ function WGA.EnchantOptionsForSlot(slotKey)
     add("enchant", enchantId, type(byId) == "table" and byId[enchantId] or nil)
   end
   for _, itemId in ipairs(items or {}) do
-    add("item", itemId, type(itemData) == "table" and itemData[itemId] or nil)
+    local entry = type(itemData) == "table" and itemData[itemId] or nil
+    if itemAllowed(entry) then
+      add("item", itemId, entry)
+    end
   end
 
   table.sort(ordered, function(a, b)
