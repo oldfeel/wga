@@ -175,16 +175,42 @@ ensure_postgres() {
     sudo -u postgres createdb -O "$user" wga
   fi
 
+  echo "==> 执行待应用迁移"
+  PGPASSWORD="$pass" psql -h 127.0.0.1 -U "$user" -d wga -v ON_ERROR_STOP=1 -q <<'SQL'
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  filename TEXT PRIMARY KEY,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+SQL
+  # 旧库：已有 users 但尚未记账时，把已落地的早期迁移记为已应用
   if PGPASSWORD="$pass" psql -h 127.0.0.1 -U "$user" -d wga -tAc \
     "SELECT to_regclass('public.users')" | grep -q users; then
-    echo "==> 数据库表已存在，跳过迁移"
+    PGPASSWORD="$pass" psql -h 127.0.0.1 -U "$user" -d wga -v ON_ERROR_STOP=1 -q <<'SQL'
+INSERT INTO schema_migrations (filename) VALUES
+  ('000001_init.up.sql'),
+  ('000002_guild_hierarchy.up.sql')
+ON CONFLICT DO NOTHING;
+SQL
+  fi
+  local applied=0
+  for f in "$ROOT"/server/migrations/*.up.sql; do
+    [[ -f "$f" ]] || continue
+    local name
+    name="$(basename "$f")"
+    if PGPASSWORD="$pass" psql -h 127.0.0.1 -U "$user" -d wga -tAc \
+      "SELECT 1 FROM schema_migrations WHERE filename='${name}'" | grep -q 1; then
+      continue
+    fi
+    echo "    $name"
+    PGPASSWORD="$pass" psql -h 127.0.0.1 -U "$user" -d wga -v ON_ERROR_STOP=1 -q -f "$f"
+    PGPASSWORD="$pass" psql -h 127.0.0.1 -U "$user" -d wga -v ON_ERROR_STOP=1 -q \
+      -c "INSERT INTO schema_migrations (filename) VALUES ('${name}')"
+    applied=$((applied + 1))
+  done
+  if [[ "$applied" -eq 0 ]]; then
+    echo "    无新迁移"
   else
-    echo "==> 执行迁移"
-    for f in "$ROOT"/server/migrations/*.up.sql; do
-      [[ -f "$f" ]] || continue
-      echo "    $(basename "$f")"
-      PGPASSWORD="$pass" psql -h 127.0.0.1 -U "$user" -d wga -v ON_ERROR_STOP=1 -q -f "$f"
-    done
+    echo "    已应用 ${applied} 个迁移"
   fi
 }
 
