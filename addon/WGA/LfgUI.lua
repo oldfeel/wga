@@ -90,6 +90,8 @@ local RESULT_ROW_H = 64
 local RESULT_ROW_H_SINGLE = 40 -- 无说明时单行
 local RESULT_ROW_GAP = 4
 local TOOL_H = 26
+-- 选择地下城 / 地图按钮宽度。调试时直接改这个数。
+local ACT_BTN_W = 180
 local TOOL_ROW = 40
 local FILTER_W = 268
 local ACTIVITY_MENU_ROW_H = 28
@@ -2227,6 +2229,16 @@ local function lfgToolbarWidth(p)
 end
 
 --- 勾选框实际需要的宽度：方框 + 间距 + 文字 + 右侧留白（小窗行内更紧凑）
+local function lfgActionWidth(btn, minW)
+  local textW = 0
+  if btn and btn.label and btn.label.GetStringWidth then
+    textW = btn.label:GetStringWidth() or 0
+  end
+  local w = math.ceil(textW + 20)
+  if w < (minW or 48) then w = minW or 48 end
+  return w
+end
+
 local function lfgCheckWidth(check, minW)
   if not check then return minW end
   local w = ((check.box and check.box:GetWidth()) or 26) + 6
@@ -2265,14 +2277,13 @@ local function layoutLfgToolbar(p)
 
   local catW = p.catBtn._baseW or 120
   local actW = (p.actBtn and p.actBtn._baseW) or 160
-  local filterW = 64
-  local refreshW = 64
-  local createW = 112
+  -- 创建 / 刷新 / 筛选按文字收紧，不再用多余宽度把按钮拉宽
+  local filterW = lfgActionWidth(p.filterBtn, 48)
+  local refreshW = lfgActionWidth(p.refreshBtn, 48)
+  local createW = lfgActionWidth(p.createBtn, 96)
 
   local CAT_MIN = 88
   local ACT_MIN = compact and 80 or 120
-  -- 筛选 / 刷新有富余宽度就加宽，最多到这里；再多交给活动按钮
-  local SIDE_CAP = compact and 96 or 160
   local GROUP_GAP = 8
 
   -- 左组：类别 / 活动 / 精确匹配 / 自动接受
@@ -2314,32 +2325,13 @@ local function layoutLfgToolbar(p)
       slack = slack + give
     end
   end
-  -- 有余量：先给筛选 / 刷新加宽（搜索框去掉后腾出的横向空间落在这两枚按钮上），
-  -- 剩下的交给活动按钮吃满，保证工具栏既不留空档也不重叠
-  local sideCount = (filterShown and 1 or 0) + (refreshShown and 1 or 0)
-  if slack > 0 and sideCount > 0 then
-    local grow = math.min(math.floor(slack / sideCount), math.max(0, SIDE_CAP - 64))
-    if grow > 0 then
-      if filterShown then filterW = filterW + grow end
-      if refreshShown then refreshW = refreshW + grow end
-      slack = slack - grow * sideCount
-    end
-  end
-  if slack > 0 and actShown then
-    actW = actW + slack
-    slack = 0
-  end
-  if slack > 0 then
-    local extra = math.ceil(slack / sideCount)
-    filterW = filterW + (filterShown and extra or 0)
-    refreshW = refreshW + (refreshShown and extra or 0)
-    slack = 0
-  end
+  -- 活动按钮保持文字宽度，多余空间留在左右两组之间
 
   if math.abs((p.catBtn:GetWidth() or 0) - catW) > 0.5 then p.catBtn:SetWidth(catW) end
   if p.actBtn and math.abs((p.actBtn:GetWidth() or 0) - actW) > 0.5 then p.actBtn:SetWidth(actW) end
   if p.filterBtn and math.abs((p.filterBtn:GetWidth() or 0) - filterW) > 0.5 then p.filterBtn:SetWidth(filterW) end
   if p.refreshBtn and math.abs((p.refreshBtn:GetWidth() or 0) - refreshW) > 0.5 then p.refreshBtn:SetWidth(refreshW) end
+  if p.createBtn and math.abs((p.createBtn:GetWidth() or 0) - createW) > 0.5 then p.createBtn:SetWidth(createW) end
   p.catBtn:SetHeight(TOOL_H)
   p.catBtn:ClearAllPoints()
   p.catBtn:SetPoint("TOPLEFT", 0, 0)
@@ -2485,15 +2477,8 @@ local function fitActBtnLabel(btn, text)
     btn.label:SetJustifyV("MIDDLE")
     btn.label:SetHeight(TOOL_H - 4)
   end
-  local caret = (btn.caretIcon and (btn.caretIcon:GetWidth() or 12) + 10) or 16
-  local textW = 80
-  if btn.label and btn.label.GetStringWidth then
-    textW = btn.label:GetStringWidth() or textW
-  end
-  -- 工具栏上自适应：长名字变宽，但不超过可用空间（由 layoutLfgToolbar 收紧）
-  local w = math.max(120, math.min(320, math.ceil(textW) + caret + 20))
-  btn:SetWidth(w)
-  btn._baseW = w
+  btn:SetWidth(ACT_BTN_W)
+  btn._baseW = ACT_BTN_W
 end
 
 local function syncLfgPickers(p)
@@ -3599,7 +3584,7 @@ function WGA.MountLfgPanel(parent)
     openCategoryMenu(p)
   end)
 
-  p.actBtn = Widgets:Button(p, "选择地下城", 160, TOOL_H)
+  p.actBtn = Widgets:Button(p, "选择地下城", ACT_BTN_W, TOOL_H)
   Widgets:AttachCaret(p.actBtn, 12)
   p.actBtn:SetScript("OnClick", function()
     if activityMenu and activityMenu:IsShown() then

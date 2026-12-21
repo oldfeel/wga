@@ -5428,6 +5428,35 @@ function WGA.OpenActivitySettings()
   WGA.SetMainTab("settings")
 end
 
+function WGA.OpenLfgCompactWindow()
+  local f = createFrame()
+  if not f then return end
+  if not compactWindow then
+    rememberWindowSize(f)
+    compactWindow = true
+    rememberCompactWindow(true)
+    applyCompactLayout(f)
+  end
+  if activeTab ~= "lfg" then
+    WGA.SetMainTab("lfg")
+  elseif WGA.RefreshLfgPanel then
+    WGA.RefreshLfgPanel()
+  end
+  if not f:IsShown() then f:Show() end
+end
+
+function WGA.OpenCharitySettings()
+  WGA.OpenActivitySettings()
+  if WGA.SelectSettingsGroup then WGA.SelectSettingsGroup("charity") end
+end
+
+function WGA.OpenCharsPage()
+  local f = createFrame()
+  if not f then return end
+  if not f:IsShown() then f:Show() end
+  WGA.SetMainTab("chars")
+end
+
 -- 小窗品牌字标右侧的缩放提示：淡灰小字；宽度不够时逐字截断加「…」，不换行
 local COMPACT_HINT_TEXT = "拖动边缘可缩放"
 

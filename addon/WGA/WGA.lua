@@ -6,7 +6,7 @@
 
 local ADDON_NAME = ...
 WGA = WGA or {}
-WGA.VERSION = "1.1.29"
+WGA.VERSION = "1.1.31"
 
 local DEFAULT_AUTO_MINUTES = 2
 local MIN_AUTO_MINUTES = 1
@@ -539,7 +539,23 @@ SlashCmdList["WGA"] = function(msg)
     print("|cff33ff99WGA|r /wga orders — 打开附魔订单")
     print("|cff33ff99WGA|r /wga enchant — 切到「角色」页签的装备格附魔标记（help 查看调试与测试模式）")
     print("|cff33ff99WGA|r /wga minimap — 重置并显示小地图按钮")
+    print("|cff33ff99WGA|r /wga upgrade log [条数] — 打印拍卖行提升处理日志")
     print("|cff33ff99WGA|r /wga export — 打印最近 JSON")
+    return
+  end
+  if msg == "upgrade" or msg:match("^upgrade%s") then
+    local arg = msg:match("^upgrade%s*(.*)$") or ""
+    arg = arg:match("^%s*(.-)%s*$") or ""
+    if arg == "" or arg == "log" or arg:match("^log%s") then
+      local n = arg:match("^log%s+(%d+)$")
+      if WGA.UpgradeAHLogDump then
+        WGA.UpgradeAHLogDump(n)
+      else
+        print("|cffff6666WGA|r 装备提升模块未加载")
+      end
+    else
+      print("|cff33ff99WGA|r 用法：/wga upgrade log [条数]")
+    end
     return
   end
   if msg == "chat" or msg == "whisper" or msg == "msg" then

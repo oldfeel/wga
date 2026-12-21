@@ -22,19 +22,68 @@ local eventFrame
 local ticker
 local lastBeat = 0
 
-local function db()
-  WGADB = WGADB or {}
-  if type(WGADB.charity) ~= "table" then WGADB.charity = {} end
-  local c = WGADB.charity
+local CLASS_SERVICES = {
+  MAGE = { buff = true, portal = true, teleport = true, layer = true },
+  PRIEST = { buff = true, layer = true },
+  DRUID = { buff = true, layer = true },
+  PALADIN = { buff = true, layer = true },
+  ROGUE = { lockbox = true, layer = true },
+}
+
+local SERVICE_ORDER = { "buff", "portal", "teleport", "lockbox", "layer" }
+
+local function playerClass()
+  local _, classFile = UnitClass("player")
+  return classFile or ""
+end
+
+local function classAllows(id)
+  local allowed = CLASS_SERVICES[playerClass()]
+  if not allowed then return id == "layer" end
+  return allowed[id] == true
+end
+
+local function charKey()
+  local name = (UnitName and UnitName("player")) or ""
+  local realm = ""
+  if GetRealmName then realm = GetRealmName() or "" end
+  if name == "" then return "unknown" end
+  return string.lower(name .. "@" .. realm)
+end
+
+local function normalize(c)
   if c.enabled == nil then c.enabled = false end
   if type(c.services) ~= "table" then
     c.services = { buff = false, portal = false, teleport = false, lockbox = false, layer = false }
   end
+  for _, id in ipairs(SERVICE_ORDER) do
+    if c.services[id] == nil then c.services[id] = false end
+    if not classAllows(id) then c.services[id] = false end
+  end
   if c.scope ~= "guild" and c.scope ~= "all" then c.scope = "all" end
   if c.public_duty == nil then c.public_duty = false end
+  if c.show_overlay == nil then c.show_overlay = true end
   if type(c.syntax) ~= "string" or c.syntax == "" then c.syntax = "公益" end
   if type(c.overlay) ~= "table" then c.overlay = {} end
   return c
+end
+
+local function db()
+  WGADB = WGADB or {}
+  if type(WGADB.charity_chars) ~= "table" then WGADB.charity_chars = {} end
+  local key = charKey()
+  local c = WGADB.charity_chars[key]
+  if type(c) ~= "table" then
+    -- 旧版公益设置是账号共用的，只迁给升级后第一个登录的角色
+    if type(WGADB.charity) == "table" and not WGADB.charity_migrated then
+      c = WGADB.charity
+      WGADB.charity_migrated = true
+    else
+      c = {}
+    end
+    WGADB.charity_chars[key] = c
+  end
+  return normalize(c)
 end
 
 local function trim(s)
@@ -77,7 +126,7 @@ end
 
 local function serviceOn(id)
   local c = db()
-  return c.enabled and c.services[id] == true
+  return c.enabled and classAllows(id) and c.services[id] == true
 end
 
 function WGA.CharityDB()
@@ -90,6 +139,18 @@ end
 
 function WGA.CharityServices()
   return SERVICES
+end
+
+function WGA.CharityServiceAllowed(id)
+  return classAllows(id)
+end
+
+function WGA.CharityClassServiceIds()
+  local out = {}
+  for _, id in ipairs(SERVICE_ORDER) do
+    if classAllows(id) then out[#out + 1] = id end
+  end
+  return out
 end
 
 local function channelBase(name)
@@ -437,7 +498,12 @@ local function onWhisper(text, author)
   end
   local service = parseService(text)
   if not service then
-    whisper(author, "请按语法密语，例如：" .. syntax .. " buff / " .. syntax .. " 开门 / " .. syntax .. " 传送 / " .. syntax .. " 开锁 / " .. syntax .. " 位面")
+    local examples = {}
+    local words = { buff = "buff", portal = "开门", teleport = "传送", lockbox = "开锁", layer = "位面" }
+    for _, id in ipairs(SERVICE_ORDER) do
+      if classAllows(id) then examples[#examples + 1] = syntax .. " " .. words[id] end
+    end
+    whisper(author, "请按语法密语，例如：" .. table.concat(examples, " / "))
     return
   end
   enqueue(author, service)

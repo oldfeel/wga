@@ -131,13 +131,81 @@ end
 
 
 
+local minimapMenu
+local minimapMenuCatcher
+
+local function hideMinimapMenu()
+  if minimapMenu then minimapMenu:Hide() end
+  if minimapMenuCatcher then minimapMenuCatcher:Hide() end
+end
+
+local function ensureMinimapMenu()
+  if minimapMenu or not Widgets or not Theme then return minimapMenu end
+  local items = {
+    { label = "寻求组队", run = function()
+      if WGA.OpenLfgCompactWindow then WGA.OpenLfgCompactWindow() end
+    end },
+    { label = "公益设置", run = function()
+      if WGA.OpenCharitySettings then WGA.OpenCharitySettings() end
+    end },
+    { label = "角色", run = function()
+      if WGA.OpenCharsPage then WGA.OpenCharsPage() end
+    end },
+  }
+  local rowH = 26
+  local menuW = 108
+  local menu = Widgets:Panel(UIParent)
+  menu:SetFrameStrata("TOOLTIP")
+  menu:SetClampedToScreen(true)
+  menu:SetSize(menuW, 8 + #items * rowH)
+  menu:EnableMouse(true)
+  menu:Hide()
+
+  local catcher = CreateFrame("Button", nil, UIParent)
+  catcher:SetAllPoints(UIParent)
+  catcher:SetFrameStrata("FULLSCREEN_DIALOG")
+  catcher:EnableMouse(true)
+  catcher:RegisterForClicks("AnyUp")
+  catcher:Hide()
+  catcher:SetScript("OnClick", hideMinimapMenu)
+  menu:HookScript("OnHide", function()
+    if minimapMenuCatcher then minimapMenuCatcher:Hide() end
+  end)
+
+  for i, item in ipairs(items) do
+    local btn = Widgets:Button(menu, item.label, menuW - 12, rowH - 2)
+    btn:SetPoint("TOPLEFT", 6, -4 - (i - 1) * rowH)
+    btn:SetScript("OnClick", function()
+      hideMinimapMenu()
+      item.run()
+    end)
+  end
+
+  minimapMenu = menu
+  minimapMenuCatcher = catcher
+  return menu
+end
+
+local function toggleMinimapMenu()
+  local menu = ensureMinimapMenu()
+  if not menu then return end
+  if menu:IsShown() then
+    hideMinimapMenu()
+    return
+  end
+  local x, y = GetCursorPosition()
+  local scale = UIParent:GetEffectiveScale() or 1
+  menu:ClearAllPoints()
+  menu:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", (x or 0) / scale, (y or 0) / scale)
+  if minimapMenuCatcher then minimapMenuCatcher:Show() end
+  menu:Show()
+end
+
 local function onMinimapClick(_, button)
   if button == "RightButton" then
-    if WGA.DoSnapshot then
-      local ok, err = WGA.DoSnapshot(true)
-      if not ok then print("|cffff6666WGA|r 采集失败: " .. tostring(err)) end
-    end
+    toggleMinimapMenu()
   else
+    hideMinimapMenu()
     if WGA.ToggleActivityUI then
       WGA.ToggleActivityUI()
     elseif WGA.ToggleConfig then
@@ -153,7 +221,7 @@ local function onMinimapTooltip(tt)
     string.format("自动保存：%s（延迟 %d 分）", st.enabled and "开" or "关", st.interval_min or 2),
     0.7, 0.9, 0.7
   )
-  tt:AddLine("左键：打开 WGA  右键：立即快照", 0.6, 0.6, 0.6)
+  tt:AddLine("左键：打开 WGA  右键：菜单", 0.6, 0.6, 0.6)
   tt:AddLine("拖动：调整位置  /wga minimap：重置图标", 0.6, 0.6, 0.6)
 end
 
@@ -438,9 +506,10 @@ end
 
 
 
--- 设置页左侧菜单：分组顺序与主窗页签一致，「通用」放最前
+-- 设置页左侧菜单：分组顺序与主窗页签一致，「通用」放最前，「关于」紧随其后
 local SETTINGS_GROUPS = {
   { id = "general", label = "通用" },
+  { id = "about", label = "关于" },
   { id = "lfg", label = "寻求组队" },
   { id = "charity", label = "公益" },
   { id = "chars", label = "角色" },
@@ -529,6 +598,7 @@ function WGA.MountSettingsPanel(parent)
   selectGroup = function(id)
     if not pages[id] then id = SETTINGS_GROUPS[1].id end
     p.groupId = id
+    p.selectGroup = selectGroup
     for gid, page in pairs(pages) do
       if gid == id then page:Show() else page:Hide() end
     end
@@ -612,7 +682,7 @@ function WGA.MountSettingsPanel(parent)
     fs:SetPoint("TOPLEFT", 0, -36)
   end
 
-  -- 通用：界面皮肤、小地图按钮、关于。内容高于窗口时滚动。
+  -- 通用：界面皮肤、小地图按钮
   local generalPage = makePage("general")
   pageTitle(generalPage, "通用")
   local generalScroll = Widgets:ScrollArea(generalPage, 400, 400)
@@ -665,20 +735,21 @@ function WGA.MountSettingsPanel(parent)
   end)
   p.hideMini = hideRow
 
-  pageSeparator(generalPage, -146)
-  pageSection(generalPage, "关于", -158)
-  local aboutIntro = Widgets:Text(generalPage, "small",
-    "联系方式只用于报错和功能建议。意见反馈请写清版本和复现步骤。", "muted")
-  aboutIntro:SetPoint("TOPLEFT", 0, -176)
-  aboutIntro:SetPoint("TOPRIGHT", 0, -176)
-  aboutIntro:SetJustifyH("LEFT")
+  local aboutPage = makePage("about")
+  pageTitle(aboutPage, "关于")
+  local aboutScroll = Widgets:ScrollArea(aboutPage, 400, 400)
+  aboutScroll:SetPoint("TOPLEFT", 0, -28)
+  aboutScroll:SetPoint("BOTTOMRIGHT", 0, 0)
+  aboutScroll:SetContentHeight(420)
+  aboutPage = aboutScroll.child
+
+  local aboutMeta = Widgets:Text(aboutPage, "small",
+    "作者  宜阳县树皮软件开发工作室    版本  " .. tostring(WGA.VERSION or ""), "muted")
+  aboutMeta:SetPoint("TOPLEFT", 0, -8)
+  aboutMeta:SetPoint("TOPRIGHT", 0, -8)
+  aboutMeta:SetJustifyH("LEFT")
 
   local aboutRows = {
-    { "插件名", "WGA Guild Assistant" },
-    { "适用", "魔兽世界：无限（Forever）" },
-    { "作者", "宜阳县树皮软件开发工作室" },
-    { "协议", "MIT" },
-    { "版本", tostring(WGA.VERSION or "") },
     { "意见反馈", "https://wga.datakeep.site/feedback" },
     { "CurseForge", "https://www.curseforge.com/wow/addons/wga-guild-assistant" },
     { "示例网站", "https://wga.datakeep.site/" },
@@ -686,18 +757,21 @@ function WGA.MountSettingsPanel(parent)
     { "微信", "oldfeel" },
     { "邮箱", "hyt5926@163.com" },
   }
-  local aboutY = -200
+  local aboutY = -36
+  local labelW = 108
   p.aboutBoxes = {}
   for _, row in ipairs(aboutRows) do
-    local label = Widgets:Text(generalPage, "small", row[1], "muted")
+    local label = Widgets:Text(aboutPage, "small", row[1], "muted")
     label:SetPoint("TOPLEFT", 0, aboutY - 4)
-    label:SetWidth(72)
-    local box = Widgets:ReadOnlyInput(generalPage, 360, 20, row[2])
-    box:SetPoint("TOPLEFT", 80, aboutY)
+    label:SetWidth(labelW)
+    label:SetJustifyH("LEFT")
+    if label.SetWordWrap then label:SetWordWrap(false) end
+    local box = Widgets:ReadOnlyInput(aboutPage, 360, 20, row[2])
+    box:SetPoint("TOPLEFT", labelW + 8, aboutY)
     p.aboutBoxes[#p.aboutBoxes + 1] = box
     aboutY = aboutY - 30
   end
-  local disclaimer = Widgets:Text(generalPage, "small",
+  local disclaimer = Widgets:Text(aboutPage, "small",
     "本工具由宜阳县树皮软件开发工作室以 MIT 协议开源提供，并非暴雪娱乐或网易官方产品。使用产生的账号风险由使用者自行承担。禁止利用本工具从事有偿代练、雇佣打手、账号或虚拟物品交易及相关撮合。", "muted")
   disclaimer:SetPoint("TOPLEFT", 0, aboutY - 4)
   disclaimer:SetPoint("TOPRIGHT", 0, aboutY - 4)
@@ -771,6 +845,13 @@ function WGA.ShowSettingsPanel(parent)
   return p
 end
 
+function WGA.SelectSettingsGroup(id)
+  local p = settingsPanel
+  if p and p.selectGroup then
+    p.selectGroup(id)
+  end
+end
+
 function WGA.HideSettingsPanel()
   if settingsPanel and settingsPanel:IsShown() then
     settingsPanel:Hide()
@@ -782,6 +863,7 @@ function WGA.RefreshSettingsPanel()
 end
 
 local charsPanel
+local charsUiRefreshing = false
 local selectChar
 local pendingSelfSelect = false
 local selectSnapTab
@@ -1226,7 +1308,7 @@ selectSnapTab = function(key)
   if not hit then hit = tabs[1] end
   if not hit then return end
   p.snapTabKey = hit.key
-  if WGA.HideUpgradePanel then WGA.HideUpgradePanel() end
+  if not charsUiRefreshing and WGA.HideUpgradePanel then WGA.HideUpgradePanel(true) end
   for _, btn in ipairs(p.tabBtns or {}) do
     btn:SetSelected(btn._tabKey == hit.key)
   end
@@ -1409,6 +1491,8 @@ selectChar = function(summary)
     if p.headFlavor then p.headFlavor:SetText("") end
     if p.headClass then p.headClass:SetText("同账号快照会显示在这里") end
     if p.headMeta then p.headMeta:SetText("") end
+    if p.upgradeBtn then p.upgradeBtn:Hide() end
+    if WGA.LayoutCharsDetailHeader then WGA.LayoutCharsDetailHeader(p) end
     p._charInfo = nil
     p.snapTabs = {}
     p.snapTabKey = nil
@@ -1428,6 +1512,7 @@ selectChar = function(summary)
       p.metaRight:Hide()
     end
     syncRulesetLabel("PVP")
+    if WGA.HideUpgradePanel then WGA.HideUpgradePanel(false) end
     return
   end
 
@@ -1485,7 +1570,8 @@ selectChar = function(summary)
   if p.upgradeBtn then
     if isSelfSummary(summary) then p.upgradeBtn:Show() else p.upgradeBtn:Hide() end
   end
-  if WGA.HideUpgradePanel then WGA.HideUpgradePanel() end
+  if WGA.LayoutCharsDetailHeader then WGA.LayoutCharsDetailHeader(p) end
+  if not isSelfSummary(summary) and WGA.HideUpgradePanel then WGA.HideUpgradePanel(false) end
   rebuildSnapTabs(snap, summary)
 
   local profLines = {}
@@ -1539,6 +1625,7 @@ end
 local function refreshCharsPanel()
   local p = charsPanel
   if not p or not p:IsShown() then return end
+  charsUiRefreshing = true
   for _, line in ipairs(p.lines or {}) do line:Hide() end
   local list = {}
   local flavor = "?"
@@ -1555,6 +1642,8 @@ local function refreshCharsPanel()
         p.empty:Show()
       end
       selectChar(nil)
+      charsUiRefreshing = false
+      if WGA.HideUpgradePanel then WGA.HideUpgradePanel(false) end
       return
     end
   end
@@ -1571,6 +1660,8 @@ local function refreshCharsPanel()
     end
     selectChar(nil)
     if p.sideList then p.sideList:SetContentHeight(1) end
+    charsUiRefreshing = false
+    if WGA.HideUpgradePanel then WGA.HideUpgradePanel(false) end
     return
   end
   if p.empty then p.empty:Hide() end
@@ -1631,6 +1722,13 @@ local function refreshCharsPanel()
     picked = selfPick
   end
   selectChar(picked or first)
+  charsUiRefreshing = false
+  local viewingSelf = p._charInfo and p._charInfo.is_self and true or false
+  if viewingSelf and WGA.RestoreUpgradePanel then
+    pcall(WGA.RestoreUpgradePanel)
+  elseif WGA.HideUpgradePanel then
+    WGA.HideUpgradePanel(false)
+  end
 end
 
 
@@ -1820,7 +1918,7 @@ function WGA.MountCharsPanel(parent)
 
   p.headTitle = Widgets:Text(detail, "title", "选择左侧角色", "text")
   p.headTitle:SetPoint("TOPLEFT", 12, -10)
-  p.headTitle:SetPoint("TOPRIGHT", -12, -10)
+  p.headTitle:SetPoint("TOPRIGHT", -108, -10)
   p.headTitle:SetJustifyH("LEFT")
 
 
@@ -1890,9 +1988,10 @@ function WGA.MountCharsPanel(parent)
     if GameTooltip then GameTooltip:Hide() end
   end)
 
-  -- 装备方案 / 天赋（对齐桌面 SnapshotView tabs）
-  p.upgradeBtn = Widgets:Button(detail, "装备提升", 84, 22)
-  p.upgradeBtn:SetPoint("TOPRIGHT", -12, -78)
+  -- 装备提升：与角色名同一行右上角，主色实底更醒目
+  p.upgradeBtn = Widgets:Button(detail, "装备提升", 88, 24)
+  p.upgradeBtn:SetPoint("TOPRIGHT", -12, -8)
+  if p.upgradeBtn.SetContained then p.upgradeBtn:SetContained(true) end
   p.upgradeBtn:SetScript("OnClick", function()
     if WGA.ShowUpgradePanel then WGA.ShowUpgradePanel() end
   end)
@@ -1900,7 +1999,7 @@ function WGA.MountCharsPanel(parent)
 
   p.tabBar = CreateFrame("Frame", nil, detail)
   p.tabBar:SetPoint("TOPLEFT", 12, -80)
-  p.tabBar:SetPoint("TOPRIGHT", p.upgradeBtn, "TOPLEFT", -8, 0)
+  p.tabBar:SetPoint("TOPRIGHT", -12, -80)
   p.tabBar:SetHeight(24)
   p.tabBtns = {}
   p._tabLabels = {}
@@ -2034,7 +2133,9 @@ function WGA.ApplyCharsNavMode()
       p.detailHost:SetPoint("BOTTOMRIGHT", -8, 8)
     end
   end
-  if p.headTitle then
+  if WGA.LayoutCharsDetailHeader then
+    WGA.LayoutCharsDetailHeader(p)
+  elseif p.headTitle then
     p.headTitle:ClearAllPoints()
     p.headTitle:SetPoint("TOPLEFT", 12, -10)
     if returning and p.backBtn then
@@ -2042,6 +2143,34 @@ function WGA.ApplyCharsNavMode()
     else
       p.headTitle:SetPoint("TOPRIGHT", -12, -10)
     end
+  end
+end
+
+--- 角色详情顶栏：名字与右上角「返回 / 装备提升」同一行，不重叠
+function WGA.LayoutCharsDetailHeader(p)
+  p = p or charsPanel
+  if not p or not p.headTitle then return end
+  local right = nil
+  if p.backBtn and p.backBtn:IsShown() then
+    p.backBtn:ClearAllPoints()
+    p.backBtn:SetPoint("TOPRIGHT", -12, -8)
+    right = p.backBtn
+  end
+  if p.upgradeBtn and p.upgradeBtn:IsShown() then
+    p.upgradeBtn:ClearAllPoints()
+    if right then
+      p.upgradeBtn:SetPoint("RIGHT", right, "LEFT", -8, 0)
+    else
+      p.upgradeBtn:SetPoint("TOPRIGHT", -12, -8)
+    end
+    right = p.upgradeBtn
+  end
+  p.headTitle:ClearAllPoints()
+  p.headTitle:SetPoint("TOPLEFT", 12, -10)
+  if right then
+    p.headTitle:SetPoint("TOPRIGHT", right, "TOPLEFT", -8, 0)
+  else
+    p.headTitle:SetPoint("TOPRIGHT", -12, -10)
   end
 end
 

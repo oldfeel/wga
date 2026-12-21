@@ -182,20 +182,39 @@ local function auctionatorLib()
   return nil
 end
 
+local function decodeCborBlob(blob)
+  if type(blob) ~= "string" or blob == "" then return nil end
+  -- Forever 新版 Auctionator 用 C_EncodingUtil；旧版走 LibCBOR
+  if C_EncodingUtil and C_EncodingUtil.DeserializeCBOR then
+    local ok, data = pcall(C_EncodingUtil.DeserializeCBOR, blob)
+    if ok and type(data) == "table" then return data end
+  end
+  local lib = auctionatorLib()
+  if lib then
+    local ok, data = pcall(lib.Deserialize, lib, blob)
+    if ok and type(data) == "table" then return data end
+  end
+  return nil
+end
+
 local function decodeSavedRealm(realmTable)
   local cached = savedPriceCache[realmTable]
   if cached then return cached end
-  local lib = auctionatorLib()
-  if not lib then return nil end
   local out = {}
+  local any = false
   for _, part in ipairs(realmTable) do
     if type(part) == "string" then
-      local ok, data = pcall(lib.Deserialize, lib, part)
-      if ok and type(data) == "table" then
+      local data = decodeCborBlob(part)
+      if type(data) == "table" then
+        any = true
         for k, v in pairs(data) do out[k] = v end
       end
+    elseif type(part) == "table" then
+      any = true
+      for k, v in pairs(part) do out[k] = v end
     end
   end
+  if not any then return nil end
   savedPriceCache[realmTable] = out
   return out
 end
@@ -275,6 +294,77 @@ local function auctionatorPrice(itemId)
   local ok, saved = pcall(auctionatorSavedPrice, id)
   if ok then return saved end
   return nil
+end
+
+local function auctionatorItemIdFromKey(key)
+  if type(key) == "number" then return key end
+  if type(key) ~= "string" then return nil end
+  local id = tonumber(key)
+  if id then return id end
+  -- Forever / Classic：gr:物品ID:词缀；Retail 偶发 g:物品ID:装等
+  id = tonumber(key:match("^gr?:(%d+)"))
+  if id then return id end
+  return tonumber(key:match("^(%d+)"))
+end
+
+local function auctionatorCollectFromTable(db, seen)
+  if type(db) ~= "table" or type(seen) ~= "table" then return end
+  if db.serialized then
+    local decoded = decodeSavedRealm(db)
+    if decoded then auctionatorCollectFromTable(decoded, seen) end
+    return
+  end
+  for key, entry in pairs(db) do
+    local id = auctionatorItemIdFromKey(key)
+    if id then
+      local price = nil
+      if type(entry) == "table" then
+        price = toPrice(entry.m) or toPrice(entry)
+      else
+        price = toPrice(entry)
+      end
+      if price and price > 0 then
+        local prev = seen[id]
+        if not prev or price < prev then seen[id] = price end
+      end
+    end
+  end
+end
+
+--- Auctionator 扫描记录里带报价的物品：{ { id, price }, ... }
+--- 价格为铜币最低买断；同一物品多词缀取更低价。未装 Auctionator / 未扫描返回空表。
+function WGA.EnchantAuctionatorPricedItems()
+  local seen = {}
+  local live = auctionatorEnsureDatabase()
+  if type(live) == "table" then
+    if type(live.db) == "table" then
+      auctionatorCollectFromTable(live.db, seen)
+    else
+      -- 少数版本把条目直接挂在 Database 上
+      auctionatorCollectFromTable(live, seen)
+    end
+  end
+  local saved = _G.AUCTIONATOR_PRICE_DATABASE
+  if type(saved) == "table" then
+    local visited = {}
+    local function visit(db)
+      if type(db) ~= "table" or visited[db] then return end
+      visited[db] = true
+      auctionatorCollectFromTable(db, seen)
+    end
+    for _, realmKey in ipairs(auctionatorRealmKeys()) do
+      visit(saved[realmKey])
+    end
+    -- 本服键对不上 / 仅部分 realm 有货时，把其它 realm 也并进来
+    for key, db in pairs(saved) do
+      if key ~= "__dbversion" then visit(db) end
+    end
+  end
+  local out = {}
+  for id, price in pairs(seen) do
+    out[#out + 1] = { id = id, price = price }
+  end
+  return out
 end
 
 --- 缓存是否仍在有效期内；时间源回退到 GetTime 时重启会归零，age<0 视为过期
