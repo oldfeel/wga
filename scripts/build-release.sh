@@ -60,7 +60,7 @@ fi
 echo "==> 构建 web"
 (
   cd "$ROOT"
-  CI=1 "NODE_OPTIONS=--max-old-space-size=${NODE_BUILD_MAX_OLD_SPACE_SIZE}" \
+  CI=1 NODE_OPTIONS="--max-old-space-size=${NODE_BUILD_MAX_OLD_SPACE_SIZE}" \
     npm run build:web
 )
 if [[ ! -f "$ROOT/web/dist/index.html" ]]; then
@@ -84,8 +84,15 @@ echo "==> 打包"
 tar -C "$STAGE" -czf "$TARBALL" .
 rm -rf "$STAGE"
 
-# 方便 upload 脚本取「最新包」
-ln -sfn "$(basename "$TARBALL")" "$OUT_DIR/wga-release-latest.tar.gz"
+# 方便 upload 脚本取「最新包」（Windows/MSYS 无可靠 symlink 时改为拷贝）
+LATEST="$OUT_DIR/wga-release-latest.tar.gz"
+rm -f "$LATEST"
+if ln -s "$(basename "$TARBALL")" "$LATEST" 2>/dev/null && [[ -L "$LATEST" ]]; then
+  :
+else
+  rm -f "$LATEST"
+  cp -f "$TARBALL" "$LATEST"
+fi
 
 echo
 echo "打包完成: $TARBALL"

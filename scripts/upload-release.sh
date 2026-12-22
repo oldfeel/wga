@@ -12,7 +12,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-DEPLOY_SSH="${DEPLOY_SSH:-root@wga.datakeep.site}"
+# 默认用本机 ~/.ssh/config 里的 DataKeep 别名（带 IdentityFile）；也可用 root@IP
+DEPLOY_SSH="${DEPLOY_SSH:-DataKeep}"
 DEPLOY_DIR="${DEPLOY_DIR:-/root/git/wga}"
 REMOTE_BUNDLE_DIR="${REMOTE_BUNDLE_DIR:-$DEPLOY_DIR/release}"
 SKIP_BUILD=false
@@ -48,30 +49,39 @@ else
 fi
 
 BUNDLE="$ROOT/release/wga-release-latest.tar.gz"
-if [[ ! -e "$BUNDLE" ]]; then
-  echo "找不到 $BUNDLE，请先 ./scripts/build-release.sh" >&2
+# Windows/MSYS 的 ln 常变成拷贝；优先取带时间戳的包，避免远端写成自指 symlink
+REAL_BUNDLE=""
+if [[ -L "$BUNDLE" ]]; then
+  if command -v readlink >/dev/null 2>&1; then
+    REAL_BUNDLE="$(readlink -f "$BUNDLE" 2>/dev/null || readlink "$BUNDLE" || true)"
+  fi
+fi
+if [[ -z "$REAL_BUNDLE" || ! -f "$REAL_BUNDLE" ]]; then
+  REAL_BUNDLE="$(ls -1t "$ROOT"/release/wga-release-*.tar.gz 2>/dev/null | grep -v 'wga-release-latest\.tar\.gz$' | head -1 || true)"
+fi
+if [[ -z "$REAL_BUNDLE" || ! -f "$REAL_BUNDLE" ]]; then
+  if [[ -f "$BUNDLE" ]]; then
+    REAL_BUNDLE="$BUNDLE"
+  fi
+fi
+if [[ -z "$REAL_BUNDLE" || ! -f "$REAL_BUNDLE" ]]; then
+  echo "找不到发布包，请先 ./scripts/build-release.sh" >&2
   exit 1
 fi
-
-# 解析 symlink 真实文件名，便于远端留档（macOS 无 readlink -f）
-if REAL_BUNDLE="$(readlink -f "$BUNDLE" 2>/dev/null)"; then
-  :
-elif command -v python3 >/dev/null 2>&1; then
-  REAL_BUNDLE="$(python3 -c "import os; print(os.path.realpath(r'''$BUNDLE'''))")"
-else
-  REAL_BUNDLE="$BUNDLE"
-fi
 REMOTE_NAME="$(basename "$REAL_BUNDLE")"
+if [[ "$REMOTE_NAME" == "wga-release-latest.tar.gz" ]]; then
+  REMOTE_NAME="wga-release-$(date +%Y%m%d-%H%M%S).tar.gz"
+fi
 
-echo "==> 上传 → ${DEPLOY_SSH}:${REMOTE_BUNDLE_DIR}/"
+echo "==> 上传 $REMOTE_NAME → ${DEPLOY_SSH}:${REMOTE_BUNDLE_DIR}/"
 ssh "$DEPLOY_SSH" "mkdir -p '$REMOTE_BUNDLE_DIR' '$DEPLOY_DIR/scripts'"
 scp "$REAL_BUNDLE" "${DEPLOY_SSH}:${REMOTE_BUNDLE_DIR}/${REMOTE_NAME}"
 # 同步安装脚本，避免服务器未 git pull 时缺少 install-release.sh
 scp "$ROOT/scripts/install-release.sh" "${DEPLOY_SSH}:${DEPLOY_DIR}/scripts/install-release.sh"
-ssh "$DEPLOY_SSH" "ln -sfn '${REMOTE_NAME}' '${REMOTE_BUNDLE_DIR}/wga-release-latest.tar.gz' && chmod +x '${DEPLOY_DIR}/scripts/install-release.sh'"
+ssh "$DEPLOY_SSH" "cd '$REMOTE_BUNDLE_DIR' && rm -f wga-release-latest.tar.gz && ln -s '${REMOTE_NAME}' wga-release-latest.tar.gz && chmod +x '$DEPLOY_DIR/scripts/install-release.sh'"
 
 echo "==> 远端安装（不编译）"
-ssh "$DEPLOY_SSH" "cd '$DEPLOY_DIR' && ./scripts/install-release.sh '${REMOTE_BUNDLE_DIR}/wga-release-latest.tar.gz'"
+ssh "$DEPLOY_SSH" "cd '$DEPLOY_DIR' && ./scripts/install-release.sh '${REMOTE_BUNDLE_DIR}/${REMOTE_NAME}'"
 
 echo
 echo "远程部署完成。"

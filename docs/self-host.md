@@ -53,7 +53,7 @@ psql -U wga -d wga -h 127.0.0.1 -f /path/to/wga/server/migrations/000007_activit
 
 ```bash
 # 本机（Git Bash / WSL / macOS / Linux）
-export DEPLOY_SSH=root@你的服务器IP   # 默认 root@wga.datakeep.site
+export DEPLOY_SSH=DataKeep             # 默认；或 root@你的服务器IP（需本机 SSH 密钥）
 export DEPLOY_DIR=/root/git/wga        # 服务器上的仓库路径
 ./scripts/upload-release.sh
 ```
@@ -61,7 +61,7 @@ export DEPLOY_DIR=/root/git/wga        # 服务器上的仓库路径
 Windows PowerShell：
 
 ```powershell
-$env:DEPLOY_SSH='root@你的服务器IP'
+$env:DEPLOY_SSH='DataKeep'   # 或 root@你的服务器IP
 .\scripts\upload-release.ps1
 ```
 

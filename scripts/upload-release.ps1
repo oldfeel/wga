@@ -14,7 +14,8 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $Root
 
-if (-not $DeploySsh) { $DeploySsh = "root@wga.datakeep.site" }
+# 默认用本机 ~/.ssh/config 里的 DataKeep 别名（带 IdentityFile）
+if (-not $DeploySsh) { $DeploySsh = "DataKeep" }
 if (-not $DeployDir) { $DeployDir = "/root/git/wga" }
 
 $env:DEPLOY_SSH = $DeploySsh
