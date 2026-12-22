@@ -81,6 +81,9 @@ export default function LoginPage() {
             <Link component={RouterLink} to="/register" color="text.secondary">
               去注册
             </Link>
+            <Link component={RouterLink} to="/" color="text.secondary">
+              插件介绍
+            </Link>
           </Stack>
         </Stack>
       </Paper>

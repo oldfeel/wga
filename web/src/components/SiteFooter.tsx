@@ -10,6 +10,7 @@ export default function SiteFooter() {
       </Typography>
       <Stack direction="row" spacing={2} sx={{ mt: 1, mb: 2, flexWrap: "wrap" }}>
         <Link href="https://www.curseforge.com/wow/addons/wga-guild-assistant">CurseForge</Link>
+        <Link href="/">插件介绍</Link>
         <Link href="https://wga.datakeep.site/">示例网站</Link>
         <Link href="https://github.com/oldfeel/wga">源码</Link>
         <Link href="/feedback">意见反馈</Link>

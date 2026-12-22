@@ -12,6 +12,7 @@ import { api } from "./api";
 import { useAuth } from "./auth";
 import SiteFooter from "./components/SiteFooter";
 
+const IntroPage = lazy(() => import("./pages/IntroPage"));
 const LoginPage = lazy(() => import("./pages/LoginPage"));
 const RegisterPage = lazy(() => import("./pages/RegisterPage"));
 const GuildPage = lazy(() => import("./pages/GuildPage"));
@@ -46,6 +47,9 @@ function Shell({ children }: { children: React.ReactNode }) {
             </Typography>
           </Stack>
           <Stack direction="row" spacing={1} sx={{ flex: 1 }}>
+            <Button component={RouterLink} to="/" color="inherit" size="small">
+              介绍
+            </Button>
             <Button component={RouterLink} to="/characters" color="inherit" size="small">
               角色
             </Button>
@@ -112,14 +116,7 @@ export default function App() {
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/feedback" element={<FeedbackPage />} />
-        <Route
-          path="/"
-          element={
-            <LazyPrivate>
-              <Navigate to="/characters" replace />
-            </LazyPrivate>
-          }
-        />
+        <Route path="/" element={<IntroPage />} />
         <Route path="/guild" element={<LazyPrivate><GuildPage /></LazyPrivate>} />
         <Route path="/admin/guilds" element={<LazyPrivate><AdminGuildPage /></LazyPrivate>} />
         <Route path="/characters" element={<LazyPrivate><CharactersPage /></LazyPrivate>} />

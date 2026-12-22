@@ -1126,6 +1126,7 @@ function M.paintRowMembers(rowBtn, members, rightPad, opts)
   local noBg = opts.noBg and true or false
   local showName = opts.showName and true or false
   local noMeta = opts.noMeta and true or false
+  local showLevel = opts.showLevel and true or false
   local alignTop = opts.alignTop and true or false
   rowBtn._memberShowName = showName
   local total = #members
@@ -1154,21 +1155,26 @@ function M.paintRowMembers(rowBtn, members, rightPad, opts)
       end
       layoutListMemberSlot(slot, showName)
       if noMeta then
-        -- 与标题同一行：只保留图标高度；不单独弹成员提示（行上已有双列详情）
-        slot:SetHeight(MEMBER_ICON_SIZE + 2)
+        -- 行上已有双列详情：槽位不抢鼠标。showLevel 时图标下仍显示等级。
         slot:EnableMouse(false)
         if slot.nameFs then slot.nameFs:Hide() end
-        if slot.metaFs then
-          slot.metaFs:SetText("")
-          slot.metaFs:Hide()
-        end
-        if slot.classTex then
-          slot.classTex:ClearAllPoints()
-          slot.classTex:SetPoint("LEFT", 2, 0)
-        end
-        if slot.roleTex then
-          slot.roleTex:ClearAllPoints()
-          slot.roleTex:SetPoint("LEFT", slot.classTex or slot, "RIGHT", 2, 0)
+        if showLevel then
+          slot:SetHeight(MEMBER_ICON_SIZE + 16)
+        else
+          -- 与标题同一行：只保留图标高度
+          slot:SetHeight(MEMBER_ICON_SIZE + 2)
+          if slot.metaFs then
+            slot.metaFs:SetText("")
+            slot.metaFs:Hide()
+          end
+          if slot.classTex then
+            slot.classTex:ClearAllPoints()
+            slot.classTex:SetPoint("LEFT", 2, 0)
+          end
+          if slot.roleTex then
+            slot.roleTex:ClearAllPoints()
+            slot.roleTex:SetPoint("LEFT", slot.classTex or slot, "RIGHT", 2, 0)
+          end
         end
       else
         slot:EnableMouse(true)
@@ -1194,14 +1200,28 @@ function M.paintRowMembers(rowBtn, members, rightPad, opts)
       elseif slot.nameFs then
         slot.nameFs:Hide()
       end
-      if slot.metaFs and not noMeta then
+      if slot.metaFs and (not noMeta or showLevel) then
         local lv = tonumber(m.level)
-        local il = formatIlvl(m.item_level)
-        local bits = {}
-        if lv then bits[#bits + 1] = tostring(math.floor(lv)) end
-        if il then bits[#bits + 1] = il end
-        if #bits > 0 then
-          slot.metaFs:SetText(table.concat(bits, " | "))
+        local shown = false
+        if showLevel and noMeta then
+          if lv then
+            slot.metaFs:SetText(tostring(math.floor(lv)))
+            shown = true
+          elseif m.level ~= nil and m.level ~= "" then
+            -- 保密等级交给字体直接画
+            shown = pcall(slot.metaFs.SetText, slot.metaFs, m.level) and true or false
+          end
+        else
+          local il = formatIlvl(m.item_level)
+          local bits = {}
+          if lv then bits[#bits + 1] = tostring(math.floor(lv)) end
+          if il then bits[#bits + 1] = il end
+          if #bits > 0 then
+            slot.metaFs:SetText(table.concat(bits, " | "))
+            shown = true
+          end
+        end
+        if shown then
           slot.metaFs:Show()
         else
           slot.metaFs:SetText("")

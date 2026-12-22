@@ -27,7 +27,7 @@ local filterOpen = false
 local compactMode = false
 local lfgFilter = {
   sort = "members_desc",
-  -- 职责：0=不限；>0 时「缺 X」要求至少缺 N 个、「有 X」要求至少有 N 个
+  -- 职责：0=不限；1=勾选。「缺 X」要求至少缺 1 个，「有 X」要求至少有 1 个
   needTank = 0,
   needHealer = 0,
   needDps = 0,
@@ -86,8 +86,8 @@ local activityMenu
 local MAX_RESULT_ROWS = 40 -- 列表最多保留条数
 local PAINT_BATCH_SIZE = 10 -- 每帧只画 10 条，避免一次卡死
 local PAINT_BATCH_GAP = 0.02
-local RESULT_ROW_H = 64
-local RESULT_ROW_H_SINGLE = 40 -- 无说明时单行
+local RESULT_ROW_H = 72
+local RESULT_ROW_H_SINGLE = 50 -- 无说明时：图标下还有等级
 local RESULT_ROW_GAP = 4
 local TOOL_H = 26
 -- 选择地下城 / 地图按钮宽度。调试时直接改这个数。
@@ -533,11 +533,11 @@ local function saveLfgPicks()
   end
   db.filter = {
     sort = lfgFilter.sort or "members_desc",
-    needTank = countOf(lfgFilter.needTank),
-    needHealer = countOf(lfgFilter.needHealer),
-    needDps = countOf(lfgFilter.needDps),
-    hasTank = countOf(lfgFilter.hasTank),
-    hasHealer = countOf(lfgFilter.hasHealer),
+    needTank = countOf(lfgFilter.needTank) > 0 and 1 or 0,
+    needHealer = countOf(lfgFilter.needHealer) > 0 and 1 or 0,
+    needDps = countOf(lfgFilter.needDps) > 0 and 1 or 0,
+    hasTank = countOf(lfgFilter.hasTank) > 0 and 1 or 0,
+    hasHealer = countOf(lfgFilter.hasHealer) > 0 and 1 or 0,
     excludeClasses = excl,
     minMemberLevel = tonumber(lfgFilter.minMemberLevel) or 0,
     maxMemberLevel = tonumber(lfgFilter.maxMemberLevel) or 0,
@@ -625,11 +625,14 @@ local function loadLfgPicks()
       if n > 99 then n = 99 end
       return n
     end
-    if f.needTank ~= nil then lfgFilter.needTank = countOf(f.needTank) end
-    if f.needHealer ~= nil then lfgFilter.needHealer = countOf(f.needHealer) end
-    if f.needDps ~= nil then lfgFilter.needDps = countOf(f.needDps) end
-    if f.hasTank ~= nil then lfgFilter.hasTank = countOf(f.hasTank) end
-    if f.hasHealer ~= nil then lfgFilter.hasHealer = countOf(f.hasHealer) end
+    local function onOff(v)
+      return countOf(v) > 0 and 1 or 0
+    end
+    if f.needTank ~= nil then lfgFilter.needTank = onOff(f.needTank) end
+    if f.needHealer ~= nil then lfgFilter.needHealer = onOff(f.needHealer) end
+    if f.needDps ~= nil then lfgFilter.needDps = onOff(f.needDps) end
+    if f.hasTank ~= nil then lfgFilter.hasTank = onOff(f.hasTank) end
+    if f.hasHealer ~= nil then lfgFilter.hasHealer = onOff(f.hasHealer) end
     if type(f.excludeClasses) == "table" then
       lfgFilter.excludeClasses = {}
       for file, on in pairs(f.excludeClasses) do
@@ -2034,6 +2037,9 @@ local function memberFromPlayerInfo(pi, fallbackLeader)
   if not level and not isSecret(pi.level) then
     level = tonumber(publicString(pi.level))
   end
+  if not level and isSecret(pi.level) then
+    level = pi.level
+  end
   local area = publicString(pi.areaName)
   return {
     name = rawName,
@@ -3122,18 +3128,14 @@ local function paintOneResultRow(p, row, i, listW, yTop)
     titleReserve = WGA.MemberPaint.paintRowMembers(line, members, btnPad, {
       noBg = true,
       noMeta = true,
+      showLevel = true,
       alignTop = true,
     }) or btnPad
   end
   if line.title then
     line.title:ClearAllPoints()
-    if hasNote then
-      line.title:SetPoint("TOPLEFT", 12, -8)
-      line.title:SetPoint("TOPRIGHT", -titleReserve, -8)
-    else
-      line.title:SetPoint("LEFT", 12, 0)
-      line.title:SetPoint("RIGHT", -titleReserve, 0)
-    end
+    line.title:SetPoint("TOPLEFT", 12, -8)
+    line.title:SetPoint("TOPRIGHT", -titleReserve, -8)
     line.title:SetHeight(16)
     line.title:Show()
   end
@@ -3815,8 +3817,8 @@ function WGA.MountLfgPanel(parent)
         if dd.CloseMenu then dd:CloseMenu() end
       end
     end
-    -- 下拉筛选：按钮 + 弹出列表；每行 = 勾选框 + 数字输入框
-    local function makeFilterDropdown(title, width, defs)
+    -- 下拉筛选：按钮 + 弹出列表。职责只勾选；排除职业仍可用数字表示人数。
+    local function makeFilterDropdown(title, width, defs, withCount)
       local holder = CreateFrame("Frame", nil, body)
       holder:SetSize(bodyW - 16, 26)
       local lab = Widgets:Text(holder, "small", title, "muted")
@@ -3847,7 +3849,7 @@ function WGA.MountLfgPanel(parent)
         row:SetSize(menuW - 12, 26)
         row:SetPoint("TOPLEFT", 6, -4 - (i - 1) * rowH)
         local chk = Widgets:Check(row, def.label)
-        chk:SetSize(menuW - 12 - 56, 26)
+        chk:SetSize(withCount and (menuW - 12 - 56) or (menuW - 12), 26)
         chk:SetPoint("LEFT", 0, 0)
         if def.applyIcon then
           local icon = row:CreateTexture(nil, "ARTWORK")
@@ -3859,37 +3861,42 @@ function WGA.MountLfgPanel(parent)
           end
           def.applyIcon(icon)
         end
-        local box = Widgets:Input(row, 40, 20)
-        box:SetPoint("TOPRIGHT", 2, 0)
-        if box.SetNumeric then box:SetNumeric(true) end
-        if box.SetMaxLetters then box:SetMaxLetters(2) end
+        local box
+        if withCount then
+          box = Widgets:Input(row, 40, 20)
+          box:SetPoint("TOPRIGHT", 2, 0)
+          if box.SetNumeric then box:SetNumeric(true) end
+          if box.SetMaxLetters then box:SetMaxLetters(2) end
+        end
         rows[i] = { def = def, chk = chk, box = box }
 
         chk:SetOnClick(function(self)
           local on = self:GetChecked() and true or false
           def.setOn(on)
           if on and def.getCount() <= 0 then def.setCount(1) end
-          box:SetText(on and tostring(def.getCount()) or "")
+          if box then box:SetText(on and tostring(def.getCount()) or "") end
           saveLfgPicks()
           paintResults(p)
           if refreshSummary then refreshSummary() end
         end)
-        local function applyBox()
-          local t = tostring(box:GetText() or ""):match("^%s*(.-)%s*$") or ""
-          local n = dropdownCountOf(t)
-          def.setCount(n)
-          def.setOn(n > 0)
-          chk:SetChecked(n > 0)
-          box:SetText(n > 0 and tostring(n) or "")
-          saveLfgPicks()
-          paintResults(p)
-          if refreshSummary then refreshSummary() end
+        if box then
+          local function applyBox()
+            local t = tostring(box:GetText() or ""):match("^%s*(.-)%s*$") or ""
+            local n = dropdownCountOf(t)
+            def.setCount(n)
+            def.setOn(n > 0)
+            chk:SetChecked(n > 0)
+            box:SetText(n > 0 and tostring(n) or "")
+            saveLfgPicks()
+            paintResults(p)
+            if refreshSummary then refreshSummary() end
+          end
+          box:SetScript("OnEnterPressed", function(self)
+            self:ClearFocus()
+            applyBox()
+          end)
+          box:SetScript("OnEditFocusLost", applyBox)
         end
-        box:SetScript("OnEnterPressed", function(self)
-          self:ClearFocus()
-          applyBox()
-        end)
-        box:SetScript("OnEditFocusLost", applyBox)
       end
 
       refreshSummary = function()
@@ -3903,7 +3910,7 @@ function WGA.MountLfgPanel(parent)
         for _, r in ipairs(rows) do
           local n = r.def.getCount()
           r.chk:SetChecked(n > 0)
-          r.box:SetText(n > 0 and tostring(n) or "")
+          if r.box then r.box:SetText(n > 0 and tostring(n) or "") end
         end
         refreshSummary()
       end
@@ -3944,18 +3951,14 @@ function WGA.MountLfgPanel(parent)
       roleDefs[#roleDefs + 1] = {
         label = opt.label,
         applyIcon = function(tex) applyRoleFilterIcon(tex, role) end,
-        getCount = function() return dropdownCountOf(lfgFilter[opt.key]) end,
+        getCount = function() return dropdownCountOf(lfgFilter[opt.key]) > 0 and 1 or 0 end,
         setOn = function(on)
-          if on then
-            if dropdownCountOf(lfgFilter[opt.key]) <= 0 then lfgFilter[opt.key] = 1 end
-          else
-            lfgFilter[opt.key] = 0
-          end
+          lfgFilter[opt.key] = on and 1 or 0
         end,
-        setCount = function(n) lfgFilter[opt.key] = dropdownCountOf(n) end,
+        setCount = function(n) lfgFilter[opt.key] = dropdownCountOf(n) > 0 and 1 or 0 end,
       }
     end
-    local roleDD = makeFilterDropdown("职责与成员", 150, roleDefs)
+    local roleDD = makeFilterDropdown("职责与成员", 150, roleDefs, false)
     roleDD:SetPoint("TOPLEFT", 8, st.y)
     fp.roleDropdown = roleDD
     st.y = st.y - (26 + CONTENT_PAD)
@@ -3982,7 +3985,7 @@ function WGA.MountLfgPanel(parent)
         end,
       }
     end
-    local classDD = makeFilterDropdown("排除职业", 150, classDefs)
+    local classDD = makeFilterDropdown("排除职业", 150, classDefs, true)
     classDD:SetPoint("TOPLEFT", 8, st.y)
     fp.classDropdown = classDD
     st.y = st.y - (26 + CONTENT_PAD)
