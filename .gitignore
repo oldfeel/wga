@@ -39,6 +39,7 @@ desktop/dist/
 # Build
 dist/
 build/
+release/
 *.tsbuildinfo
 
 # Local tooling / temp

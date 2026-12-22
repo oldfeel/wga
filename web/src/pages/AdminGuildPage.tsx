@@ -35,6 +35,7 @@ export default function AdminGuildPage() {
       character_name?: string;
     }>
   >([]);
+  const [ready, setReady] = useState(false);
 
   async function refresh() {
     const me = await api.me(auth.token);
@@ -52,11 +53,21 @@ export default function AdminGuildPage() {
 
   useEffect(() => {
     if (!auth.token) return;
-    refresh().catch((e) => setMsg(String(e.message || e)));
+    setReady(false);
+    refresh()
+      .catch((e) => setMsg(String(e.message || e)))
+      .finally(() => setReady(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.token]);
 
   if (!auth.token) return <Navigate to="/login" replace />;
+  if (!ready) {
+    return (
+      <div className="card">
+        <p className="muted">正在确认登录状态…</p>
+      </div>
+    );
+  }
   if (!auth.isAdmin) {
     return (
       <div className="card">

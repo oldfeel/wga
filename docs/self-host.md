@@ -47,7 +47,32 @@ psql -U wga -d wga -h 127.0.0.1 -f /path/to/wga/server/migrations/000007_activit
 # export ADMIN_USERNAMES=alice
 ```
 
-## 2. Go API
+## 2. 推荐：本机编译，服务器只安装（1C2G 防卡死）
+
+小内存 VPS 上跑 `go build` / `npm run build` 容易 OOM。在个人电脑打包后上传：
+
+```bash
+# 本机（Git Bash / WSL / macOS / Linux）
+export DEPLOY_SSH=root@你的服务器IP   # 默认 root@wga.datakeep.site
+export DEPLOY_DIR=/root/git/wga        # 服务器上的仓库路径
+./scripts/upload-release.sh
+```
+
+Windows PowerShell：
+
+```powershell
+$env:DEPLOY_SSH='root@你的服务器IP'
+.\scripts\upload-release.ps1
+```
+
+流程：本机交叉编译 `linux/amd64` 后端 + 构建 `web` → 打成 `release/wga-release-*.tar.gz` → `scp` 上传 → 服务器执行 `scripts/install-release.sh`（迁移、换二进制、发布静态资源、重启 systemd，**不编译**）。
+
+只打包不上传：`./scripts/build-release.sh`  
+服务器已有包：`./scripts/install-release.sh /path/to/wga-release-xxx.tar.gz`
+
+首次仍需在服务器放好 `.env`（或让 `install-release.sh` 生成），并确保 Nginx 证书路径可用。
+
+## 2b. Go API（服务器本机编译，不推荐小内存机）
 
 在构建机交叉编译：
 

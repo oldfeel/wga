@@ -12,6 +12,8 @@ addon (Lua) → 本地快照 → desktop (Tauri) → server (Go) → PostgreSQL
 
 生产目标：**Ubuntu 1 核 2G**，原生安装，**不使用 Docker**。说明见 [docs/self-host.md](docs/self-host.md)。
 
+小内存机请勿在服务器上编译：本机执行 `./scripts/upload-release.sh`（Windows 可用 `.\scripts\upload-release.ps1`），打包上传后由服务器只做安装/重启。
+
 ## 仓库结构
 
 见 [docs/repo-layout.md](docs/repo-layout.md)。

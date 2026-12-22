@@ -1,10 +1,12 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useMemo,
   useState,
   type ReactNode,
 } from "react";
+import { AUTH_EXPIRED_EVENT } from "./api";
 
 export type Guild = {
   id: string;
@@ -44,6 +46,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [guildId, setGuildIdState] = useState(
     () => localStorage.getItem(LS_GUILD) || ""
   );
+
+  useEffect(() => {
+    const onExpired = () => {
+      setToken("");
+      setUsername("");
+      setIsAdmin(false);
+      setGuildsState([]);
+      setGuildIdState("");
+      localStorage.removeItem(LS_TOKEN);
+      localStorage.removeItem(LS_USER);
+      localStorage.removeItem(LS_GUILD);
+    };
+    window.addEventListener(AUTH_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, onExpired);
+  }, []);
 
   const value = useMemo<AuthState>(
     () => ({

@@ -1,5 +1,7 @@
 const API = import.meta.env.VITE_API_BASE || "/api/v1";
 
+export const AUTH_EXPIRED_EVENT = "wga:auth-expired";
+
 export type ApiError = { error?: { code?: string; message?: string } };
 
 async function request<T>(
@@ -12,6 +14,9 @@ async function request<T>(
   const res = await fetch(`${API}${path}`, { ...opts, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && opts.token) {
+      window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
+    }
     const msg =
       (data as ApiError)?.error?.message || res.statusText || "request failed";
     throw new Error(msg);
