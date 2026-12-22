@@ -555,7 +555,7 @@ WGA.OnUpgradeAHProgress = function(prog)
   if WGA.RefreshUpgradeAHNative then
     pcall(WGA.RefreshUpgradeAHNative, prog)
   end
-  if not panel or not panel:IsShown() or mode ~= "ah" then return end
+  if not (WGA.IsUpgradePanelVisible and WGA.IsUpgradePanelVisible()) or mode ~= "ah" then return end
   setAhProgress(prog)
   if paintingAh then return end
   paintAhPage()
@@ -785,6 +785,7 @@ function WGA.ShowUpgradePanel()
   if panel.Raise then panel:Raise() end
   rememberUpgradePage(true)
   paint()
+  if WGA.UpgradeResumeLive then WGA.UpgradeResumeLive() end
 end
 
 function WGA.RestoreUpgradePanel()
@@ -803,6 +804,13 @@ function WGA.ShowUpgradeAHEmbedded(host)
   panel:Show()
   if panel.Raise then panel:Raise() end
   paint()
+  if WGA.UpgradeResumeLive then WGA.UpgradeResumeLive() end
+end
+
+function WGA.IsUpgradePanelVisible()
+  if not panel then return false end
+  if panel.IsVisible then return panel:IsVisible() and true or false end
+  return panel:IsShown() and true or false
 end
 
 function WGA.HideUpgradePanel(forget)
@@ -815,5 +823,5 @@ function WGA.HideUpgradePanel(forget)
 end
 
 function WGA.RefreshUpgradePanel()
-  if panel and panel:IsShown() then paint() end
+  if WGA.IsUpgradePanelVisible and WGA.IsUpgradePanelVisible() then paint() end
 end

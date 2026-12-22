@@ -501,7 +501,7 @@ local function paintSlots(groups)
 end
 
 local function paintBody()
-  if not view or not view:IsShown() then return end
+  if not (WGA.IsUpgradeAHNativeVisible and WGA.IsUpgradeAHNativeVisible()) then return end
   if WGA.UpgradeAHStart then WGA.UpgradeAHStart(false) end
   local prog = WGA.UpgradeAHProgress and WGA.UpgradeAHProgress() or {}
   setProgress(prog)
@@ -541,6 +541,13 @@ function WGA.ShowUpgradeAHNative(host)
   ensureView(host)
   view:Show()
   if WGA.RefreshUpgradeAHNative then WGA.RefreshUpgradeAHNative() end
+  if WGA.UpgradeResumeLive then WGA.UpgradeResumeLive() end
+end
+
+function WGA.IsUpgradeAHNativeVisible()
+  if not view then return false end
+  if view.IsVisible then return view:IsVisible() and true or false end
+  return view:IsShown() and true or false
 end
 
 function WGA.HideUpgradeAHNative()
@@ -552,7 +559,7 @@ function WGA.HideUpgradeAHNative()
 end
 
 function WGA.RefreshUpgradeAHNative(prog)
-  if not view or not view:IsShown() then return end
+  if not (WGA.IsUpgradeAHNativeVisible and WGA.IsUpgradeAHNativeVisible()) then return end
   if painting then
     if prog then setProgress(prog) end
     return

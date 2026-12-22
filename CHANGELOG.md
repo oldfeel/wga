@@ -1,3 +1,7 @@
+1.1.32
+
+- Gear upgrades: scoring and slot counts run only while the character-page upgrade panel or the auction-house upgrade tab is visible. Bag and item updates while that page is closed are applied the next time it opens, so fighting and looting no longer rescan every saved upgrade.
+
 1.1.31
 
 - Gear upgrades: an auction row can be clicked to buy. The addon searches the live auction house again, confirms the current buyout with formatted gold, silver and copper, and only then places the bid. The item tooltip opens to the right of the icon so it does not cover the confirm dialog.

@@ -35,9 +35,10 @@ local STAT_ALIAS = {
   ITEM_MOD_DEFENSE_SKILL_RATING = "DEFENSE",
 }
 
-local cache = { at = 0, dungeon = nil, ah = nil, ahGroups = nil, ahReady = false, ahBlock = nil, ahRescoreWait = false, ahLiveSlots = {}, ahLiveCounts = {} }
+local cache = { at = 0, dungeon = nil, ah = nil, ahGroups = nil, ahReady = false, ahBlock = nil, ahRescoreWait = false, ahLiveSlots = {}, ahLiveCounts = {}, ahLiveStale = false }
 local scheduleAhCountRefresh
 local clearLiveSlotCache
+local upgradePageShown
 local classArmorOk
 local classWeaponOk
 local ahJob
@@ -1222,11 +1223,26 @@ end
 
 local rebuildAhGroupsFromStore
 
+-- 角色页装备提升，或拍卖行「装备提升」页签，真正显示时才计算
+upgradePageShown = function()
+  if WGA.IsUpgradePanelVisible and WGA.IsUpgradePanelVisible() then return true end
+  if WGA.IsUpgradeAHNativeVisible and WGA.IsUpgradeAHNativeVisible() then return true end
+  return false
+end
+
 local function scheduleAhRescore()
+  if not upgradePageShown() then
+    cache.ahLiveStale = true
+    return
+  end
   if cache.ahRescorePending then return end
   cache.ahRescorePending = true
   local function go()
     cache.ahRescorePending = false
+    if not upgradePageShown() then
+      cache.ahLiveStale = true
+      return
+    end
     if ahJob and rebuildAhGroupsFromStore then
       rebuildAhGroupsFromStore()
     else
@@ -1539,8 +1555,13 @@ local function finishAhJob()
   ), true)
   ahJob = nil
   notifyAhProgress()
-  if WGA.RefreshUpgradePanel then pcall(WGA.RefreshUpgradePanel) end
-  if WGA.RefreshUpgradeAHNative then pcall(WGA.RefreshUpgradeAHNative) end
+  if upgradePageShown() then
+    if scheduleAhCountRefresh then scheduleAhCountRefresh() end
+    if WGA.RefreshUpgradePanel then pcall(WGA.RefreshUpgradePanel) end
+    if WGA.RefreshUpgradeAHNative then pcall(WGA.RefreshUpgradeAHNative) end
+  else
+    cache.ahLiveStale = true
+  end
 end
 
 local function scheduleAh(fn, delay)
@@ -2233,6 +2254,12 @@ end
 
 function ahJobStep()
   if not ahJob then return end
+  -- 页面没显示时不做对照打分；拍卖行查询等待仍继续，避免超时
+  if (ahJob.phase == "evaluate" or ahJob.phase == "replicate_classify" or ahJob.phase == "load") and not upgradePageShown() then
+    ahJob.paused = true
+    return
+  end
+  ahJob.paused = false
   ensureAhQueryFrame()
 
   if ahJob.phase == "load" then
@@ -2766,12 +2793,21 @@ end
 -- 侧栏件数按当前穿着重算，但拆到逐帧，避免一打开就卡住
 scheduleAhCountRefresh = function()
   cache.ahCountToken = (tonumber(cache.ahCountToken) or 0) + 1
+  if not upgradePageShown() then
+    cache.ahLiveStale = true
+    return
+  end
   local token = cache.ahCountToken
   local store = ahCharStore(false)
   if not store or type(store.slots) ~= "table" then return end
+  cache.ahLiveStale = false
   local index = 1
   local function step()
     if token ~= cache.ahCountToken then return end
+    if not upgradePageShown() then
+      cache.ahLiveStale = true
+      return
+    end
     local key = SLOT_GROUP_ORDER[index]
     if not key then
       if WGA.RefreshUpgradePanel then pcall(WGA.RefreshUpgradePanel) end
@@ -3084,6 +3120,10 @@ function WGA.InitUpgrade()
       cache.ahGroups = nil
       cache.ah = nil
     end
+    if not upgradePageShown() then
+      cache.ahLiveStale = true
+      return
+    end
     if scheduleAhCountRefresh then scheduleAhCountRefresh() end
     if WGA.RefreshUpgradePanel then pcall(WGA.RefreshUpgradePanel) end
     if WGA.RefreshUpgradeAHNative then pcall(WGA.RefreshUpgradeAHNative) end
@@ -3092,12 +3132,20 @@ function WGA.InitUpgrade()
     if event == "GET_ITEM_INFO_RECEIVED" then
       cache.dungeon = nil
       markBagCacheDirty()
-      scheduleAhRescore()
+      if upgradePageShown() then
+        scheduleAhRescore()
+      else
+        cache.ahLiveStale = true
+      end
       return
     end
     if event == "BAG_UPDATE" then
       markBagCacheDirty()
       cache.dungeon = nil
+      if not upgradePageShown() then
+        cache.ahLiveStale = true
+        return
+      end
       if ahJob then
         scheduleAhRescore()
       else
@@ -3107,4 +3155,19 @@ function WGA.InitUpgrade()
     end
     invalidate(event == "PLAYER_EQUIPMENT_CHANGED" and "equip" or "level")
   end)
+end
+
+-- 装备提升页重新显示后，补上隐藏期间欠下的重算
+function WGA.UpgradeResumeLive()
+  if ahJob and ahJob.paused and upgradePageShown() then
+    ahJob.paused = false
+    scheduleAhJob(0)
+  end
+  if not upgradePageShown() then return end
+  if not cache.ahLiveStale then return end
+  if ahJob then
+    cache.ahLiveStale = true
+    return
+  end
+  if scheduleAhCountRefresh then scheduleAhCountRefresh() end
 end
