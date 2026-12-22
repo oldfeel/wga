@@ -12,6 +12,7 @@
     "build:web": "npm run build -w wga-web",
     "build:desktop": "npm run build -w wga-desktop",
     "gen:enchant-data": "node scripts/gen-enchant-data.mjs",
-    "gen:upgrade-data": "node scripts/gen-upgrade-data.mjs"
+    "gen:upgrade-data": "node scripts/gen-upgrade-data.mjs",
+    "gen:dungeon-loot": "node scripts/gen-dungeon-loot.mjs"
   }
 }

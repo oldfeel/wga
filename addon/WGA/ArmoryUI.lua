@@ -535,11 +535,14 @@ function WGA.BuildArmoryDoll(parent)
   local infoEvent = CreateFrame("Frame")
   infoEvent:RegisterEvent("GET_ITEM_INFO_RECEIVED")
   infoEvent:SetScript("OnEvent", function()
-    if infoPending or not doll._lastEquipment or not doll:IsShown() then return end
+    -- 窗口关掉后子框 IsShown 仍可能为真，必须看 IsVisible，否则物品信息一到就重绘整页
+    local visible = doll.IsVisible and doll:IsVisible() or doll:IsShown()
+    if infoPending or not doll._lastEquipment or not visible then return end
     infoPending = true
     local function run()
       infoPending = false
-      if doll._lastEquipment and doll:IsShown() then
+      local still = doll.IsVisible and doll:IsVisible() or doll:IsShown()
+      if doll._lastEquipment and still then
         doll:SetEquipment(doll._lastEquipment, doll._lastCharacter)
       end
     end

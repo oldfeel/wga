@@ -332,7 +332,19 @@ local function rememberAuthorClass(author, guid)
   end
 end
 
+function WGA.ApplyActivityListen()
+  if not eventFrame then return end
+  local live = true
+  if WGA.BgLive then live = WGA.BgLive("activity") and true or false end
+  if live then
+    pcall(eventFrame.RegisterEvent, eventFrame, "CHAT_MSG_CHANNEL")
+  else
+    pcall(eventFrame.UnregisterEvent, eventFrame, "CHAT_MSG_CHANNEL")
+  end
+end
+
 local function onChannelMessage(_, event, text, author, _, _, _, _, _, channelNum, channelName, _, _, guid)
+  if WGA.BgLive and not WGA.BgLive("activity") then return end
   -- CHAT_MSG_CHANNEL：第 9 参常为频道名；第 12 参常为 GUID
   -- 受保护环境下 channelName / author / guid 可能是 secret value，只能探测后降级
   local ch = plainString(channelName)
@@ -349,9 +361,9 @@ end
 local function ensureEvents()
   if eventFrame then return end
   eventFrame = CreateFrame("Frame")
-  eventFrame:RegisterEvent("CHAT_MSG_CHANNEL")
   eventFrame:RegisterEvent("CHAT_MSG_CHANNEL_NOTICE")
   eventFrame:RegisterEvent("CHANNEL_UI_UPDATE")
+  if WGA.ApplyActivityListen then WGA.ApplyActivityListen() end
   eventFrame:SetScript("OnEvent", function(self, event, ...)
     if event == "CHAT_MSG_CHANNEL" then
       -- 兜底：残余的 secret value 异常只丢当前这条消息，不逐条刷错误

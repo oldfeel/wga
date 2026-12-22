@@ -30,6 +30,7 @@ local toolbarFrames = {}
 local mainTabButtons = {}
 local mainTabBar
 local activeTab = "lfg"
+local charsWindowOpening = false
 -- 窗口化：小窗口只展示寻求组队
 local compactWindow = false
 local windowToggleBtn
@@ -5230,7 +5231,9 @@ function WGA.SetMainTab(tabId)
   -- 小窗固定只看寻求组队：别把「大窗上次的模块」覆盖成 lfg
   if not compactWindow then rememberMainTab(tabId) end
   if not f:IsShown() then
+    -- 显示窗口会走 OnShow，由它按「重开窗口」恢复上次页面
     f:Show()
+    return
   end
 
   if tabId == "guild" and WGA.GetGuildInnerTab and WGA.GetGuildInnerTab() == "activity" then
@@ -5265,6 +5268,9 @@ function WGA.SetMainTab(tabId)
   elseif tabId == "chars" then
     -- 每次从其它页签进入/重开窗口都回到当前登录角色；就地刷新不调用这个
     if WGA.SelectCharsSelfNext then WGA.SelectCharsSelfNext() end
+    if WGA.PrepareCharsEnter then
+      WGA.PrepareCharsEnter(charsWindowOpening and "restore" or "details")
+    end
     if not charsPanel and WGA.MountCharsPanel then
       charsPanel = WGA.MountCharsPanel(f)
     end
@@ -5292,6 +5298,11 @@ function WGA.SetMainTab(tabId)
   elseif tabId == "settings" then
     if WGA.ShowSettingsPanel then WGA.ShowSettingsPanel(f) end
   end
+  if WGA.ApplyBgListeners then pcall(WGA.ApplyBgListeners) end
+end
+
+function WGA.IsMainTabVisible(tabId)
+  return frame and frame:IsShown() and activeTab == tabId and true or false
 end
 
 function WGA.ShowActivityList()
@@ -5875,7 +5886,9 @@ createFrame = function()
     if createOpen and activityViewOpen then
       return
     end
+    charsWindowOpening = true
     WGA.SetMainTab(activeTab or loadLastMainTab())
+    charsWindowOpening = false
     -- 关窗时 LFG 筛选浮层被收起，重开要按保存的筛选状态一起恢复（按钮与浮层保持一致）
     if WGA.RefreshLfgFilterPosition then WGA.RefreshLfgFilterPosition() end
   end)
@@ -5884,6 +5897,7 @@ createFrame = function()
     hideActivityMenus()
     if WGA.HideSettingsPanel then WGA.HideSettingsPanel() end
     if WGA.HideLfgMenus then WGA.HideLfgMenus() end
+    if WGA.ApplyBgListeners then pcall(WGA.ApplyBgListeners) end
   end)
 
   -- 拖拽缩放：尺寸变化后统一重排（合并成一次）；缩放结束写入存档

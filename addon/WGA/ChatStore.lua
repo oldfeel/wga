@@ -664,7 +664,21 @@ function WGA.ChatSendWhisper(peerName, text)
   return true
 end
 
+function WGA.ApplyWhisperListen()
+  if not eventFrame then return end
+  local live = true
+  if WGA.BgLive then live = WGA.BgLive("whisper") and true or false end
+  if live then
+    pcall(eventFrame.RegisterEvent, eventFrame, "CHAT_MSG_WHISPER")
+    pcall(eventFrame.RegisterEvent, eventFrame, "CHAT_MSG_WHISPER_INFORM")
+  else
+    pcall(eventFrame.UnregisterEvent, eventFrame, "CHAT_MSG_WHISPER")
+    pcall(eventFrame.UnregisterEvent, eventFrame, "CHAT_MSG_WHISPER_INFORM")
+  end
+end
+
 local function onWhisper(_, event, text, author)
+  if WGA.BgLive and not WGA.BgLive("whisper") then return end
   if event == "CHAT_MSG_WHISPER" then
     WGA.ChatAppendWhisper(author, "in", text)
     return
@@ -768,12 +782,25 @@ function WGA.ChatClassColorHex(classFile)
   return CHAT_NAME_FALLBACK_HEX
 end
 
---- 默认聊天样式：[名字]: 内容（职业色；正文保留 |H 链接）
+local function enableFontHyperlinks(fs)
+  if not fs then return end
+  if type(fs.EnableHyperlinks) == "function" then
+    pcall(fs.EnableHyperlinks, fs)
+  elseif type(fs.SetHyperlinksEnabled) == "function" then
+    pcall(fs.SetHyperlinksEnabled, fs, true)
+  end
+end
+
+--- 默认聊天样式：[名字]: 内容（职业色；名字做成可右键的 player 链接）
 function WGA.FormatChatLine(author, text, classFile)
-  local name = bareName(author)
+  local raw = plainString(author)
+  local name = raw and bareName(raw) or ""
   if name == "" then name = "?" end
   classFile = classFile or WGA.ChatResolveClassFile(name)
   local hex = WGA.ChatClassColorHex(classFile)
+  if name ~= "?" then
+    return string.format("|cff%s|Hplayer:%s|h[%s]|h|r: %s", hex, name, name, tostring(text or ""))
+  end
   return string.format("|cff%s[%s]|r: %s", hex, name, tostring(text or ""))
 end
 
@@ -784,20 +811,23 @@ function WGA.BindChatHyperlinks(frame)
   if frame.SetHyperlinksEnabled then
     pcall(frame.SetHyperlinksEnabled, frame, true)
   end
+  enableFontHyperlinks(frame.msg)
+  enableFontHyperlinks(frame)
   if frame._wgaHyperBound then return end
   frame._wgaHyperBound = true
-  frame:SetScript("OnHyperlinkClick", function(self, link, text, button)
+  if type(frame.SetScript) ~= "function" then return end
+  pcall(frame.SetScript, frame, "OnHyperlinkClick", function(self, link, text, button)
     if type(SetItemRef) == "function" then
       pcall(SetItemRef, link, text, button or "LeftButton", self)
     end
   end)
-  frame:SetScript("OnHyperlinkEnter", function(self, link)
+  pcall(frame.SetScript, frame, "OnHyperlinkEnter", function(self, link)
     if not GameTooltip or type(GameTooltip.SetHyperlink) ~= "function" then return end
     GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
     local ok = pcall(GameTooltip.SetHyperlink, GameTooltip, link)
     if ok then GameTooltip:Show() else GameTooltip:Hide() end
   end)
-  frame:SetScript("OnHyperlinkLeave", function()
+  pcall(frame.SetScript, frame, "OnHyperlinkLeave", function()
     if GameTooltip then GameTooltip:Hide() end
   end)
 end
@@ -806,9 +836,8 @@ function WGA.InitChatStore()
   WGA.ChatEnsureDefaults()
   if eventFrame then return end
   eventFrame = CreateFrame("Frame")
-  eventFrame:RegisterEvent("CHAT_MSG_WHISPER")
-  eventFrame:RegisterEvent("CHAT_MSG_WHISPER_INFORM")
   eventFrame:SetScript("OnEvent", onWhisper)
+  if WGA.ApplyWhisperListen then WGA.ApplyWhisperListen() end
   -- 缓存自己职业色
   if type(UnitClass) == "function" and type(UnitName) == "function" then
     local ok, n = pcall(UnitName, "player")

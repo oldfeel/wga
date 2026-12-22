@@ -7,9 +7,12 @@ local Widgets = WGA.Widgets
 local panel
 local mode = "dungeon"
 local selectedSlotKey
+local selectedDungeonId
 local sortKey
 local sortDesc
 local SLOT_SIDE_W = 148
+local DUNGEON_SIDE_W = 196
+local pickFirstDungeon = false
 local ITEM_ROW_H = 44
 local ITEM_ROW_GAP = 48
 local AH_ROW_H = 26
@@ -36,7 +39,7 @@ local RULE_LINES = {
   "提升 = 候选适配分减去当前穿着。双手按主手加副手整套比较。",
   "数字前的 ≈ 表示估算。权重是近似值，触发效果和部分特效可能没有完全计入。",
   "只列出适配分至少高出 1 分的装备。背包里已有更好的同部位装备时，也不再列出。",
-  "点击列表中的装备，会再核对当前最低一口价，确认后购买。",
+  "请在拍卖行装备提升窗口点击购买。",
 }
 
 local function uiStore()
@@ -51,11 +54,14 @@ local function rememberUpgradePage(open)
   ui.upgrade_panel_open = open and true or false
   ui.upgrade_mode = mode == "ah" and "ah" or "dungeon"
   ui.upgrade_slot = selectedSlotKey
+  ui.upgrade_dungeon = selectedDungeonId
 end
 
 local function setLayoutMode()
   if not panel then return end
   local ah = mode == "ah"
+  local dungeon = mode == "dungeon"
+  local side = ah or dungeon
   local embedded = panel.embedded and true or false
   if panel.back then panel.back:SetShown(not embedded) end
   if panel.dungeonBtn then panel.dungeonBtn:SetShown(not embedded) end
@@ -63,35 +69,61 @@ local function setLayoutMode()
   if panel.helpBtn then panel.helpBtn:SetShown(ah) end
   if panel.refreshBtn then
     panel.refreshBtn:ClearAllPoints()
-    panel.refreshBtn:SetPoint("TOPRIGHT", -8, -8)
-    panel.refreshBtn:SetShown(ah)
+    if not embedded and panel.back and panel.back:IsShown() then
+      panel.refreshBtn:SetPoint("RIGHT", panel.back, "LEFT", -8, 0)
+    else
+      panel.refreshBtn:SetPoint("TOPRIGHT", -12, -8)
+    end
+    panel.refreshBtn:SetShown(ah or dungeon)
   end
   if panel.helpBtn and panel.refreshBtn then
     panel.helpBtn:ClearAllPoints()
     panel.helpBtn:SetPoint("RIGHT", panel.refreshBtn, "LEFT", -6, 0)
   end
+  local sideW = dungeon and DUNGEON_SIDE_W or SLOT_SIDE_W
+  local top = dungeon and -88 or -72
   if panel.slotHost then
     panel.slotHost:ClearAllPoints()
-    panel.slotHost:SetPoint("TOPLEFT", 8, -72)
+    panel.slotHost:SetPoint("TOPLEFT", 8, top)
     panel.slotHost:SetPoint("BOTTOMLEFT", 8, 8)
-    panel.slotHost:SetWidth(SLOT_SIDE_W)
-    panel.slotHost:SetShown(ah)
+    panel.slotHost:SetWidth(sideW)
+    panel.slotHost:SetShown(side)
   end
   if panel.ahHeader then
     panel.ahHeader:ClearAllPoints()
-    if ah and panel.slotHost then
+    if side and panel.slotHost then
       panel.ahHeader:SetPoint("TOPLEFT", panel.slotHost, "TOPRIGHT", 8, 0)
-      panel.ahHeader:SetPoint("TOPRIGHT", -8, -72)
+      panel.ahHeader:SetPoint("TOPRIGHT", -8, top)
     end
-    panel.ahHeader:SetShown(ah)
+    panel.ahHeader:SetShown(side)
+    -- 拍卖行：提升 + 一口价；地下城：提升 + 部位（复用一口价列）
+    if panel.hPrice then
+      panel.hPrice:SetShown(side)
+      if panel.hPrice.label then
+        panel.hPrice.label:SetText(dungeon and "部位" or "一口价")
+      end
+    end
+    if panel.hGain then
+      panel.hGain:ClearAllPoints()
+      if panel.hPrice then
+        panel.hGain:SetPoint("TOPRIGHT", panel.hPrice, "TOPLEFT", -COL_GAP, 0)
+      else
+        panel.hGain:SetPoint("TOPRIGHT", 0, 0)
+      end
+    end
+    if panel.hItem and panel.hGain then
+      panel.hItem:ClearAllPoints()
+      panel.hItem:SetPoint("TOPLEFT", 0, 0)
+      panel.hItem:SetPoint("BOTTOMRIGHT", panel.hGain, "BOTTOMLEFT", -COL_GAP, 0)
+    end
   end
   if panel.list then
     panel.list:ClearAllPoints()
-    if ah and panel.ahHeader then
+    if side and panel.ahHeader then
       panel.list:SetPoint("TOPLEFT", panel.ahHeader, "BOTTOMLEFT", 0, -4)
       panel.list:SetPoint("BOTTOMRIGHT", -8, 8)
     else
-      panel.list:SetPoint("TOPLEFT", 8, -72)
+      panel.list:SetPoint("TOPLEFT", 8, top)
       panel.list:SetPoint("BOTTOMRIGHT", -8, 8)
     end
   end
@@ -212,52 +244,6 @@ local function hideAhCols(line)
   if line.ahPrice then line.ahPrice:Hide() end
 end
 
-local function paintDungeon()
-  local rows = {}
-  panel.hint:SetText("按地下城分组，可提升件数多的在前。客户端没有掉落百分比，所以不按概率排序。只显示蓝色和紫色。")
-  for _, group in ipairs(WGA.UpgradeDungeonList and WGA.UpgradeDungeonList() or {}) do
-    rows[#rows + 1] = { title = string.format("%s（%d）", tostring(group.name), group.count or 0), sub = "地下城", header = true }
-    for _, item in ipairs(group.items or {}) do
-      rows[#rows + 1] = {
-        title = item.link or item.name or "?",
-        sub = string.format("%s · %s", tostring(item.slot_label or item.slot or ""), gainText(item)),
-        icon = item.icon,
-        item = item,
-      }
-    end
-  end
-  if #rows == 0 then
-    panel.empty:SetText("冒险指南里暂时没有可列出的地下城提升。若物品尚未载入，稍后再打开一次。")
-    panel.empty:Show()
-  else
-    panel.empty:Hide()
-  end
-  local listW = (panel.list.child and panel.list.child:GetWidth()) or 520
-  panel.lines = panel.lines or {}
-  for _, line in ipairs(panel.lines) do line:Hide() end
-  for i, row in ipairs(rows) do
-    local line = ensureItemLine(i, listW)
-    line:ClearAllPoints()
-    line:SetPoint("TOPLEFT", 0, -((i - 1) * ITEM_ROW_GAP))
-    line:SetWidth(listW)
-    line.title:SetText(tostring(row.title or ""))
-    line.sub:SetText(tostring(row.sub or ""))
-    if row.header then
-      clearItemIcon(line)
-      bindItemTip(line, nil)
-    else
-      applyItemIcon(line, row.icon)
-      bindItemTip(line, row.item)
-    end
-    hideAhCols(line)
-    if line.sub then line.sub:Show() end
-    if line.SetSelected then line:SetSelected(false) end
-    line:SetScript("OnClick", nil)
-    line:Show()
-  end
-  panel.list:SetContentHeight(math.max(40, #rows * ITEM_ROW_GAP))
-end
-
 local function ahGainText(item)
   local g = tonumber(item and item.gain) or 0
   if g > 0 then return string.format("≈%.0f", g) end
@@ -306,7 +292,13 @@ local function refreshAhHeaders()
     end
   end
   mark(panel.hGain, "gain", "提升")
-  mark(panel.hPrice, "price", "一口价")
+  if mode == "dungeon" then
+    if panel.hPrice and panel.hPrice.label then
+      panel.hPrice.label:SetText("部位")
+    end
+  else
+    mark(panel.hPrice, "price", "一口价")
+  end
 end
 
 local function ensureAhCols(line)
@@ -383,6 +375,284 @@ local function paintAhItems(group)
   panel.list:SetContentHeight(math.max(40, #rows * AH_ROW_GAP))
 end
 
+local function ensureDungeonCols(line)
+  ensureAhCols(line)
+  if line.ahPrice then
+    line.ahPrice:SetJustifyH("RIGHT")
+    line.ahPrice:SetWidth(PRICE_COL_W - 8)
+    line.ahPrice:Show()
+  end
+  if line.ahGain then
+    line.ahGain:Show()
+  end
+end
+
+local function sortDungeonRows(rows)
+  if sortKey ~= "gain" and sortKey ~= "price" then
+    sortKey = "gain"
+    sortDesc = true
+  end
+  table.sort(rows, function(a, b)
+    local av, bv = ahGainValue(a), ahGainValue(b)
+    if av ~= bv then
+      if sortDesc ~= false then return av > bv end
+      return av < bv
+    end
+    return tostring(a.name or "") < tostring(b.name or "")
+  end)
+  return rows
+end
+
+local function paintDungeonSlots(groups)
+  panel.slotLines = panel.slotLines or {}
+  for _, line in ipairs(panel.slotLines) do line:Hide() end
+  local sideW = (panel.slotList.child and panel.slotList.child:GetWidth()) or (DUNGEON_SIDE_W - 16)
+  for i, group in ipairs(groups or {}) do
+    local line = panel.slotLines[i]
+    if not line then
+      line = Widgets:Row(panel.slotList.child, sideW, 22)
+      panel.slotLines[i] = line
+    end
+    local count = tonumber(group.count) or 0
+    local maxGain = tonumber(group.max_gain) or 0
+    local id = tostring(group.id or group.key or "")
+    local scored = group.scored and true or false
+    line:SetHeight(22)
+    line:ClearAllPoints()
+    line:SetPoint("TOPLEFT", 0, -((i - 1) * 24))
+    line:SetWidth(sideW)
+    if line.sub then line.sub:Hide() end
+    if line.title then
+      line.title:ClearAllPoints()
+      line.title:SetPoint("LEFT", 10, 0)
+      line.title:SetPoint("RIGHT", -6, 0)
+      if scored then
+        line.title:SetText(string.format("%s  %d | %d", tostring(group.name or id), count, maxGain))
+      else
+        line.title:SetText(tostring(group.name or id))
+      end
+      if Theme then
+        Theme:ApplyText(line.title, (scored and count > 0) and "text" or "muted")
+      end
+    end
+    if line.SetSelected then line:SetSelected(id ~= "" and id == tostring(selectedDungeonId or "")) end
+    line._dungeonId = id
+    line:SetScript("OnClick", function(self)
+      local pick = self._dungeonId
+      if not pick or pick == "" then return end
+      selectedDungeonId = pick
+      rememberUpgradePage(true)
+      if WGA.RefreshUpgradePanel then WGA.RefreshUpgradePanel() end
+    end)
+    line:Show()
+  end
+  panel.slotList:SetContentHeight(math.max(40, #(groups or {}) * 24))
+end
+
+local function paintDungeonItems(items, busy)
+  local rows = {}
+  for _, item in ipairs(items or {}) do
+    rows[#rows + 1] = item
+  end
+  sortDungeonRows(rows)
+  refreshAhHeaders()
+  if #rows == 0 then
+    if busy then
+      local prog = WGA.UpgradeDungeonProgress and WGA.UpgradeDungeonProgress() or {}
+      local done = tonumber(prog.done) or 0
+      local total = tonumber(prog.total) or 0
+      if total > 0 then
+        panel.empty:SetText(string.format("正在解析 %d/%d…", done, total))
+      else
+        panel.empty:SetText("正在解析该地下城装备…")
+      end
+    else
+      panel.empty:SetText("该地下城暂无对当前穿着有提升的装备。")
+    end
+    panel.empty:Show()
+  else
+    panel.empty:Hide()
+  end
+  local listW = (panel.list.child and panel.list.child:GetWidth()) or 400
+  panel.lines = panel.lines or {}
+  for _, line in ipairs(panel.lines) do line:Hide() end
+  local maxRows = 120
+  local draw = math.min(#rows, maxRows)
+  for i = 1, draw do
+    local item = rows[i]
+    local line = ensureItemLine(i, listW)
+    line:SetHeight(AH_ROW_H)
+    line:ClearAllPoints()
+    line:SetPoint("TOPLEFT", 0, -((i - 1) * AH_ROW_GAP))
+    line:SetWidth(listW)
+    if not line.icon then
+      line.icon = line:CreateTexture(nil, "ARTWORK")
+      line.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    end
+    line.icon:SetSize(18, 18)
+    line.icon:ClearAllPoints()
+    line.icon:SetPoint("LEFT", 8, 0)
+    line.icon:SetTexture(item.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+    line.icon:Show()
+    ensureDungeonCols(line)
+    if line.sub then line.sub:Hide() end
+    if line.title then
+      line.title:ClearAllPoints()
+      line.title:SetPoint("LEFT", line.icon, "RIGHT", 6, 0)
+      line.title:SetPoint("RIGHT", line.ahGain, "LEFT", -6, 0)
+      line.title:SetText(item.link or item.name or "?")
+    end
+    line.ahGain:SetText(ahGainText(item))
+    line.ahPrice:SetText(tostring(item.slot_label or SLOT_LABEL[item.slot_group or item.slot] or item.slot or ""))
+    bindItemTip(line, item)
+    if line.SetSelected then line:SetSelected(false) end
+    line:SetScript("OnClick", nil)
+    line:Show()
+  end
+  if #rows > maxRows then
+    local more = ensureItemLine(draw + 1, listW)
+    more:SetHeight(AH_ROW_H)
+    more:ClearAllPoints()
+    more:SetPoint("TOPLEFT", 0, -(draw * AH_ROW_GAP))
+    more:SetWidth(listW)
+    more.title:SetText(string.format("…其余 %d 条已省略", #rows - maxRows))
+    if more.sub then more.sub:Hide() end
+    clearItemIcon(more)
+    bindItemTip(more, nil)
+    hideAhCols(more)
+    more:SetScript("OnClick", nil)
+    more:Show()
+    draw = draw + 1
+  end
+  panel.list:SetContentHeight(math.max(40, draw * AH_ROW_GAP))
+end
+
+local function dungeonSummaryHint(group)
+  if not group then
+    return "默认读取缓存。需要时点刷新重新扫描。"
+  end
+  local name = tostring(group.name or group.id or "该地下城")
+  if not group.scored then
+    return name .. " 尚无缓存，点刷新后扫描。"
+  end
+  local count = tonumber(group.count) or 0
+  local maxGain = tonumber(group.max_gain) or 0
+  local extra = ""
+  if group.pending then
+    extra = " 部分装备仍在加载。"
+  end
+  if count <= 0 then
+    return string.format("%s暂无对当前穿着有提升的装备。%s该数值为根据职业专精内部估算，仅供参考。", name, extra)
+  end
+  return string.format(
+    "%s至少有 %d 件装备可以提升，预计最高提升数值 %d 点。%s该数值为根据职业专精内部估算，仅供参考。",
+    name, count, maxGain, extra
+  )
+end
+
+local function setDungeonHintFromDiag(diag, prog, group)
+  if not panel or not panel.hint then return end
+  diag = diag or {}
+  prog = prog or {}
+  local busy = diag.busy or diag.pending or prog.busy
+  local scoring = tostring(diag.scoring_id or prog.scoring_id or "")
+  local selectedId = group and tostring(group.id or "") or ""
+  local scanningThis = busy and (not group or not group.scored or scoring == "" or scoring == selectedId)
+  if scanningThis then
+    local label = prog.label or diag.label
+    if not label then
+      local done = tonumber(prog.done or diag.done) or 0
+      local total = tonumber(prog.total or diag.total) or 0
+      if total > 0 then
+        label = string.format("解析装备 %d/%d", done, total)
+      else
+        label = "正在解析当前地下城…"
+      end
+    end
+    local found = tonumber(prog.found or diag.found) or 0
+    if found > 0 then
+      panel.hint:SetText(string.format("%s（已发现提升 %d）", label, found))
+    else
+      panel.hint:SetText(label)
+    end
+  else
+    panel.hint:SetText(dungeonSummaryHint(group))
+  end
+end
+
+function WGA.UpdateUpgradeDungeonProgress(diag)
+  if not panel or mode ~= "dungeon" then return end
+  local group
+  local groups = WGA.UpgradeDungeonGroups and WGA.UpgradeDungeonGroups() or {}
+  for _, g in ipairs(groups) do
+    if tostring(g.id) == tostring(selectedDungeonId or "") then
+      group = g
+      break
+    end
+  end
+  setDungeonHintFromDiag(diag, nil, group)
+end
+
+local function paintDungeon()
+  local groups = WGA.UpgradeDungeonGroups and WGA.UpgradeDungeonGroups() or {}
+  local diag = WGA.UpgradeDungeonDiag and WGA.UpgradeDungeonDiag() or {}
+  local prog = WGA.UpgradeDungeonProgress and WGA.UpgradeDungeonProgress() or {}
+  local busy = (WGA.UpgradeDungeonBusy and WGA.UpgradeDungeonBusy()) or diag.busy or diag.pending or prog.busy
+
+  if #groups == 0 then
+    for _, line in ipairs(panel.slotLines or {}) do line:Hide() end
+    for _, line in ipairs(panel.lines or {}) do line:Hide() end
+    if diag.no_data then
+      panel.empty:SetText("没有地下城掉落目录（UpgradeDungeonData）。")
+    else
+      panel.empty:SetText("当前等级附近没有可列的地下城。")
+    end
+    panel.empty:Show()
+    refreshAhHeaders()
+    setDungeonHintFromDiag(diag, prog, nil)
+    return
+  end
+
+  if pickFirstDungeon or not selectedDungeonId then
+    selectedDungeonId = groups[1] and groups[1].id or nil
+    pickFirstDungeon = false
+  else
+    local found = false
+    for _, g in ipairs(groups) do
+      if tostring(g.id) == tostring(selectedDungeonId) then
+        found = true
+        break
+      end
+    end
+    if not found then
+      selectedDungeonId = groups[1] and groups[1].id or nil
+    end
+  end
+  rememberUpgradePage(true)
+  paintDungeonSlots(groups)
+
+  local items = {}
+  if selectedDungeonId and WGA.UpgradeDungeonItems then
+    items = WGA.UpgradeDungeonItems(selectedDungeonId) or {}
+  end
+  groups = WGA.UpgradeDungeonGroups and WGA.UpgradeDungeonGroups() or groups
+  paintDungeonSlots(groups)
+  busy = (WGA.UpgradeDungeonBusy and WGA.UpgradeDungeonBusy()) or false
+  diag = WGA.UpgradeDungeonDiag and WGA.UpgradeDungeonDiag() or diag
+  prog = WGA.UpgradeDungeonProgress and WGA.UpgradeDungeonProgress() or prog
+  local selected
+  for _, g in ipairs(groups) do
+    if tostring(g.id) == tostring(selectedDungeonId or "") then
+      selected = g
+      break
+    end
+  end
+  setDungeonHintFromDiag(diag, prog, selected)
+  local scoring = tostring(diag.scoring_id or prog.scoring_id or "")
+  local selectedBusy = busy and (not selected or not selected.scored or scoring == "" or scoring == tostring(selectedDungeonId or ""))
+  paintDungeonItems(items, selectedBusy)
+end
+
 local function raiseProgressOverlay()
   if not panel or not panel.progressHost then return end
   local host = panel.progressHost
@@ -422,7 +692,7 @@ local function setAhProgress(prog)
       tostring(prog.detail or "已完成的部位会先列出来")
     ))
   else
-    panel.hint:SetText("按部件搜索可用装备，点击装备可购买")
+    panel.hint:SetText("按部件搜索可用装备，请在拍卖行装备提升窗口点击购买")
   end
 end
 
@@ -543,11 +813,17 @@ local function paint()
     paintAhPage()
   else
     if panel.progressHost then panel.progressHost:Hide() end
+    if sortKey ~= "gain" then
+      sortKey = "gain"
+      sortDesc = true
+    elseif sortDesc == nil then
+      sortDesc = true
+    end
     paintDungeon()
   end
   if panel.dungeonBtn then panel.dungeonBtn:SetSelected(mode == "dungeon") end
   if panel.ahBtn then panel.ahBtn:SetSelected(mode == "ah") end
-  if panel.refreshBtn then panel.refreshBtn:SetShown(mode == "ah") end
+  if panel.refreshBtn then panel.refreshBtn:SetShown(mode == "ah" or mode == "dungeon") end
   if panel.helpBtn then panel.helpBtn:SetShown(mode == "ah") end
 end
 
@@ -575,14 +851,18 @@ local function ensureUpgradePanel(host)
     p:EnableMouse(true)
     if p.SetPropagateMouseMotion then pcall(p.SetPropagateMouseMotion, p, false) end
     if p.SetPropagateMouseClicks then pcall(p.SetPropagateMouseClicks, p, false) end
-    local back = Widgets:Button(p, "返回装备", 84, 22)
-    back:SetPoint("TOPLEFT", 8, -8)
+    local back = Widgets:Button(p, "返回装备", 88, 24)
+    back:SetPoint("TOPRIGHT", -12, -8)
+    if back.SetContained then back:SetContained(true) end
     back:SetScript("OnClick", function() WGA.HideUpgradePanel(true) end)
     p.back = back
     p.dungeonBtn = Widgets:Button(p, "地下城", 72, 22)
-    p.dungeonBtn:SetPoint("LEFT", back, "RIGHT", 8, 0)
+    p.dungeonBtn:SetPoint("TOPLEFT", 8, -8)
     p.dungeonBtn:SetScript("OnClick", function()
       mode = "dungeon"
+      sortKey = "gain"
+      sortDesc = true
+      pickFirstDungeon = true
       rememberUpgradePage(true)
       paint()
     end)
@@ -590,6 +870,7 @@ local function ensureUpgradePanel(host)
     p.ahBtn:SetPoint("LEFT", p.dungeonBtn, "RIGHT", 6, 0)
     p.ahBtn:SetScript("OnClick", function()
       mode = "ah"
+      if WGA.UpgradeAbortDungeon then WGA.UpgradeAbortDungeon() end
       rememberUpgradePage(true)
       paint()
     end)
@@ -605,8 +886,14 @@ local function ensureUpgradePanel(host)
       p.refreshBtn.label:SetPoint("RIGHT", -6, 0)
       p.refreshBtn.label:SetJustifyH("LEFT")
     end
-    p.refreshBtn:SetPoint("TOPRIGHT", -8, -8)
+    p.refreshBtn:SetPoint("RIGHT", back, "LEFT", -8, 0)
     p.refreshBtn:SetScript("OnClick", function()
+      if mode == "dungeon" then
+        if panel.hint then panel.hint:SetText("正在刷新地下城装备…") end
+        if WGA.UpgradeDungeonRefresh then WGA.UpgradeDungeonRefresh() end
+        paint()
+        return
+      end
       mode = "ah"
       if panel.hint then panel.hint:SetText("正在扫描拍卖行…") end
       if WGA.UpgradeAHRefresh then WGA.UpgradeAHRefresh() end
@@ -781,6 +1068,13 @@ function WGA.ShowUpgradePanel()
   if ui and type(ui.upgrade_slot) == "string" and ui.upgrade_slot ~= "" then
     selectedSlotKey = ui.upgrade_slot
   end
+  if mode == "dungeon" then
+    pickFirstDungeon = true
+    selectedDungeonId = nil
+    sortKey = sortKey or "gain"
+    if sortKey ~= "gain" and sortKey ~= "price" then sortKey = "gain" end
+    if sortDesc == nil then sortDesc = true end
+  end
   panel:Show()
   if panel.Raise then panel:Raise() end
   rememberUpgradePage(true)
@@ -813,7 +1107,13 @@ function WGA.IsUpgradePanelVisible()
   return panel:IsShown() and true or false
 end
 
+function WGA.IsUpgradeDungeonMode()
+  return mode == "dungeon"
+end
+
 function WGA.HideUpgradePanel(forget)
+  -- 切页/刷新时 abort 会打断扫描并导致同一本从头重来；仅显式关闭时中止
+  if forget and WGA.UpgradeAbortDungeon then WGA.UpgradeAbortDungeon() end
   if panel then
     hideItemTip(nil)
     if panel.progressHost then panel.progressHost:Hide() end
@@ -823,5 +1123,12 @@ function WGA.HideUpgradePanel(forget)
 end
 
 function WGA.RefreshUpgradePanel()
+  -- 地下城正在切片扫描时禁止全量重绘，避免超时后定时器丢失、同一本反复重开
+  if WGA.UpgradeDungeonBusy and WGA.UpgradeDungeonBusy() then
+    if WGA.UpdateUpgradeDungeonProgress and WGA.UpgradeDungeonDiag then
+      pcall(WGA.UpdateUpgradeDungeonProgress, WGA.UpgradeDungeonDiag())
+    end
+    return
+  end
   if WGA.IsUpgradePanelVisible and WGA.IsUpgradePanelVisible() then paint() end
 end

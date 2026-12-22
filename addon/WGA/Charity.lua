@@ -530,6 +530,8 @@ function WGA.InitCharity()
   end)
   if C_Timer and C_Timer.NewTicker then
     ticker = C_Timer.NewTicker(HEARTBEAT, function()
+      local c = db()
+      if not c.enabled then return end
       pcall(WGA.CharityHeartbeat)
       if WGA.RefreshCharityPanel then pcall(WGA.RefreshCharityPanel) end
     end)

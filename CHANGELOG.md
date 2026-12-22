@@ -1,3 +1,10 @@
+1.1.33
+
+- Gear upgrades: the dungeon tab lists recommended instances with upgrade count and estimated max gain, such as `18 | 56`. Results load from cache; Refresh rescans. Opening the page selects the first dungeon. The hint names the selected dungeon and states that the estimate follows class and spec.
+- Gear upgrades: shields are listed only for classes that can use them. The character-page auction list tells you to buy from the auction-house upgrade tab. Back to gear sits at the top right, matching the gear-upgrade button.
+- Characters: switching in from another tab opens character details. Reopening the addon restores the last upgrade page.
+- Chat: right-click a name for wga target and guild invite under Other Options. The popup can target, trade, and use class charity actions. Mages can trade water and bread stacks, cast Arcane Intellect, and open city portals.
+
 1.1.32
 
 - Gear upgrades: scoring and slot counts run only while the character-page upgrade panel or the auction-house upgrade tab is visible. Bag and item updates while that page is closed are applied the next time it opens, so fighting and looting no longer rescan every saved upgrade.

@@ -364,6 +364,11 @@ local function refreshConfig()
   if p.hideMini then
     p.hideMini:SetChecked(ensureDB().hide and true or false)
   end
+  if p.bgChecks and WGA.BgOn then
+    for key, row in pairs(p.bgChecks) do
+      row:SetChecked(WGA.BgOn(key) and true or false)
+    end
+  end
   if p.skinButtons then
     local cur = Theme and Theme.skin or "dark"
     for id, btn in pairs(p.skinButtons) do
@@ -735,6 +740,33 @@ function WGA.MountSettingsPanel(parent)
   end)
   p.hideMini = hideRow
 
+  pageSeparator(generalPage, -142)
+  pageSection(generalPage, "窗口关闭后", -154)
+  local bgHint = Widgets:Text(generalPage, "small",
+    "默认关闭。关闭后，只有打开对应页面时才做这些事。打开开关后，即使窗口没显示也会继续。公益值班仍在公益设置里，默认也是关。", "muted")
+  bgHint:SetPoint("TOPLEFT", 0, -172)
+  bgHint:SetPoint("TOPRIGHT", 0, -172)
+  bgHint:SetJustifyH("LEFT")
+  if bgHint.SetWordWrap then bgHint:SetWordWrap(true) end
+  p.bgChecks = {}
+  local bgRows = {
+    { "snapshot", "有变化后自动保存快照" },
+    { "upgrade", "继续计算装备提升" },
+    { "orders", "继续接收附魔订单" },
+    { "whisper", "继续记录私聊" },
+    { "activity", "继续记录活动频道" },
+  }
+  for i = 1, #bgRows do
+    local spec = bgRows[i]
+    local row = Widgets:Check(generalPage, spec[2])
+    row:SetPoint("TOPLEFT", 0, -208 - (i - 1) * 28)
+    row:SetOnClick(function(self)
+      if WGA.SetBg then WGA.SetBg(spec[1], self:GetChecked() and true or false) end
+      refreshConfig()
+    end)
+    p.bgChecks[spec[1]] = row
+  end
+
   local aboutPage = makePage("about")
   pageTitle(aboutPage, "关于")
   local aboutScroll = Widgets:ScrollArea(aboutPage, 400, 400)
@@ -791,7 +823,11 @@ function WGA.MountSettingsPanel(parent)
   local autoRow = Widgets:Check(charPage, "有变化后自动保存")
   autoRow:SetPoint("TOPLEFT", 0, -64)
   autoRow:SetOnClick(function(self)
-    if WGA.SetAutoEnabled then WGA.SetAutoEnabled(self:GetChecked()) end
+    if WGA.SetBg then
+      WGA.SetBg("snapshot", self:GetChecked() and true or false)
+    elseif WGA.SetAutoEnabled then
+      WGA.SetAutoEnabled(self:GetChecked())
+    end
     refreshConfig()
   end)
   p.autoCheck = autoRow
@@ -866,6 +902,7 @@ local charsPanel
 local charsUiRefreshing = false
 local selectChar
 local pendingSelfSelect = false
+local charsEnterMode = "keep" -- restore: 重开窗口恢复提升页；details: 从其它页签进入看详情；keep: 就地刷新保持当前页
 local selectSnapTab
 local rebuildSnapTabs
 
@@ -1643,6 +1680,7 @@ local function refreshCharsPanel()
       end
       selectChar(nil)
       charsUiRefreshing = false
+      charsEnterMode = "keep"
       if WGA.HideUpgradePanel then WGA.HideUpgradePanel(false) end
       return
     end
@@ -1661,6 +1699,7 @@ local function refreshCharsPanel()
     selectChar(nil)
     if p.sideList then p.sideList:SetContentHeight(1) end
     charsUiRefreshing = false
+    charsEnterMode = "keep"
     if WGA.HideUpgradePanel then WGA.HideUpgradePanel(false) end
     return
   end
@@ -1723,9 +1762,19 @@ local function refreshCharsPanel()
   end
   selectChar(picked or first)
   charsUiRefreshing = false
-  local viewingSelf = p._charInfo and p._charInfo.is_self and true or false
-  if viewingSelf and WGA.RestoreUpgradePanel then
-    pcall(WGA.RestoreUpgradePanel)
+  local enter = charsEnterMode
+  charsEnterMode = "keep"
+  if enter == "restore" then
+    -- 关窗前停在提升页：重开插件后回到上次页面
+    local restored = WGA.RestoreUpgradePanel and WGA.RestoreUpgradePanel()
+    if not restored and WGA.HideUpgradePanel then
+      WGA.HideUpgradePanel(false)
+    end
+  elseif enter == "details" then
+    -- 从其它页签进入角色页：固定看角色详情
+    if WGA.HideUpgradePanel then WGA.HideUpgradePanel(true) end
+  elseif WGA.IsUpgradePanelVisible and WGA.IsUpgradePanelVisible() then
+    if WGA.RefreshUpgradePanel then WGA.RefreshUpgradePanel() end
   elseif WGA.HideUpgradePanel then
     WGA.HideUpgradePanel(false)
   end
@@ -2188,6 +2237,15 @@ end
 --- 下一次刷新角色页时默认选中当前登录角色（切页/重开窗口用；就地刷新不要调用）
 function WGA.SelectCharsSelfNext()
   pendingSelfSelect = true
+end
+
+--- restore=重开窗口时恢复上次提升页；details=从其它页签进入时看角色详情
+function WGA.PrepareCharsEnter(mode)
+  if mode == "restore" or mode == "details" then
+    charsEnterMode = mode
+  else
+    charsEnterMode = "keep"
+  end
 end
 
 function WGA.RefreshCharsPanel()

@@ -1756,10 +1756,13 @@ end
 
 local function refreshMarkers()
   -- 隐藏状态由 updateMarker 决定（无候选部位会保持隐藏），这里不能跳过已隐藏的标记
+  -- 主窗关掉后标记自己可能仍是 Show，要用 IsVisible 判断，避免物品信息事件在后台反复刷新
   for _, m in ipairs(markers) do
-    if m._selfView then
+    local host = m.GetParent and m:GetParent()
+    local visible = host and ((host.IsVisible and host:IsVisible()) or (not host.IsVisible and host:IsShown()))
+    if m._selfView and visible then
       updateMarker(m)
-    else
+    elseif not m._selfView then
       m:Hide()
     end
   end
@@ -1771,7 +1774,8 @@ local pickerRepaintPending = false
 --- 仅当有行的物品名还没加载时才重绘，避免普通物品提示也触发重建
 local function repaintPickerSoon()
   local p = picker
-  if not p or not p:IsShown() or not p._slot then return end
+  local pickerVisible = p and ((p.IsVisible and p:IsVisible()) or (not p.IsVisible and p:IsShown()))
+  if not pickerVisible or not p._slot then return end
   local needs = false
   for _, row in ipairs(pickerRows) do
     if row._needsItemInfo then

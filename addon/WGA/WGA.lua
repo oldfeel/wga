@@ -6,7 +6,7 @@
 
 local ADDON_NAME = ...
 WGA = WGA or {}
-WGA.VERSION = "1.1.32"
+WGA.VERSION = "1.1.33"
 
 local DEFAULT_AUTO_MINUTES = 2
 local MIN_AUTO_MINUTES = 1
@@ -81,8 +81,25 @@ local function defaults()
     end
   end
   WGADB.disclaimer_seen = WGADB.disclaimer_seen or false
+  if type(WGADB.bg) ~= "table" then
+    WGADB.bg = {}
+  end
+  -- 窗口关闭后的后台工作：默认关闭，打开对应页面时仍照常运行
+  if WGADB.bg.upgrade == nil then WGADB.bg.upgrade = false end
+  if WGADB.bg.orders == nil then WGADB.bg.orders = false end
+  if WGADB.bg.whisper == nil then WGADB.bg.whisper = false end
+  if WGADB.bg.activity == nil then WGADB.bg.activity = false end
+  -- 一次性改默认：已保存的自动快照也先关掉，需要时再在设置里打开
+  if WGADB.bg_defaults_v1 ~= true then
+    WGADB.auto_save = false
+    WGADB.bg.upgrade = false
+    WGADB.bg.orders = false
+    WGADB.bg.whisper = false
+    WGADB.bg.activity = false
+    WGADB.bg_defaults_v1 = true
+  end
   if WGADB.auto_save == nil then
-    WGADB.auto_save = true
+    WGADB.auto_save = false
   end
   if type(WGADB.auto_interval_min) ~= "number" then
     WGADB.auto_interval_min = DEFAULT_AUTO_MINUTES
@@ -429,6 +446,55 @@ local function startAuto()
   end
 end
 
+--- 后台开关。snapshot 对应已有的自动保存。
+function WGA.BgOn(key)
+  defaults()
+  if key == "snapshot" then
+    return WGADB.auto_save and true or false
+  end
+  return WGADB.bg and WGADB.bg[key] == true
+end
+
+--- 对应页面正显示，或该后台开关已打开
+function WGA.BgLive(key)
+  if WGA.BgOn(key) then return true end
+  if key == "upgrade" then
+    if WGA.IsUpgradePanelVisible and WGA.IsUpgradePanelVisible() then return true end
+    if WGA.IsUpgradeAHNativeVisible and WGA.IsUpgradeAHNativeVisible() then return true end
+    return false
+  end
+  if key == "orders" then
+    return WGA.IsMainTabVisible and WGA.IsMainTabVisible("orders") or false
+  end
+  if key == "whisper" then
+    return WGA.IsMainTabVisible and WGA.IsMainTabVisible("chat") or false
+  end
+  if key == "activity" then
+    return WGA.IsMainTabVisible and WGA.IsMainTabVisible("guild") or false
+  end
+  return false
+end
+
+function WGA.ApplyBgListeners()
+  if WGA.ApplyEnchantListen then pcall(WGA.ApplyEnchantListen) end
+  if WGA.ApplyWhisperListen then pcall(WGA.ApplyWhisperListen) end
+  if WGA.ApplyActivityListen then pcall(WGA.ApplyActivityListen) end
+end
+
+function WGA.SetBg(key, on)
+  defaults()
+  on = on and true or false
+  if key == "snapshot" then
+    WGA.SetAutoEnabled(on)
+    return
+  end
+  if key ~= "upgrade" and key ~= "orders" and key ~= "whisper" and key ~= "activity" then
+    return
+  end
+  WGADB.bg[key] = on
+  WGA.ApplyBgListeners()
+end
+
 local DIRTY_EVENTS = {
   "PLAYER_EQUIPMENT_CHANGED",
   "PLAYER_AVG_ITEM_LEVEL_UPDATE",
@@ -461,11 +527,13 @@ frame:SetScript("OnEvent", function(_, event, arg1)
     if WGA.InitGuildScope then pcall(WGA.InitGuildScope) end
     if WGA.InitActivity then pcall(WGA.InitActivity) end
     if WGA.InitChatStore then pcall(WGA.InitChatStore) end
+    if WGA.InitChatTrade then pcall(WGA.InitChatTrade) end
     if WGA.InitEnchantOrders then pcall(WGA.InitEnchantOrders) end
     if WGA.InitCharity then pcall(WGA.InitCharity) end
     if WGA.InitUpgrade then pcall(WGA.InitUpgrade) end
     if WGA.InitLfgUI then pcall(WGA.InitLfgUI) end
     if WGA.InitActivityUI then pcall(WGA.InitActivityUI) end
+    if WGA.ApplyBgListeners then pcall(WGA.ApplyBgListeners) end
     markDirty("login")
     startAuto()
     if WGA.InitUI then
@@ -540,13 +608,21 @@ SlashCmdList["WGA"] = function(msg)
     print("|cff33ff99WGA|r /wga enchant — 切到「角色」页签的装备格附魔标记（help 查看调试与测试模式）")
     print("|cff33ff99WGA|r /wga minimap — 重置并显示小地图按钮")
     print("|cff33ff99WGA|r /wga upgrade log [条数] — 打印拍卖行提升处理日志")
+    print("|cff33ff99WGA|r /wga upgrade dungeon [条数] — 打印地下城解析日志")
     print("|cff33ff99WGA|r /wga export — 打印最近 JSON")
     return
   end
   if msg == "upgrade" or msg:match("^upgrade%s") then
     local arg = msg:match("^upgrade%s*(.*)$") or ""
     arg = arg:match("^%s*(.-)%s*$") or ""
-    if arg == "" or arg == "log" or arg:match("^log%s") then
+    if arg == "dungeon" or arg:match("^dungeon%s") then
+      local n = arg:match("^dungeon%s+(%d+)$")
+      if WGA.UpgradeDungeonLogDump then
+        WGA.UpgradeDungeonLogDump(n)
+      else
+        print("|cffff6666WGA|r 装备提升模块未加载")
+      end
+    elseif arg == "" or arg == "log" or arg:match("^log%s") then
       local n = arg:match("^log%s+(%d+)$")
       if WGA.UpgradeAHLogDump then
         WGA.UpgradeAHLogDump(n)
@@ -554,7 +630,7 @@ SlashCmdList["WGA"] = function(msg)
         print("|cffff6666WGA|r 装备提升模块未加载")
       end
     else
-      print("|cff33ff99WGA|r 用法：/wga upgrade log [条数]")
+      print("|cff33ff99WGA|r 用法：/wga upgrade log|dungeon [条数]")
     end
     return
   end

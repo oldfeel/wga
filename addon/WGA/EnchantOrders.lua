@@ -636,6 +636,7 @@ end
 --- @param source string 来源频道显示名
 --- @param public boolean 是否来自公开频道
 local function processChat(text, author, isTest, source, public)
+  if WGA.BgLive and not WGA.BgLive("orders") then return end
   local body = plainString(text)
   local who = plainString(author)
   if not body or not who then
@@ -1375,11 +1376,8 @@ end
 local function ensureListener()  if listenerFrame then return end
   if type(CreateFrame) ~= "function" then return end
   listenerFrame = CreateFrame("Frame")
-  listenerFrame:RegisterEvent("CHAT_MSG_GUILD")
-  listenerFrame:RegisterEvent("CHAT_MSG_SAY")
-  listenerFrame:RegisterEvent("CHAT_MSG_YELL")
-  listenerFrame:RegisterEvent("CHAT_MSG_CHANNEL")
   listenerFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+  if WGA.ApplyEnchantListen then WGA.ApplyEnchantListen() end
   listenerFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
     if event == "CHAT_MSG_GUILD" then
       local ok, err = pcall(processChat, arg1, arg2, false, "公会", false)
@@ -1435,10 +1433,25 @@ local function ensureListener()  if listenerFrame then return end
   end
 end
 
+function WGA.ApplyEnchantListen()
+  if not listenerFrame then return end
+  local live = true
+  if WGA.BgLive then live = WGA.BgLive("orders") and true or false end
+  local events = { "CHAT_MSG_GUILD", "CHAT_MSG_SAY", "CHAT_MSG_YELL", "CHAT_MSG_CHANNEL" }
+  for i = 1, #events do
+    if live then
+      pcall(listenerFrame.RegisterEvent, listenerFrame, events[i])
+    else
+      pcall(listenerFrame.UnregisterEvent, listenerFrame, events[i])
+    end
+  end
+end
+
 function WGA.InitEnchantOrders()
   WGA.EnchantEnsureDB()
   WGA.EnchantInitOrderSeq()
   ensureListener()
+  if WGA.ApplyEnchantListen then WGA.ApplyEnchantListen() end
   WGA.EnchantTick()
   notifyRefresh()
   if C_Timer and C_Timer.After then

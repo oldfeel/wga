@@ -35,7 +35,21 @@ local STAT_ALIAS = {
   ITEM_MOD_DEFENSE_SKILL_RATING = "DEFENSE",
 }
 
-local cache = { at = 0, dungeon = nil, ah = nil, ahGroups = nil, ahReady = false, ahBlock = nil, ahRescoreWait = false, ahLiveSlots = {}, ahLiveCounts = {}, ahLiveStale = false }
+local cache = {
+  at = 0,
+  dungeon = nil,
+  dungeonAt = 0,
+  dungeonTtl = 20,
+  dungeonDiag = nil,
+  ah = nil,
+  ahGroups = nil,
+  ahReady = false,
+  ahBlock = nil,
+  ahRescoreWait = false,
+  ahLiveSlots = {},
+  ahLiveCounts = {},
+  ahLiveStale = false,
+}
 local scheduleAhCountRefresh
 local clearLiveSlotCache
 local upgradePageShown
@@ -49,6 +63,16 @@ local AH_PAGE_SIZE = 50
 local AH_MAX_PAGES = 20
 local AH_QUERY_TIMEOUT = 12
 local AH_QUALITY_MIN = 2
+local DUNGEON_SLICE_ITEMS = 4
+local DUNGEON_SLICE_GAP = 0.05
+-- 扫描中途禁止全量 paint（会卡死/重开同一本）；只更新 hint
+local dungeonJob
+local dungeonJobToken = 0
+local scheduleDungeonRefresh
+local ensureDungeonCatalogMeta
+local dungeonLog
+local upgradeCharKey
+local dungeonScoreCache = {}
 
 local EQUIPLOC_TO_GROUP = {
   INVTYPE_HEAD = "HEAD", INVTYPE_NECK = "NECK", INVTYPE_SHOULDER = "SHOULDER",
@@ -59,6 +83,49 @@ local EQUIPLOC_TO_GROUP = {
   INVTYPE_WEAPONOFFHAND = "OFFHAND", INVTYPE_SHIELD = "OFFHAND",
   INVTYPE_HOLDABLE = "OFFHAND", INVTYPE_RANGED = "RELIC", INVTYPE_RANGEDRIGHT = "RELIC",
   INVTYPE_RELIC = "RELIC", INVTYPE_FINGER = "FINGER", INVTYPE_TRINKET = "TRINKET",
+  INVTYPE_THROWN = "RELIC",
+}
+
+local SLOT_GROUP_LABEL_EARLY = {
+  HEAD = "头部", NECK = "颈部", SHOULDER = "肩部", BACK = "背部", CHEST = "胸部",
+  WRIST = "手腕", HANDS = "手", WAIST = "腰部", LEGS = "腿部", FEET = "脚",
+  FINGER = "手指", FINGER1 = "手指", FINGER2 = "手指",
+  TRINKET = "饰品", TRINKET1 = "饰品", TRINKET2 = "饰品",
+  MAINHAND = "主手", TWOHAND = "双手", OFFHAND = "副手", RELIC = "远程",
+}
+
+local function slotLabelOf(slot)
+  if not slot then return "" end
+  return SLOT_GROUP_LABEL_EARLY[slot] or tostring(slot)
+end
+
+-- 物品预解析缓存：名字/部位/属性/适配分，避免地下城反复 GetItemInfo
+local itemParseCache = {}
+-- 身上装备按部位缓存；装备变更只脏对应部位
+local wornSlotCache = {}
+local wornSlotDirty = {}
+-- 背包底线变更时，已解析的掉落只需重比分，不必重解析
+local dungeonBaselineDirty = false
+local scheduleDungeonSlotRescore
+local INV_SLOT_TO_GROUPS = {
+  [1] = { "HEAD" },
+  [2] = { "NECK" },
+  [3] = { "SHOULDER" },
+  [5] = { "CHEST" },
+  [6] = { "WAIST" },
+  [7] = { "LEGS" },
+  [8] = { "FEET" },
+  [9] = { "WRIST" },
+  [10] = { "HANDS" },
+  [11] = { "FINGER" },
+  [12] = { "FINGER" },
+  [13] = { "TRINKET" },
+  [14] = { "TRINKET" },
+  [15] = { "BACK" },
+  -- 主手/副手会影响双手整套比较
+  [16] = { "MAINHAND", "TWOHAND", "OFFHAND" },
+  [17] = { "OFFHAND", "TWOHAND", "MAINHAND" },
+  [18] = { "RELIC" },
 }
 
 local function playerLevel()
@@ -552,11 +619,16 @@ local SLOT_ID = {
   TRINKET2 = 14, MAINHAND = 16, OFFHAND = 17, RELIC = 18,
 }
 
-local function equipped(slot)
+local function readEquippedSlot(slot)
   local id = SLOT_ID[slot]
   if not id or not GetInventoryItemLink then return nil end
   local link = GetInventoryItemLink("player", id)
-  if not link then return { name = nil, score = 0, ilvl = 0, gs = 0, empty = true, ready = true } end
+  if not link then
+    return {
+      name = nil, score = 0, ilvl = 0, gs = 0, empty = true, ready = true,
+      id = nil, link = nil, quality = nil, equipLoc = nil, stats = {},
+    }
+  end
   local itemId = GetInventoryItemID and GetInventoryItemID("player", id) or nil
   if not itemId then itemId = tonumber(tostring(link):match("item:(%d+)")) end
   if itemId and C_Item and C_Item.RequestLoadItemDataByID then
@@ -587,10 +659,69 @@ local function equipped(slot)
     quality = quality,
     equipLoc = equipLoc,
     link = link,
+    id = itemId,
+    stats = stats or {},
     empty = false,
     ready = ready and true or false,
   }
 end
+
+local function markWornSlotsDirty(groups)
+  if not groups then
+    wornSlotDirty = { ALL = true }
+    wornSlotCache = {}
+    return
+  end
+  for _, g in ipairs(groups) do
+    wornSlotDirty[g] = true
+    wornSlotCache[g] = nil
+    -- FINGER/TRINKET 用编号槽
+    if g == "FINGER" then
+      wornSlotDirty.FINGER1 = true
+      wornSlotDirty.FINGER2 = true
+      wornSlotCache.FINGER1 = nil
+      wornSlotCache.FINGER2 = nil
+    elseif g == "TRINKET" then
+      wornSlotDirty.TRINKET1 = true
+      wornSlotDirty.TRINKET2 = true
+      wornSlotCache.TRINKET1 = nil
+      wornSlotCache.TRINKET2 = nil
+    elseif g == "MAINHAND" or g == "OFFHAND" or g == "TWOHAND" then
+      wornSlotDirty.MAINHAND = true
+      wornSlotDirty.OFFHAND = true
+      wornSlotCache.MAINHAND = nil
+      wornSlotCache.OFFHAND = nil
+    end
+  end
+end
+
+local function equipped(slot)
+  if wornSlotDirty.ALL then
+    wornSlotCache = {}
+    wornSlotDirty = {}
+  end
+  if wornSlotCache[slot] and not wornSlotDirty[slot] then
+    return wornSlotCache[slot]
+  end
+  local row = readEquippedSlot(slot)
+  wornSlotCache[slot] = row
+  wornSlotDirty[slot] = nil
+  return row
+end
+
+local function clearItemParseScores()
+  -- 等级/专精变了：适配分与 usable 门槛要重算
+  itemParseCache = {}
+end
+
+local function slotGroupOfEquipLoc(equipLoc)
+  if type(equipLoc) ~= "string" or equipLoc == "" then return nil end
+  if equipLoc == "INVTYPE_THROWN" then return "RELIC" end
+  return EQUIPLOC_TO_GROUP[equipLoc]
+end
+
+local ensureParsedItem
+local considerParsed
 
 local function worseSlot(a, b)
   local ea, eb = equipped(a), equipped(b)
@@ -600,14 +731,15 @@ local function worseSlot(a, b)
   return b, eb
 end
 
-local function usable(info)
+local function usable(info, forAh)
   if not info or not info.name then return false end
   local q = tonumber(info.quality) or 0
   -- 绿/蓝/紫；白灰材料在无部位时也会被 slot 过滤掉
   if q < 2 or q > 4 then return false end
   local req = tonumber(info.req) or 0
   if req > playerLevel() then return false end
-  if req > 0 and req < ahMinLevel() then return false end
+  -- 拍卖行才限「当前等级减 10」；地下城冒险指南不过这条
+  if forAh and req > 0 and req < ahMinLevel() then return false end
   -- 不用 IsUsableItem：Forever 上对未入包的装绑常误判 false，会把提升全滤掉
   return true
 end
@@ -665,12 +797,15 @@ local function containerItemLink(bag, slot)
   return nil
 end
 
+local scheduleBagCacheRefresh
+
 local function markBagCacheDirty()
   bagCache.dirty = true
   clearLiveSlotCache()
 end
 
 local function rebuildBagCache()
+  -- 已扫过且未脏：直接用内存结果，不重扫
   if not bagCache.dirty and bagCache.ready then return true end
   local best, rings, trinkets = {}, {}, {}
   local pending = false
@@ -718,9 +853,74 @@ local function rebuildBagCache()
   bagCache.rings = rings
   bagCache.trinkets = trinkets
   bagCache.ready = true
-  bagCache.dirty = pending
+  -- 未加载完只记 pending，绝不能 dirty=pending，否则每次比分都重扫背包
+  bagCache.dirty = false
   bagCache.pending = pending
+  if pending and scheduleBagCacheRefresh then
+    scheduleBagCacheRefresh(0.6)
+  end
   return true
+end
+
+scheduleBagCacheRefresh = function(delay)
+  if bagCache.refreshPending then return end
+  bagCache.refreshPending = true
+  local function go()
+    bagCache.refreshPending = false
+    if not bagCache.pending then return end
+    -- 页面没开、也没开后台计算：只记脏，等打开再扫
+    if not upgradePageShown() and not (WGA.BgOn and WGA.BgOn("upgrade")) then
+      bagCache.dirty = true
+      return
+    end
+    -- 拍卖行/地下城打分进行中：不要后台再插队重扫背包
+    if ahJob or dungeonJob then return end
+    bagCache.dirty = true
+    rebuildBagCache()
+  end
+  delay = tonumber(delay) or 0.6
+  if C_Timer and C_Timer.After then
+    C_Timer.After(math.max(0.1, delay), go)
+  else
+    go()
+  end
+end
+
+local BAG_READY_MAX_TRIES = 10
+local BAG_READY_GAP = 0.3
+
+--- 先把背包底线扫进内存（可多等几帧加载），再跑拍卖行/地下城比分
+local function whenBagReady(cb, opts)
+  opts = opts or {}
+  local tries = tonumber(opts.tries) or 0
+  if opts.force or bagCache.dirty or not bagCache.ready then
+    bagCache.dirty = true
+  end
+  rebuildBagCache()
+  if (not bagCache.pending) or tries >= BAG_READY_MAX_TRIES then
+    bagCache.gateReady = true
+    if type(cb) == "function" then
+      pcall(cb, bagCache.pending and true or false, tries)
+    end
+    return
+  end
+  bagCache.gateReady = false
+  if type(opts.onWait) == "function" then
+    pcall(opts.onWait, tries + 1, BAG_READY_MAX_TRIES)
+  end
+  if C_Timer and C_Timer.After then
+    C_Timer.After(BAG_READY_GAP, function()
+      bagCache.dirty = true
+      whenBagReady(cb, {
+        tries = tries + 1,
+        onWait = opts.onWait,
+        force = false,
+      })
+    end)
+  else
+    bagCache.dirty = true
+    whenBagReady(cb, { tries = tries + 1, onWait = opts.onWait })
+  end
 end
 
 local function secondBest(scores)
@@ -789,9 +989,15 @@ local function upgradeAgainst(info, slot)
     quality = quality or q
     equipLoc = equipLoc or loc
   end
-  local stats, statsReady = statsFor(info.link, info.id)
-  if not statsReady then return nil, "loading" end
-  local score = specScore(stats)
+  local score = tonumber(info.score)
+  if not score then
+    local stats, statsReady = info.stats, true
+    if type(stats) ~= "table" or not next(stats) then
+      stats, statsReady = statsFor(info.link, info.id)
+    end
+    if not statsReady then return nil, "loading" end
+    score = specScore(stats)
+  end
   if score <= 0 then return nil end
   local base = worn and (worn.score or 0) or 0
   local wornIlvl = worn and tonumber(worn.ilvl) or 0
@@ -817,6 +1023,9 @@ local function upgradeAgainst(info, slot)
   local ilvlGain = itemIlvl - wornIlvl
   local gain = score - base
   if gain >= 1 then
+    local group = info.slotGroup or slotGroupOfEquipLoc(equipLoc) or slot
+    if group == "FINGER1" or group == "FINGER2" then group = "FINGER" end
+    if group == "TRINKET1" or group == "TRINKET2" then group = "TRINKET" end
     return {
       id = info.id,
       name = info.name,
@@ -824,6 +1033,8 @@ local function upgradeAgainst(info, slot)
       icon = itemIcon(info.id),
       quality = quality or info.quality,
       slot = slot,
+      slot_group = group,
+      slot_label = slotLabelOf(group or slot),
       score = score,
       gain = gain,
       ilvl = itemIlvl,
@@ -837,7 +1048,8 @@ local function consider(id, source)
   local info = itemInfo(id)
   -- 客户端尚未缓存物品数据：调用方应重试，不能当「不是提升」丢掉
   if not info or not info.name then return nil, "loading" end
-  if not usable(info) then return nil, "usable" end
+  local forAh = source == "拍卖行"
+  if not usable(info, forAh) then return nil, "usable" end
   local equipLoc = info.equipLoc
   if type(equipLoc) ~= "string" or equipLoc == "" or equipLoc == "INVTYPE_NON_EQUIP" then
     -- 名字到了但部位未到，再等几帧
@@ -881,6 +1093,123 @@ local function consider(id, source)
   return nil, "gain"
 end
 
+ensureParsedItem = function(id)
+  id = tonumber(id)
+  if not id or id <= 0 then return nil, "bad" end
+  local cached = itemParseCache[id]
+  if cached and cached.ready then
+    if not cached.reject and cached.equipLoc and classWeaponOk and not classWeaponOk(id, cached.equipLoc) then
+      cached.reject = "usable"
+    end
+    if not cached.reject and cached.slotGroup and classArmorOk and not classArmorOk(id, cached.slotGroup) then
+      cached.reject = "usable"
+    end
+    return cached
+  end
+  if C_Item and C_Item.RequestLoadItemDataByID then
+    pcall(C_Item.RequestLoadItemDataByID, id)
+  end
+  local info = itemInfo(id)
+  if not info or not info.name then
+    return nil, "loading"
+  end
+  local equipLoc = info.equipLoc
+  if type(equipLoc) ~= "string" or equipLoc == "" or equipLoc == "INVTYPE_NON_EQUIP" then
+    return nil, "loading"
+  end
+  local stats, statsReady = statsFor(info.link, id)
+  if not statsReady then return nil, "loading" end
+  local slotGroup = slotGroupOfEquipLoc(equipLoc)
+  if not slotGroup then
+    itemParseCache[id] = {
+      id = id, ready = true, reject = "slot",
+      name = info.name, link = info.link, equipLoc = equipLoc,
+    }
+    return itemParseCache[id]
+  end
+  if not usable(info, false) then
+    itemParseCache[id] = {
+      id = id, ready = true, reject = "usable",
+      name = info.name, link = info.link, quality = info.quality,
+      ilvl = info.ilvl, req = info.req, equipLoc = equipLoc, slotGroup = slotGroup,
+    }
+    return itemParseCache[id]
+  end
+  local armorSlot = slotGroup
+  if slotGroup == "FINGER" then armorSlot = "FINGER1"
+  elseif slotGroup == "TRINKET" then armorSlot = "TRINKET1"
+  end
+  if classArmorOk and not classArmorOk(id, armorSlot) then
+    itemParseCache[id] = {
+      id = id, ready = true, reject = "usable",
+      name = info.name, link = info.link, quality = info.quality,
+      ilvl = info.ilvl, req = info.req, equipLoc = equipLoc, slotGroup = slotGroup,
+    }
+    return itemParseCache[id]
+  end
+  if classWeaponOk and not classWeaponOk(id, equipLoc) then
+    itemParseCache[id] = {
+      id = id, ready = true, reject = "usable",
+      name = info.name, link = info.link, quality = info.quality,
+      ilvl = info.ilvl, req = info.req, equipLoc = equipLoc, slotGroup = slotGroup,
+    }
+    return itemParseCache[id]
+  end
+  local score = specScore(stats)
+  local parsed = {
+    id = id,
+    ready = true,
+    reject = nil,
+    name = info.name,
+    link = info.link,
+    quality = info.quality,
+    ilvl = info.ilvl,
+    req = info.req,
+    equipLoc = equipLoc,
+    slotGroup = slotGroup,
+    stats = stats,
+    score = score,
+    icon = itemIcon(id),
+  }
+  itemParseCache[id] = parsed
+  return parsed
+end
+
+--- 用预解析结果比分；身上底线仍走 equipped / bag 缓存
+considerParsed = function(parsed, source)
+  if not parsed then return nil, "bad" end
+  if not parsed.ready then return nil, "loading" end
+  if not parsed.reject and parsed.equipLoc and classWeaponOk and not classWeaponOk(parsed.id, parsed.equipLoc) then
+    parsed.reject = "usable"
+  end
+  if not parsed.reject and parsed.slotGroup and classArmorOk and not classArmorOk(parsed.id, parsed.slotGroup) then
+    parsed.reject = "usable"
+  end
+  if parsed.reject then return nil, parsed.reject end
+  local slot
+  local equipLoc = parsed.equipLoc
+  if equipLoc == "INVTYPE_FINGER" then
+    slot = worseSlot("FINGER1", "FINGER2")
+  elseif equipLoc == "INVTYPE_TRINKET" then
+    slot = worseSlot("TRINKET1", "TRINKET2")
+  else
+    slot = parsed.slotGroup
+  end
+  if not slot then return nil, "slot" end
+  local up, why = upgradeAgainst(parsed, slot)
+  if why == "loading" then return nil, "loading" end
+  if up then
+    up.source = source
+    up.slot_group = parsed.slotGroup or slotGroupOfEquipLoc(equipLoc) or slot
+    if up.slot_group == "FINGER1" or up.slot_group == "FINGER2" then up.slot_group = "FINGER" end
+    if up.slot_group == "TRINKET1" or up.slot_group == "TRINKET2" then up.slot_group = "TRINKET" end
+    up.slot_label = up.slot_label or slotLabelOf(up.slot_group or slot)
+    up.icon = up.icon or parsed.icon
+    return up
+  end
+  return nil, "gain"
+end
+
 local function itemIdFromLink(link)
   if type(link) ~= "string" then return nil end
   return tonumber(link:match("item:(%d+)"))
@@ -899,6 +1228,11 @@ local function lootItemId(index)
   if EJ_GetLootInfoByIndex then
     local ok, a, b, c, d, e, f = pcall(EJ_GetLootInfoByIndex, index)
     if ok then
+      if type(a) == "table" then
+        local id = tonumber(a.itemID or a.itemId)
+        if id then return id end
+        return itemIdFromLink(a.link or a.itemLink)
+      end
       -- 新接口第一项是物品 ID；经典接口第五项是物品 ID，第六项是链接
       if type(a) == "number" and a > 100 then return a end
       if type(e) == "number" and e > 0 then return e end
@@ -909,61 +1243,1272 @@ local function lootItemId(index)
   return nil
 end
 
-function WGA.UpgradeDungeonList()
-  if cache.dungeon and (GetTime() - cache.at) < 20 then return cache.dungeon end
-  local groups = {}
-  if not EJ_GetInstanceByIndex then
-    cache.dungeon = groups
-    return groups
+local function ensureEncounterJournal()
+  if type(EncounterJournal_LoadUI) == "function" then
+    pcall(EncounterJournal_LoadUI)
   end
-  local tiers = 1
-  if EJ_GetNumTiers then tiers = math.max(1, tonumber(EJ_GetNumTiers()) or 1) end
-  local seenInst = {}
-  for tier = 1, tiers do
-    if EJ_SelectTier then pcall(EJ_SelectTier, tier) end
-    local i = 1
-    while i < 80 do
-      local instanceID, name = EJ_GetInstanceByIndex(i, false)
-      if not instanceID then break end
-      if not seenInst[instanceID] then
-        seenInst[instanceID] = true
-        pcall(EJ_SelectInstance, instanceID)
-        local ups = {}
-        local seen = {}
-        local e = 1
-        while e < 30 do
-          local encName, _, encounterID = EJ_GetEncounterInfoByIndex(e, instanceID)
-          if not encName then break end
-          if EJ_SelectEncounter and encounterID then pcall(EJ_SelectEncounter, encounterID) end
-          local nLoot = (EJ_GetNumLoot and EJ_GetNumLoot()) or 0
-          for li = 1, nLoot do
-            local itemID = lootItemId(li)
-            if itemID and not seen[itemID] then
-              seen[itemID] = true
-              local up = consider(itemID, name)
-              if up then ups[#ups + 1] = up end
-            end
-          end
-          e = e + 1
-        end
-        if #ups > 0 then
-          table.sort(ups, function(a, b)
-            if a.gain ~= b.gain then return a.gain > b.gain end
-            return (a.ilvl or 0) > (b.ilvl or 0)
-          end)
-          groups[#groups + 1] = { name = name, id = instanceID, items = ups, count = #ups }
-        end
+  if C_AddOns and C_AddOns.LoadAddOn then
+    pcall(C_AddOns.LoadAddOn, "Blizzard_EncounterJournal")
+  elseif LoadAddOn then
+    pcall(LoadAddOn, "Blizzard_EncounterJournal")
+  end
+  return type(EJ_GetInstanceByIndex) == "function"
+end
+
+local function applyEjLootFilter()
+  if EJ_ResetLootFilter then pcall(EJ_ResetLootFilter) end
+  if EJ_SetSlotFilter then pcall(EJ_SetSlotFilter, 0) end
+  if EJ_SetLootFilter and UnitClass then
+    local _, _, classId = UnitClass("player")
+    if classId then pcall(EJ_SetLootFilter, classId, 0) end
+  end
+end
+
+-- 收集当前选中实例/首领的掉落；返回是否仍有物品在加载
+local function harvestEjLoot(ups, seen, sourceName)
+  local pending = false
+  local nLoot = (EJ_GetNumLoot and EJ_GetNumLoot()) or 0
+  for li = 1, nLoot do
+    local itemID = lootItemId(li)
+    if itemID and not seen[itemID] then
+      seen[itemID] = true
+      if C_Item and C_Item.RequestLoadItemDataByID then
+        pcall(C_Item.RequestLoadItemDataByID, itemID)
       end
-      i = i + 1
+      local up, reason = consider(itemID, sourceName)
+      if up then
+        ups[#ups + 1] = up
+      elseif reason == "loading" then
+        pending = true
+      end
     end
   end
+  return pending
+end
+
+function WGA.UpgradeDungeonDiag()
+  return cache.dungeonDiag or {}
+end
+
+--- 与寻求组队一致：角色等级必须落在推荐段内（lv ∈ [min, max]）
+local function dungeonLevelOk(d)
+  local pl = playerLevel()
+  local amin = tonumber(d.level_min or d.levelMin) or 1
+  local amax = tonumber(d.level_max or d.levelMax) or 60
+  if amin > amax then amin, amax = amax, amin end
+  return pl >= amin and pl <= amax
+end
+
+--- 寻求组队可见地下城 ID；厄运等合并项匹配升级目录分翼 ID（dire-maul → dire-maul-east）
+local function activityRecommendedIdSet()
+  local set = {}
+  if type(WGA.VisibleActivityDungeons) ~= "function" then return set end
+  local list = WGA.VisibleActivityDungeons(false)
+  for _, d in ipairs(list or {}) do
+    local id = d and d.id and tostring(d.id) or nil
+    if id and id ~= "" then set[id] = true end
+  end
+  return set
+end
+
+local function upgradeIdAllowed(upgradeId, activityIds)
+  upgradeId = tostring(upgradeId or "")
+  if upgradeId == "" then return false end
+  if not activityIds or not next(activityIds) then return false end
+  if activityIds[upgradeId] then return true end
+  for aid in pairs(activityIds) do
+    if upgradeId:sub(1, #aid + 1) == aid .. "-" then
+      return true
+    end
+  end
+  return false
+end
+
+local function abortDungeonJob()
+  local id = dungeonJob and dungeonJob.id
+  dungeonJobToken = dungeonJobToken + 1
+  dungeonJob = nil
+  cache.dungeonBusy = false
+  -- 中途停下时清掉 scanning，否则重新打开会一直当成还在扫
+  if id and cache.dungeonLive and cache.dungeonLive[id] then
+    cache.dungeonLive[id].scanning = false
+  end
+end
+
+local function dungeonItemIds(d)
+  local items, seen = {}, {}
+  for _, raw in ipairs((d and d.items) or {}) do
+    local id = tonumber(raw)
+    if id and not seen[id] then
+      seen[id] = true
+      items[#items + 1] = id
+    end
+  end
+  return items
+end
+
+ensureDungeonCatalogMeta = function()
+  local pl = playerLevel()
+  if cache.dungeonMetaLevel and cache.dungeonMetaLevel ~= pl then
+    cache.dungeonStaleMeta = true
+  end
+  if cache.dungeonMeta and not cache.dungeonStaleMeta then return cache.dungeonMeta end
+  local meta = {}
+  local catalog = WGA.UPGRADE_DUNGEON_LOOT
+  local list = catalog and catalog.dungeons
+  local activityIds = activityRecommendedIdSet()
+  local useActivity = next(activityIds) ~= nil
+  if type(list) == "table" then
+    for _, d in ipairs(list) do
+      if type(d) == "table" and d.id then
+        local ok = useActivity and upgradeIdAllowed(d.id, activityIds) or dungeonLevelOk(d)
+        if ok then
+          local ids = dungeonItemIds(d)
+          if #ids > 0 then
+            meta[#meta + 1] = {
+              id = tostring(d.id),
+              name = d.name or d.name_en or d.id,
+              level_min = d.level_min,
+              level_max = d.level_max,
+              item_ids = ids,
+            }
+          end
+        end
+      end
+    end
+  end
+  cache.dungeonMeta = meta
+  cache.dungeonMetaLevel = pl
+  cache.dungeonStaleMeta = false
+  return meta
+end
+
+local function sortDungeonGroups(groups)
   table.sort(groups, function(a, b)
-    if a.count ~= b.count then return a.count > b.count end
+    local ca = tonumber(a.count) or 0
+    local cb = tonumber(b.count) or 0
+    if ca ~= cb then return ca > cb end
     return tostring(a.name) < tostring(b.name)
   end)
-  cache.dungeon = groups
-  cache.at = GetTime()
   return groups
+end
+
+local function dungeonLiveUpsFromById(byId)
+  local ups = {}
+  for _, row in pairs(byId or {}) do
+    if type(row) == "table" and row.id then
+      ups[#ups + 1] = row
+    end
+  end
+  table.sort(ups, function(a, b)
+    if a.gain ~= b.gain then return a.gain > b.gain end
+    return (a.ilvl or 0) > (b.ilvl or 0)
+  end)
+  return ups
+end
+
+local function rememberDungeonLive(id, patch)
+  id = tostring(id or "")
+  if id == "" then return end
+  cache.dungeonLive = cache.dungeonLive or {}
+  local live = cache.dungeonLive[id] or { byId = {}, items = {} }
+  if patch.items then live.items = patch.items end
+  if patch.byId then live.byId = patch.byId end
+  if patch.pending ~= nil then live.pending = patch.pending and true or false end
+  if patch.done ~= nil then live.done = tonumber(patch.done) or 0 end
+  if patch.total ~= nil then live.total = tonumber(patch.total) or 0 end
+  if patch.parsed ~= nil then live.parsed = patch.parsed and true or false end
+  if patch.scanning ~= nil then live.scanning = patch.scanning and true or false end
+  if patch.loadTries ~= nil then live.loadTries = tonumber(patch.loadTries) or 0 end
+  live.count = #(live.items or {})
+  local best = {}
+  local fingers, trinkets = {}, {}
+  for _, row in ipairs(live.items or {}) do
+    local g = math.floor((tonumber(row.gain) or 0) + 0.5)
+    local group = row.slot_group or row.slot
+    if group == "FINGER" or group == "FINGER1" or group == "FINGER2" then
+      fingers[#fingers + 1] = row
+    elseif group == "TRINKET" or group == "TRINKET1" or group == "TRINKET2" then
+      trinkets[#trinkets + 1] = row
+    elseif group and g > (best[group] or 0) then
+      best[group] = g
+    end
+  end
+  local function dualGain(rows, slotA, slotB)
+    if #rows == 0 then return 0 end
+    table.sort(rows, function(a, b)
+      return (tonumber(a.score) or 0) > (tonumber(b.score) or 0)
+    end)
+    local first = math.floor((tonumber(rows[1].gain) or 0) + 0.5)
+    if first < 1 then first = 0 end
+    local second = rows[2]
+    if not second then return first end
+    local wornA, wornB = equipped(slotA), equipped(slotB)
+    local scoreA = (wornA and not wornA.empty and tonumber(wornA.score)) or 0
+    local scoreB = (wornB and not wornB.empty and tonumber(wornB.score)) or 0
+    local better = math.max(scoreA, scoreB)
+    local extra = math.floor((tonumber(second.score) or 0) - better + 0.5)
+    if extra < 1 then extra = 0 end
+    return first + extra
+  end
+  -- 双手与主手+副手互斥，只取更高的一套
+  local weapon = math.max((best.MAINHAND or 0) + (best.OFFHAND or 0), best.TWOHAND or 0)
+  local maxGain = weapon + dualGain(fingers, "FINGER1", "FINGER2") + dualGain(trinkets, "TRINKET1", "TRINKET2")
+  for group, g in pairs(best) do
+    if group ~= "MAINHAND" and group ~= "OFFHAND" and group ~= "TWOHAND" then
+      maxGain = maxGain + g
+    end
+  end
+  live.maxGain = maxGain
+  cache.dungeonLive[id] = live
+  return live
+end
+
+local function buildDungeonGroups()
+  local groups = {}
+  local live = cache.dungeonLive or {}
+  for _, d in ipairs(ensureDungeonCatalogMeta()) do
+    local hit = live[d.id]
+    local count = hit and (tonumber(hit.count) or #(hit.items or {})) or 0
+    local maxGain = hit and (tonumber(hit.maxGain) or 0) or 0
+    local pending = hit and hit.pending
+    groups[#groups + 1] = {
+      id = d.id,
+      key = d.id,
+      name = d.name,
+      count = count,
+      max_gain = maxGain,
+      pending = pending and true or false,
+      -- 已解析出结果就显示件数；pending 只表示还有装备没加载完
+      scored = hit ~= nil and hit.parsed and true or false,
+      level_min = d.level_min,
+      level_max = d.level_max,
+    }
+  end
+  return sortDungeonGroups(groups)
+end
+
+local function setDungeonProgress(diag)
+  cache.dungeonDiag = diag or cache.dungeonDiag or {}
+  cache.dungeonDiag.instances = #(cache.dungeonMeta or {})
+  cache.dungeonDiag.source = "catalog"
+  cache.dungeonDiag.busy = cache.dungeonBusy and true or false
+  cache.dungeonDiag.pending = cache.dungeonBusy and true or false
+end
+
+local function publishDungeonUi()
+  cache.dungeonGroups = buildDungeonGroups()
+  setDungeonProgress(cache.dungeonDiag)
+  if WGA.RefreshUpgradePanel then pcall(WGA.RefreshUpgradePanel) end
+end
+
+local function findDungeonMeta(id)
+  id = tostring(id or "")
+  for _, d in ipairs(ensureDungeonCatalogMeta()) do
+    if d.id == id then return d end
+  end
+  return nil
+end
+
+local function normalizeDirtyMap(dirtyGroups)
+  local dirtyMap = {}
+  if not dirtyGroups or dirtyGroups.ALL then
+    dirtyMap.ALL = true
+    return dirtyMap
+  end
+  if dirtyGroups[1] then
+    for _, g in ipairs(dirtyGroups) do
+      if type(g) == "string" then dirtyMap[g] = true end
+    end
+  else
+    for k, v in pairs(dirtyGroups) do
+      if type(k) == "string" and v then dirtyMap[k] = true end
+    end
+  end
+  if not next(dirtyMap) then dirtyMap.ALL = true end
+  return dirtyMap
+end
+
+local function slotGroupMatches(slotGroup, dirtyMap)
+  if not slotGroup or not dirtyMap then return false end
+  if dirtyMap.ALL then return true end
+  if dirtyMap[slotGroup] then return true end
+  if slotGroup == "FINGER1" or slotGroup == "FINGER2" then return dirtyMap.FINGER and true or false end
+  if slotGroup == "TRINKET1" or slotGroup == "TRINKET2" then return dirtyMap.TRINKET and true or false end
+  return false
+end
+
+local function mergeDirtyGroups(a, b)
+  if not a then return b end
+  if not b then return a end
+  local ma, mb = normalizeDirtyMap(a), normalizeDirtyMap(b)
+  if ma.ALL or mb.ALL then return { ALL = true } end
+  local out, seen = {}, {}
+  for k in pairs(ma) do
+    if not seen[k] then seen[k] = true; out[#out + 1] = k end
+  end
+  for k in pairs(mb) do
+    if not seen[k] then seen[k] = true; out[#out + 1] = k end
+  end
+  return out
+end
+
+-- 装备/背包变了：用已解析缓存只重比对应部位，不重跑 GetItemInfo
+local function rescoreDungeonFromParse(dungeonId, dirtyGroups)
+  local dirtyMap = normalizeDirtyMap(dirtyGroups)
+  local meta = findDungeonMeta(dungeonId)
+  if not meta then return false end
+  local live = cache.dungeonLive and cache.dungeonLive[dungeonId]
+  if not live or not live.parsed or type(live.byId) ~= "table" then
+    return false
+  end
+  local byId = live.byId
+  local pendingLoad = false
+  for _, itemID in ipairs(meta.item_ids or {}) do
+    local parsed = itemParseCache[itemID]
+    if not parsed or not parsed.ready then
+      -- 没解析到的条目保留上次结论，避免整本被当成没缓存
+      pendingLoad = true
+      if C_Item and C_Item.RequestLoadItemDataByID then
+        pcall(C_Item.RequestLoadItemDataByID, itemID)
+      end
+    elseif parsed.reject then
+      byId[itemID] = false
+    elseif slotGroupMatches(parsed.slotGroup, dirtyMap) then
+      local up, reason = considerParsed(parsed, meta.name)
+      if up then
+        byId[itemID] = up
+      elseif reason == "loading" then
+        pendingLoad = true
+      else
+        byId[itemID] = false
+      end
+    end
+  end
+  local ups = dungeonLiveUpsFromById(byId)
+  rememberDungeonLive(dungeonId, {
+    byId = byId,
+    items = ups,
+    pending = pendingLoad,
+    parsed = true,
+    done = live.total or #meta.item_ids,
+    total = live.total or #meta.item_ids,
+  })
+  return true
+end
+
+local function rescoreAllDungeonsFromParse(dirtyGroups)
+  local any = false
+  for id, live in pairs(cache.dungeonLive or {}) do
+    if live and live.parsed then
+      if rescoreDungeonFromParse(id, dirtyGroups) then any = true end
+    end
+  end
+  dungeonBaselineDirty = false
+  cache.dungeonStaleSlots = nil
+  if any then
+    cache.dungeonAt = (GetTime and GetTime()) or 0
+    cache.dungeonDiag = cache.dungeonDiag or {}
+    cache.dungeonDiag.busy = false
+    cache.dungeonDiag.pending = false
+    cache.dungeonDiag.label = nil
+    if dungeonScoreCache.scheduleSave then dungeonScoreCache.scheduleSave() end
+    publishDungeonUi()
+  end
+  return any
+end
+
+scheduleDungeonSlotRescore = function(delay, dirtyGroups)
+  cache.dungeonSlotRescoreGroups = mergeDirtyGroups(cache.dungeonSlotRescoreGroups, dirtyGroups or { ALL = true })
+  if not upgradePageShown() and not (WGA.BgOn and WGA.BgOn("upgrade")) then
+    cache.dungeonLiveStale = true
+    cache.dungeonStaleSlots = mergeDirtyGroups(cache.dungeonStaleSlots, cache.dungeonSlotRescoreGroups)
+    cache.dungeonSlotRescoreGroups = nil
+    dungeonBaselineDirty = true
+    return
+  end
+  if cache.dungeonSlotRescorePending then return end
+  cache.dungeonSlotRescorePending = true
+  local function go()
+    cache.dungeonSlotRescorePending = false
+    local groups = cache.dungeonSlotRescoreGroups
+    cache.dungeonSlotRescoreGroups = nil
+    if not upgradePageShown() and not (WGA.BgOn and WGA.BgOn("upgrade")) then
+      cache.dungeonLiveStale = true
+      cache.dungeonStaleSlots = mergeDirtyGroups(cache.dungeonStaleSlots, groups)
+      dungeonBaselineDirty = true
+      return
+    end
+    if dungeonJob then
+      dungeonBaselineDirty = true
+      cache.dungeonStaleSlots = mergeDirtyGroups(cache.dungeonStaleSlots, groups)
+      return
+    end
+    if not rescoreAllDungeonsFromParse(groups) then
+      local id = cache.selectedDungeonId
+      -- 没有解析缓存时继续展示已保存结果，等用户点刷新再扫
+      if id and cache.dungeonScanAll and scheduleDungeonRefresh then
+        scheduleDungeonRefresh(0.05, id)
+      end
+    end
+  end
+  delay = tonumber(delay) or 0.05
+  if C_Timer and C_Timer.After then
+    C_Timer.After(math.max(0, delay), go)
+  else
+    go()
+  end
+end
+
+local scheduleIdleDungeonParse
+
+-- 只解析+打分一本地下城；解析结果进 itemParseCache，比分结果进 dungeonLive.byId
+local function startDungeonScoreJob(dungeonId, opts)
+  opts = opts or {}
+  local meta = findDungeonMeta(dungeonId)
+  if not meta then return false end
+  if dungeonJob and dungeonJob.id == meta.id and not opts.force then
+    return true
+  end
+  -- 选中本优先：可打断后台扫其他本
+  if dungeonJob and dungeonJob.background and not opts.background then
+    abortDungeonJob()
+  elseif dungeonJob and not opts.force then
+    return false
+  end
+  -- 已有解析结果但还有未加载：只补那几件，不要整本重扫
+  if not opts.force and not opts.retryOnly then
+    local livePending = cache.dungeonLive and cache.dungeonLive[meta.id]
+    if livePending and livePending.parsed and livePending.pending then
+      opts.retryOnly = true
+    end
+  end
+  -- 已完整解析过且只是底线脏：快路径重比分
+  if not opts.force and not opts.retryOnly then
+    local live = cache.dungeonLive and cache.dungeonLive[meta.id]
+    if live and live.parsed and not live.pending and not cache.dungeonStale then
+      if dungeonBaselineDirty or cache.dungeonStaleSlots then
+        rescoreDungeonFromParse(meta.id, cache.dungeonStaleSlots or { ALL = true })
+        dungeonBaselineDirty = false
+        cache.dungeonStaleSlots = nil
+        publishDungeonUi()
+      end
+      return true
+    end
+  end
+  abortDungeonJob()
+  dungeonJobToken = dungeonJobToken + 1
+  local token = dungeonJobToken
+  local prev = cache.dungeonLive and cache.dungeonLive[meta.id]
+  local byId = {}
+  if prev and type(prev.byId) == "table" and not opts.force then
+    for k, v in pairs(prev.byId) do byId[k] = v end
+  end
+  local itemList = meta.item_ids
+  if opts.retryOnly and not opts.force then
+    local only = {}
+    for _, itemID in ipairs(meta.item_ids or {}) do
+      -- nil=未处理/未加载；false/table=已有结论，跳过
+      if byId[itemID] == nil then
+        only[#only + 1] = itemID
+      end
+    end
+    itemList = only
+    if #itemList == 0 then
+      if prev then
+        rememberDungeonLive(meta.id, {
+          pending = false,
+          parsed = true,
+          items = prev.items or dungeonLiveUpsFromById(byId),
+          byId = byId,
+        })
+      end
+      if scheduleIdleDungeonParse then scheduleIdleDungeonParse() end
+      return true
+    end
+  end
+  local job = {
+    token = token,
+    id = meta.id,
+    name = meta.name,
+    items = itemList,
+    index = 1,
+    byId = byId,
+    pendingLoad = false,
+    mode = opts.retryOnly and "retry" or "parse",
+    background = opts.background and true or false,
+    catalogTotal = #(meta.item_ids or {}),
+  }
+  dungeonJob = job
+  cache.dungeonBusy = true
+  cache.dungeonDiag = {
+    no_data = false,
+    source = "catalog",
+    instances = #(cache.dungeonMeta or {}),
+    loot = job.catalogTotal,
+    total = #job.items,
+    done = 0,
+    pending = true,
+    busy = true,
+    scoring_id = meta.id,
+    label = string.format("%s %s 0/%d", opts.background and "后台" or "解析", tostring(meta.name), #job.items),
+  }
+  rememberDungeonLive(meta.id, {
+    byId = byId,
+    items = (prev and prev.items) or {},
+    pending = true,
+    parsed = prev and prev.parsed or false,
+    scanning = true,
+    done = 0,
+    total = job.catalogTotal,
+  })
+  job.reasons = { loading = 0, usable = 0, slot = 0, gain = 0, bad = 0, up = 0 }
+  job.waitingBag = true
+  if dungeonLog then
+    dungeonLog("start", string.format("%s%s %d 件%s",
+      opts.background and "后台" or "",
+      tostring(meta.name),
+      #job.items,
+      opts.retryOnly and "（补扫未加载）" or ""), true)
+  end
+  -- 开扫时只轻量刷 hint，避免全量 paint 打断本轮切片
+  if WGA.UpdateUpgradeDungeonProgress then
+    pcall(WGA.UpdateUpgradeDungeonProgress, cache.dungeonDiag)
+  end
+
+  local function publishProgress()
+    local done = math.min(job.index - 1, #job.items)
+    local ups = dungeonLiveUpsFromById(job.byId)
+    rememberDungeonLive(job.id, {
+      byId = job.byId,
+      items = ups,
+      pending = true,
+      -- 扫描中保持 scanning，勿把 parsed 打成 false，否则空闲队列会当「未扫过」重开
+      scanning = true,
+      done = done,
+      total = job.catalogTotal or #job.items,
+    })
+    local r = job.reasons or {}
+    cache.dungeonDiag = {
+      no_data = false,
+      source = "catalog",
+      instances = #(cache.dungeonMeta or {}),
+      loot = job.catalogTotal or #job.items,
+      total = job.catalogTotal or #job.items,
+      done = done,
+      pending = true,
+      busy = true,
+      found = #ups,
+      scoring_id = job.id,
+      label = string.format("解析装备 %d/%d", done, job.catalogTotal or #job.items),
+      reasons = {
+        loading = r.loading or 0,
+        usable = r.usable or 0,
+        slot = r.slot or 0,
+        gain = r.gain or 0,
+        up = r.up or 0,
+      },
+    }
+    if WGA.UpdateUpgradeDungeonProgress then
+      pcall(WGA.UpdateUpgradeDungeonProgress, cache.dungeonDiag)
+    end
+  end
+
+  local function finishJob()
+    local ups = dungeonLiveUpsFromById(job.byId)
+    dungeonJob = nil
+    cache.dungeonBusy = false
+    local prevLive = cache.dungeonLive and cache.dungeonLive[job.id]
+    local loadTries = (prevLive and tonumber(prevLive.loadTries) or 0) + (job.pendingLoad and 1 or 0)
+    local stillPending = job.pendingLoad and loadTries < 3
+    local catalogTotal = job.catalogTotal or #job.items
+    rememberDungeonLive(job.id, {
+      byId = job.byId,
+      items = ups,
+      pending = stillPending,
+      parsed = true,
+      scanning = false,
+      done = catalogTotal,
+      total = catalogTotal,
+      loadTries = loadTries,
+    })
+    local r = job.reasons or {}
+    local summary = string.format(
+      "%s 完成，提升 %d | 未加载%d 不可用%d 无部位%d 无增益%d",
+      tostring(job.name), #ups,
+      r.loading or 0, r.usable or 0, r.slot or 0, r.gain or 0
+    )
+    cache.dungeonDiag = {
+      no_data = false,
+      source = "catalog",
+      instances = #(cache.dungeonMeta or {}),
+      loot = catalogTotal,
+      total = catalogTotal,
+      done = catalogTotal,
+      pending = stillPending,
+      busy = false,
+      found = #ups,
+      scoring_id = job.id,
+      label = stillPending and string.format("补扫未加载… %d 件提升", #ups) or summary,
+      reasons = {
+        loading = r.loading or 0,
+        usable = r.usable or 0,
+        slot = r.slot or 0,
+        gain = r.gain or 0,
+        up = r.up or 0,
+      },
+    }
+    cache.dungeonAt = (GetTime and GetTime()) or 0
+    if dungeonLog then dungeonLog("done", summary, true) end
+    if dungeonScoreCache.scheduleSave then dungeonScoreCache.scheduleSave() end
+    publishDungeonUi()
+    -- 一本扫完就轮下一本；未加载的留到全部本过完再统一补扫，禁止本本夹背包/死磕同一本
+    if cache.dungeonStaleSlots then
+      local slots = cache.dungeonStaleSlots
+      cache.dungeonStaleSlots = nil
+      scheduleDungeonSlotRescore(0.05, slots)
+    elseif cache.dungeonStale and scheduleDungeonRefresh then
+      local again = cache.dungeonStaleId
+      cache.dungeonStale = false
+      cache.dungeonStaleId = nil
+      scheduleDungeonRefresh(0.2, again, { retryOnly = true })
+    elseif scheduleIdleDungeonParse then
+      scheduleIdleDungeonParse()
+    end
+  end
+
+  local function step()
+    if token ~= dungeonJobToken or dungeonJob ~= job then return end
+    if not upgradePageShown() then
+      abortDungeonJob()
+      return
+    end
+    if WGA.IsUpgradeDungeonMode and not WGA.IsUpgradeDungeonMode() then
+      abortDungeonJob()
+      return
+    end
+    local ok, err = pcall(function()
+      local sliced = 0
+      while job.index <= #job.items and sliced < DUNGEON_SLICE_ITEMS do
+        local itemID = job.items[job.index]
+        job.index = job.index + 1
+        sliced = sliced + 1
+        local parsed, reason = ensureParsedItem(itemID)
+        if not parsed then
+          if reason == "loading" then
+            job.pendingLoad = true
+            job.reasons.loading = (job.reasons.loading or 0) + 1
+          else
+            job.reasons.bad = (job.reasons.bad or 0) + 1
+          end
+        else
+          local up, why = considerParsed(parsed, job.name)
+          if up then
+            job.byId[itemID] = up
+            job.reasons.up = (job.reasons.up or 0) + 1
+          elseif why == "loading" then
+            job.pendingLoad = true
+            job.reasons.loading = (job.reasons.loading or 0) + 1
+            itemParseCache[itemID] = nil
+          else
+            job.byId[itemID] = false
+            local key = why or "gain"
+            if key ~= "usable" and key ~= "slot" and key ~= "gain" and key ~= "bad" then
+              key = "gain"
+            end
+            job.reasons[key] = (job.reasons[key] or 0) + 1
+          end
+        end
+      end
+    end)
+    if not ok and dungeonLog then
+      dungeonLog("error", "解析切片超时/报错: " .. tostring(err), true)
+    end
+    -- 先排下一片再刷进度，避免全量 UI 超时导致定时器没挂上、同一本从头重来
+    local more = job.index <= #job.items
+    if more then
+      if C_Timer and C_Timer.After then
+        C_Timer.After(DUNGEON_SLICE_GAP, step)
+      end
+    end
+    publishProgress()
+    if more then
+      if not (C_Timer and C_Timer.After) then
+        step()
+      end
+      return
+    end
+    finishJob()
+  end
+
+  local function beginParse()
+    if token ~= dungeonJobToken or dungeonJob ~= job then return end
+    job.waitingBag = false
+    cache.dungeonDiag.label = string.format("解析装备 0/%d", #job.items)
+    if WGA.UpdateUpgradeDungeonProgress then
+      pcall(WGA.UpdateUpgradeDungeonProgress, cache.dungeonDiag)
+    end
+    if C_Timer and C_Timer.After then
+      C_Timer.After(0, step)
+    else
+      step()
+    end
+  end
+
+  -- 背包只在脏/未就绪时扫一次；之后轮流扫本不再 force 重扫
+  if bagCache.gateReady and bagCache.ready and not bagCache.dirty then
+    beginParse()
+  else
+    cache.dungeonDiag.label = "正在扫描背包…"
+    if WGA.UpdateUpgradeDungeonProgress then
+      pcall(WGA.UpdateUpgradeDungeonProgress, cache.dungeonDiag)
+    end
+    whenBagReady(function(stillPending)
+      if token ~= dungeonJobToken or dungeonJob ~= job then return end
+      if dungeonLog then
+        dungeonLog("bag", stillPending and "背包未完全加载，按已有底线继续" or "背包扫描完成，开始轮流扫地下城", true)
+      end
+      beginParse()
+    end, {
+      force = bagCache.dirty or not bagCache.ready,
+      onWait = function(n, maxN)
+        if token ~= dungeonJobToken or dungeonJob ~= job then return end
+        cache.dungeonDiag.label = string.format("正在扫描背包… %d/%d", n, maxN or BAG_READY_MAX_TRIES)
+        if WGA.UpdateUpgradeDungeonProgress then
+          pcall(WGA.UpdateUpgradeDungeonProgress, cache.dungeonDiag)
+        end
+      end,
+    })
+  end
+  return true
+end
+
+scheduleDungeonRefresh = function(delay, dungeonId, opts)
+  opts = opts or {}
+  if cache.dungeonRefreshPending then return end
+  cache.dungeonRefreshPending = true
+  local want = dungeonId
+  local retryOnly = opts.retryOnly and true or false
+  local force = opts.force and true or false
+  local function go()
+    cache.dungeonRefreshPending = false
+    if not upgradePageShown() then return end
+    if WGA.IsUpgradeDungeonMode and not WGA.IsUpgradeDungeonMode() then return end
+    if dungeonJob then
+      cache.dungeonStale = true
+      cache.dungeonStaleId = want or cache.dungeonStaleId
+      return
+    end
+    cache.dungeonStale = false
+    local id = want or cache.selectedDungeonId
+    if not id then
+      if scheduleIdleDungeonParse then scheduleIdleDungeonParse() end
+      return
+    end
+    local live = cache.dungeonLive and cache.dungeonLive[id]
+    if not force and not cache.dungeonScanAll and live and live.parsed and not live.pending then
+      return
+    end
+    if live and (tonumber(live.loadTries) or 0) >= 3 then
+      rememberDungeonLive(id, { pending = false, parsed = true })
+      if cache.dungeonScanAll and scheduleIdleDungeonParse then scheduleIdleDungeonParse() end
+      return
+    end
+    startDungeonScoreJob(id, {
+      force = force,
+      retryOnly = retryOnly or (not force),
+    })
+  end
+  delay = tonumber(delay) or 0.25
+  if C_Timer and C_Timer.After then
+    C_Timer.After(math.max(0, delay), go)
+  else
+    go()
+  end
+end
+
+-- 背包已就绪后：先轮流扫完所有未解析本，再统一补扫未加载
+function dungeonScoreCache.hasPending()
+  for _, live in pairs(cache.dungeonLive or {}) do
+    if live and live.parsed and live.pending and not live.scanning and (tonumber(live.loadTries) or 0) < 3 then
+      return true
+    end
+  end
+  return false
+end
+
+scheduleIdleDungeonParse = function()
+  if not cache.dungeonScanAll and not (dungeonScoreCache.hasPending and dungeonScoreCache.hasPending()) then return end
+  if cache.dungeonIdleParsePending then return end
+  cache.dungeonIdleParsePending = true
+  local function go()
+    cache.dungeonIdleParsePending = false
+    if not cache.dungeonScanAll and not (dungeonScoreCache.hasPending and dungeonScoreCache.hasPending()) then return end
+    if dungeonJob then return end
+    if not upgradePageShown() then return end
+    if WGA.IsUpgradeDungeonMode and not WGA.IsUpgradeDungeonMode() then return end
+    local meta = ensureDungeonCatalogMeta()
+    local function isBusy(hit)
+      return hit and (hit.scanning or (dungeonJob and dungeonJob.id == hit.id))
+    end
+    -- 第一轮：还没扫过的本（含当前选中）；正在扫的跳过
+    local sel = cache.selectedDungeonId
+    if cache.dungeonScanAll then
+      if sel then
+        local selLive = cache.dungeonLive and cache.dungeonLive[sel]
+        if not isBusy(selLive) and (not selLive or not selLive.parsed) then
+          startDungeonScoreJob(sel, { background = false })
+          return
+        end
+      end
+      for _, d in ipairs(meta) do
+        local hit = cache.dungeonLive and cache.dungeonLive[d.id]
+        if not isBusy(hit) and (not hit or not hit.parsed) then
+          startDungeonScoreJob(d.id, { background = true })
+          return
+        end
+      end
+    end
+    -- 第二轮：全部过完后再补未加载
+    for _, d in ipairs(meta) do
+      local hit = cache.dungeonLive and cache.dungeonLive[d.id]
+      if hit and not isBusy(hit) and hit.pending and (tonumber(hit.loadTries) or 0) < 3 then
+        startDungeonScoreJob(d.id, {
+          retryOnly = true,
+          background = d.id ~= sel,
+        })
+        return
+      end
+    end
+    cache.dungeonScanAll = false
+    if dungeonScoreCache.scheduleSave then dungeonScoreCache.scheduleSave() end
+  end
+  if C_Timer and C_Timer.After then
+    C_Timer.After(0.35, go)
+  else
+    go()
+  end
+end
+
+dungeonScoreCache.gearSlots = { 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17 }
+
+function dungeonScoreCache.fingerprint()
+  local parts = {}
+  for _, slot in ipairs(dungeonScoreCache.gearSlots) do
+    local id = 0
+    if GetInventoryItemID then
+      id = tonumber(GetInventoryItemID("player", slot)) or 0
+    end
+    parts[#parts + 1] = tostring(id)
+  end
+  return table.concat(parts, ",")
+end
+
+function dungeonScoreCache.store(create)
+  WGADB = WGADB or {}
+  if type(WGADB.upgrade_dungeon_chars) ~= "table" then WGADB.upgrade_dungeon_chars = {} end
+  local key = upgradeCharKey and upgradeCharKey() or "unknown"
+  local store = WGADB.upgrade_dungeon_chars[key]
+  if type(store) ~= "table" then
+    if not create then return nil, key end
+    store = {}
+    WGADB.upgrade_dungeon_chars[key] = store
+  end
+  return store, key
+end
+
+function dungeonScoreCache.compactItem(row)
+  if type(row) ~= "table" or not row.id then return nil end
+  return {
+    id = row.id,
+    name = row.name,
+    link = row.link,
+    icon = row.icon,
+    quality = row.quality,
+    slot = row.slot,
+    slot_group = row.slot_group,
+    slot_label = row.slot_label,
+    score = row.score,
+    gain = row.gain,
+    ilvl = row.ilvl,
+    ilvl_gain = row.ilvl_gain,
+  }
+end
+
+function dungeonScoreCache.compactParsed(parsed)
+  if type(parsed) ~= "table" or not parsed.ready then return nil end
+  local stats
+  if type(parsed.stats) == "table" then
+    stats = {}
+    for k, v in pairs(parsed.stats) do
+      if type(k) == "string" and tonumber(v) then stats[k] = tonumber(v) end
+    end
+  end
+  return {
+    id = parsed.id,
+    ready = true,
+    reject = parsed.reject,
+    name = parsed.name,
+    link = parsed.link,
+    quality = parsed.quality,
+    ilvl = parsed.ilvl,
+    req = parsed.req,
+    equipLoc = parsed.equipLoc,
+    slotGroup = parsed.slotGroup,
+    score = parsed.score,
+    icon = parsed.icon,
+    stats = stats,
+  }
+end
+
+function dungeonScoreCache.save()
+  local store = dungeonScoreCache.store(true)
+  if not store then return end
+  local _, classFile = nil, ""
+  if UnitClass then
+    local ok, _, cf = pcall(UnitClass, "player")
+    if ok and type(cf) == "string" then classFile = cf end
+  end
+  store.level = playerLevel()
+  store.class = classFile
+  store.spec = activeSpecName()
+  store.gear = dungeonScoreCache.fingerprint()
+  store.at = (time and time()) or 0
+  store.dungeons = {}
+  store.parse = {}
+  for id, live in pairs(cache.dungeonLive or {}) do
+    if live and live.parsed and not live.scanning then
+      local items = {}
+      for _, row in ipairs(live.items or {}) do
+        local compact = dungeonScoreCache.compactItem(row)
+        if compact then items[#items + 1] = compact end
+      end
+      store.dungeons[id] = {
+        parsed = true,
+        pending = live.pending and true or false,
+        items = items,
+        maxGain = tonumber(live.maxGain) or 0,
+      }
+    end
+  end
+  local want = {}
+  for _, d in ipairs(ensureDungeonCatalogMeta()) do
+    for _, itemID in ipairs(d.item_ids or {}) do
+      want[itemID] = true
+    end
+  end
+  for itemID, parsed in pairs(itemParseCache) do
+    if want[itemID] then
+      local compact = dungeonScoreCache.compactParsed(parsed)
+      if compact then store.parse[itemID] = compact end
+    end
+  end
+end
+
+function dungeonScoreCache.scheduleSave()
+  if cache.dungeonSavePending then return end
+  cache.dungeonSavePending = true
+  local function go()
+    cache.dungeonSavePending = false
+    if dungeonJob then
+      dungeonScoreCache.scheduleSave()
+      return
+    end
+    dungeonScoreCache.save()
+  end
+  if C_Timer and C_Timer.After then
+    C_Timer.After(0.4, go)
+  else
+    go()
+  end
+end
+
+function dungeonScoreCache.coversMeta()
+  local meta = ensureDungeonCatalogMeta()
+  if #meta == 0 then return false end
+  for _, d in ipairs(meta) do
+    local live = cache.dungeonLive and cache.dungeonLive[d.id]
+    if not live or not live.parsed then return false end
+  end
+  return true
+end
+
+function dungeonScoreCache.equipLocOf(id, parsed)
+  if parsed and type(parsed.equipLoc) == "string" and parsed.equipLoc ~= "" then
+    return parsed.equipLoc
+  end
+  id = tonumber(id)
+  if not id then return nil end
+  if C_Item and C_Item.GetItemInfoInstant then
+    local ok, a, _, _, _, loc = pcall(C_Item.GetItemInfoInstant, id)
+    if ok and type(a) == "table" then
+      local instantLoc = a.inventoryTypeName or a.equipLoc or a.itemEquipLoc
+      if type(instantLoc) == "string" and instantLoc ~= "" then return instantLoc end
+    elseif ok and type(loc) == "string" and loc ~= "" then
+      return loc
+    end
+  end
+  if GetItemInfoInstant then
+    local ok, _, _, _, loc = pcall(GetItemInfoInstant, id)
+    if ok and type(loc) == "string" and loc ~= "" then return loc end
+  end
+  return nil
+end
+
+function dungeonScoreCache.classAllows(id, equipLoc, slotGroup)
+  id = tonumber(id)
+  if not id then return false end
+  if equipLoc and classWeaponOk and not classWeaponOk(id, equipLoc) then return false end
+  if slotGroup and classArmorOk and not classArmorOk(id, slotGroup) then return false end
+  return true
+end
+
+function dungeonScoreCache.scrubClass()
+  local changed = false
+  for rawId, parsed in pairs(itemParseCache) do
+    if type(parsed) == "table" and parsed.ready and not parsed.reject then
+      local id = tonumber(parsed.id) or tonumber(rawId)
+      local equipLoc = dungeonScoreCache.equipLocOf(id, parsed)
+      if equipLoc and not parsed.equipLoc then parsed.equipLoc = equipLoc end
+      if not dungeonScoreCache.classAllows(id, equipLoc, parsed.slotGroup) then
+        parsed.reject = "usable"
+        changed = true
+      end
+    end
+  end
+  for dungeonId, live in pairs(cache.dungeonLive or {}) do
+    if live and type(live.items) == "table" then
+      local kept = {}
+      for _, row in ipairs(live.items) do
+        local id = tonumber(row and row.id)
+        local parsed = id and itemParseCache[id]
+        local equipLoc = dungeonScoreCache.equipLocOf(id, parsed)
+        local slotGroup = row.slot_group or (parsed and parsed.slotGroup)
+        if id and dungeonScoreCache.classAllows(id, equipLoc, slotGroup) then
+          kept[#kept + 1] = row
+        else
+          changed = true
+        end
+      end
+      if #kept ~= #live.items then
+        rememberDungeonLive(dungeonId, { items = kept })
+      end
+    end
+  end
+  if changed and dungeonScoreCache.scheduleSave then
+    dungeonScoreCache.scheduleSave()
+  end
+end
+
+function dungeonScoreCache.ensure()
+  local key = upgradeCharKey and upgradeCharKey() or "unknown"
+  if cache.dungeonStoreLoaded and cache.dungeonStoreKey == key then
+    dungeonScoreCache.scrubClass()
+    return
+  end
+  cache.dungeonStoreKey = key
+  cache.dungeonStoreLoaded = true
+  cache.dungeonLive = cache.dungeonLive or {}
+  local store = dungeonScoreCache.store(false)
+  if not store or tonumber(store.level) ~= playerLevel() then
+    cache.dungeonScanAll = true
+    return
+  end
+  local _, classFile = nil, ""
+  if UnitClass then
+    local ok, _, cf = pcall(UnitClass, "player")
+    if ok and type(cf) == "string" then classFile = cf end
+  end
+  if store.class and store.class ~= "" and classFile ~= "" and store.class ~= classFile then
+    cache.dungeonScanAll = true
+    return
+  end
+  if type(store.parse) == "table" then
+    for rawId, parsed in pairs(store.parse) do
+      local itemID = tonumber(rawId)
+      if itemID and type(parsed) == "table" and parsed.ready then
+        itemParseCache[itemID] = parsed
+      end
+    end
+  end
+  local specChanged = store.spec and store.spec ~= "" and store.spec ~= activeSpecName()
+  if specChanged then
+    for _, parsed in pairs(itemParseCache) do
+      if type(parsed) == "table" and type(parsed.stats) == "table" then
+        parsed.score = specScore(parsed.stats)
+      end
+    end
+  end
+  if type(store.dungeons) == "table" then
+    for id, row in pairs(store.dungeons) do
+      if type(row) == "table" and row.parsed and type(row.items) == "table" then
+        local items = {}
+        for _, item in ipairs(row.items) do
+          if type(item) == "table" and item.id then items[#items + 1] = item end
+        end
+        local byId = {}
+        for _, item in ipairs(items) do
+          local itemID = tonumber(item.id)
+          if itemID then byId[itemID] = item end
+        end
+        rememberDungeonLive(tostring(id), {
+          items = items,
+          byId = byId,
+          parsed = true,
+          pending = row.pending and true or false,
+          scanning = false,
+          loadTries = 0,
+        })
+      end
+    end
+  end
+  if dungeonScoreCache.coversMeta() then
+    cache.dungeonScanAll = false
+    local gearNow = dungeonScoreCache.fingerprint()
+    if specChanged or (store.gear and store.gear ~= "" and store.gear ~= gearNow) then
+      dungeonBaselineDirty = true
+      cache.dungeonStaleSlots = { ALL = true }
+    end
+  else
+    cache.dungeonScanAll = true
+  end
+  dungeonScoreCache.scrubClass()
+end
+
+function dungeonScoreCache.clear()
+  local store = dungeonScoreCache.store(false)
+  if not store then return end
+  store.dungeons = nil
+  store.parse = nil
+  store.level = nil
+  store.class = nil
+  store.spec = nil
+  store.gear = nil
+  store.at = nil
+end
+
+--- 侧栏：适龄地下城 + 已算出的提升件数（按件数倒序）
+function WGA.UpgradeDungeonGroups()
+  local catalog = WGA.UPGRADE_DUNGEON_LOOT
+  if not catalog or type(catalog.dungeons) ~= "table" or #catalog.dungeons == 0 then
+    cache.dungeonDiag = { no_data = true, instances = 0, loot = 0 }
+    return {}
+  end
+  if dungeonScoreCache.ensure then dungeonScoreCache.ensure() end
+  return buildDungeonGroups()
+end
+
+--- 只打分并返回当前选中地下城的提升装备；默认读缓存，刷新才重扫
+function WGA.UpgradeDungeonItems(dungeonId)
+  dungeonId = tostring(dungeonId or "")
+  if dungeonId == "" then return {} end
+  if dungeonScoreCache.ensure then dungeonScoreCache.ensure() end
+  cache.selectedDungeonId = dungeonId
+  local live = cache.dungeonLive and cache.dungeonLive[dungeonId]
+  -- 正在扫（含本本）：只返回当前结果，绝不重开
+  if dungeonJob and dungeonJob.id == dungeonId then
+    return (live and live.items) or {}
+  end
+  if live and live.scanning then
+    return live.items or {}
+  end
+  -- 后台在扫别的本时，选中本优先打断
+  if dungeonJob and dungeonJob.background and dungeonJob.id ~= dungeonId then
+    abortDungeonJob()
+  elseif dungeonJob and dungeonJob.id ~= dungeonId then
+    return (live and live.items) or {}
+  end
+  -- 已有缓存：直接返回；换装只重比分。未加载完也先展示上次结果
+  if live and live.parsed and type(live.items) == "table" then
+    cache.dungeonStale = false
+    if dungeonBaselineDirty or cache.dungeonStaleSlots then
+      scheduleDungeonSlotRescore(0, cache.dungeonStaleSlots or { ALL = true })
+    elseif (cache.dungeonScanAll or live.pending) and scheduleIdleDungeonParse then
+      scheduleIdleDungeonParse()
+    end
+    return live.items
+  end
+  if not cache.dungeonScanAll then
+    return (live and live.items) or {}
+  end
+  startDungeonScoreJob(dungeonId, { force = false })
+  cache.dungeonStale = false
+  live = cache.dungeonLive and cache.dungeonLive[dungeonId]
+  return (live and live.items) or {}
+end
+
+function WGA.UpgradeDungeonRefresh()
+  abortDungeonJob()
+  cache.dungeonLive = {}
+  cache.dungeonGroups = nil
+  cache.dungeonStale = false
+  cache.dungeonStaleId = nil
+  cache.dungeonStaleSlots = nil
+  cache.dungeonStaleMeta = true
+  dungeonBaselineDirty = false
+  itemParseCache = {}
+  dungeonScoreCache.clear()
+  cache.dungeonStoreLoaded = true
+  cache.dungeonScanAll = true
+  cache.dungeonDiag = {
+    busy = true,
+    pending = true,
+    label = "正在刷新地下城装备…",
+  }
+  local id = cache.selectedDungeonId
+  if not id then
+    local meta = ensureDungeonCatalogMeta()
+    id = meta[1] and meta[1].id
+  end
+  if id then
+    startDungeonScoreJob(id, { force = true })
+  elseif scheduleIdleDungeonParse then
+    scheduleIdleDungeonParse()
+  end
+end
+
+-- 兼容旧调用：返回已算出的本（有提升的）
+function WGA.UpgradeDungeonList(force)
+  if force then
+    cache.dungeonLive = {}
+    cache.dungeonStaleMeta = true
+    abortDungeonJob()
+  end
+  local groups = {}
+  for _, g in ipairs(WGA.UpgradeDungeonGroups()) do
+    if (tonumber(g.count) or 0) > 0 then
+      local live = cache.dungeonLive and cache.dungeonLive[g.id]
+      groups[#groups + 1] = {
+        id = g.id,
+        name = g.name,
+        count = g.count,
+        items = live and live.items or {},
+      }
+    end
+  end
+  return groups
+end
+
+function WGA.UpgradeDungeonBusy()
+  return cache.dungeonBusy and true or false
+end
+
+function WGA.UpgradeDungeonProgress()
+  local diag = cache.dungeonDiag or {}
+  local total = tonumber(diag.total) or 0
+  local done = tonumber(diag.done) or 0
+  return {
+    busy = cache.dungeonBusy and true or false,
+    done = done,
+    total = total,
+    found = tonumber(diag.found) or 0,
+    label = diag.label,
+    scoring_id = diag.scoring_id,
+  }
+end
+
+function WGA.UpgradeAbortDungeon()
+  abortDungeonJob()
 end
 
 local function priceText(unit)
@@ -1047,7 +2592,7 @@ local function slotGroupKey(slot)
   return slot
 end
 
-local function upgradeCharKey()
+upgradeCharKey = function()
   local name = (UnitName and UnitName("player")) or ""
   local realm = (GetRealmName and GetRealmName()) or ""
   if name == "" then return "unknown" end
@@ -1461,6 +3006,27 @@ local function ahLog(kind, text, echo)
   end
 end
 
+local DUNGEON_LOG_MAX = 80
+dungeonLog = function(kind, text, echo)
+  WGADB = WGADB or {}
+  if type(WGADB.debug) ~= "table" then WGADB.debug = {} end
+  local log = WGADB.debug.upgrade_dungeon_log
+  if type(log) ~= "table" then
+    log = {}
+    WGADB.debug.upgrade_dungeon_log = log
+  end
+  local entry = {
+    at = (GetTime and GetTime()) or 0,
+    kind = tostring(kind or "info"),
+    text = tostring(text or ""),
+  }
+  log[#log + 1] = entry
+  while #log > DUNGEON_LOG_MAX do table.remove(log, 1) end
+  if echo and print then
+    print(string.format("|cff33ff99WGA地下城|r [%s] %s", entry.kind, entry.text))
+  end
+end
+
 function WGA.UpgradeAHLogDump(limit)
   local log = type(WGADB) == "table" and type(WGADB.debug) == "table" and WGADB.debug.upgrade_ah_log or nil
   if type(log) ~= "table" or #log == 0 then
@@ -1478,6 +3044,27 @@ function WGA.UpgradeAHLogDump(limit)
       tostring(e.text),
       e.char and (" · " .. tostring(e.char)) or ""
     ))
+  end
+end
+
+function WGA.UpgradeDungeonLogDump(limit)
+  local log = type(WGADB) == "table" and type(WGADB.debug) == "table" and WGADB.debug.upgrade_dungeon_log or nil
+  if type(log) ~= "table" or #log == 0 then
+    print("|cff33ff99WGA|r 地下城解析日志为空：打开地下城提升页后再试")
+    return
+  end
+  limit = math.min(tonumber(limit) or DUNGEON_LOG_MAX, #log)
+  print(string.format("|cff33ff99WGA|r 地下城解析日志（最近 %d 条）", limit))
+  for i = #log - limit + 1, #log do
+    local e = log[i]
+    print(string.format("  [%s] %s", tostring(e.kind), tostring(e.text)))
+  end
+  local diag = cache.dungeonDiag or {}
+  local r = diag.reasons or {}
+  if next(r) then
+    print(string.format("  当前统计：提升%d 未加载%d 不可用%d 无部位%d 无增益%d",
+      tonumber(r.up) or 0, tonumber(r.loading) or 0, tonumber(r.usable) or 0,
+      tonumber(r.slot) or 0, tonumber(r.gain) or 0))
   end
 end
 
@@ -1714,7 +3301,8 @@ function classWeaponOk(id, equipLoc)
   if not (equipLoc:find("WEAPON") or equipLoc:find("RANGED") or equipLoc == "INVTYPE_THROWN" or equipLoc == "INVTYPE_HOLDABLE" or equipLoc == "INVTYPE_SHIELD") then
     return true
   end
-  if equipLoc == "INVTYPE_HOLDABLE" or equipLoc == "INVTYPE_SHIELD" then return true end
+  if equipLoc == "INVTYPE_SHIELD" then return canUseShield() end
+  if equipLoc == "INVTYPE_HOLDABLE" then return true end
   local classID, subClassID = itemClassAndSub(id)
   if classID ~= 2 or not subClassID then return true end
   local allow = classWeaponSubs()
@@ -2255,12 +3843,18 @@ end
 function ahJobStep()
   if not ahJob then return end
   -- 页面没显示时不做对照打分；拍卖行查询等待仍继续，避免超时
-  if (ahJob.phase == "evaluate" or ahJob.phase == "replicate_classify" or ahJob.phase == "load") and not upgradePageShown() then
+  if (ahJob.phase == "evaluate" or ahJob.phase == "replicate_classify" or ahJob.phase == "load" or ahJob.phase == "bag") and not upgradePageShown() then
     ahJob.paused = true
     return
   end
   ahJob.paused = false
   ensureAhQueryFrame()
+
+  if ahJob.phase == "bag" then
+    -- whenBagReady 回调会推进；此处只刷新进度
+    notifyAhProgress()
+    return
+  end
 
   if ahJob.phase == "load" then
     cache.ahBlock = nil
@@ -2280,7 +3874,6 @@ function ahJobStep()
     cache.ahGroups = {}
     cache.ah = {}
     cache.ahReady = false
-    markBagCacheDirty()
     ahJob.totalPrice = 0
     ahJob.classified = 0
     ahJob.found = 0
@@ -2296,15 +3889,43 @@ function ahJobStep()
       ahJob.slotOrder[#ahJob.slotOrder + 1] = key
     end
     ahJob.slotPos = 1
-    ahLog("load", string.format(
-      "开始按部件搜索拍卖行，共 %d 个部位，等级 %d-%d，仅可用",
-      #ahJob.slotOrder,
-      ahMinLevel(),
-      playerLevel()
-    ), true)
-    startSlotScan(ahJob.slotOrder[1])
+    local tok = ahJob.token
+    ahJob.phase = "bag"
+    ahJob.bagTries = 0
+    ahLog("load", "先扫描背包底线，完成后再搜拍卖行", true)
     notifyAhProgress()
-    scheduleAhJob(0.05)
+    local function beginAhScan(stillPending)
+      if not ahJob or ahJob.token ~= tok then return end
+      ahLog("load", string.format(
+        "%s，开始按部件搜索拍卖行，共 %d 个部位，等级 %d-%d，仅可用",
+        stillPending and "背包未完全加载，按已有底线继续" or "背包扫描完成",
+        #ahJob.slotOrder,
+        ahMinLevel(),
+        playerLevel()
+      ), true)
+      local first = ahJob.slotOrder[1]
+      if first then
+        startSlotScan(first)
+      else
+        finishAhJob()
+        return
+      end
+      notifyAhProgress()
+      scheduleAhJob(0.05)
+    end
+    if bagCache.gateReady and bagCache.ready and not bagCache.dirty then
+      beginAhScan(false)
+    else
+      whenBagReady(beginAhScan, {
+        force = bagCache.dirty or not bagCache.ready,
+        onWait = function(n, maxN)
+          if not ahJob or ahJob.token ~= tok then return end
+          ahJob.bagTries = n
+          ahJob.bagMax = maxN
+          notifyAhProgress()
+        end,
+      })
+    end
     return
   end
 
@@ -2614,6 +4235,19 @@ function WGA.UpgradeAHProgress()
   end
   if ahJob.phase == "load" then
     return { state = "loading", done = 0, total = totalSlots, found = 0, pct = 0, label = "准备搜索" }
+  end
+  if ahJob.phase == "bag" then
+    local n = tonumber(ahJob.bagTries) or 0
+    local maxN = tonumber(ahJob.bagMax) or BAG_READY_MAX_TRIES
+    return {
+      state = "loading",
+      done = n,
+      total = maxN,
+      found = 0,
+      pct = math.min(15, math.floor(15 * n / math.max(1, maxN))),
+      label = "正在扫描背包",
+      detail = string.format("%d / %d · 完成后搜索拍卖行", n, maxN),
+    }
   end
   if ahJob.phase == "replicate_wait" then
     return { state = "running", done = 0, total = 1, found = 0, pct = 5, label = "正在扫描拍卖行", detail = "等待全量数据返回" }
@@ -3102,8 +4736,23 @@ function WGA.InitUpgrade()
   f:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
   f:RegisterEvent("GET_ITEM_INFO_RECEIVED")
   f:RegisterEvent("BAG_UPDATE")
-  local function invalidate(reason)
+  local function wipeDungeonScoreCache()
+    abortDungeonJob()
     cache.dungeon = nil
+    cache.dungeonAt = 0
+    cache.dungeonDiag = nil
+    cache.dungeonStale = false
+    cache.dungeonStaleId = nil
+    cache.dungeonStaleSlots = nil
+    cache.dungeonLive = nil
+    cache.dungeonGroups = nil
+    cache.dungeonStaleMeta = true
+    cache.dungeonStoreLoaded = false
+    cache.dungeonScanAll = true
+    dungeonBaselineDirty = false
+    if dungeonScoreCache.clear then dungeonScoreCache.clear() end
+  end
+  local function invalidateAh(reason)
     if reason == "equip" or reason == "level" then
       if ahJob then
         abortAhJob()
@@ -3128,32 +4777,85 @@ function WGA.InitUpgrade()
     if WGA.RefreshUpgradePanel then pcall(WGA.RefreshUpgradePanel) end
     if WGA.RefreshUpgradeAHNative then pcall(WGA.RefreshUpgradeAHNative) end
   end
-  f:SetScript("OnEvent", function(_, event)
+  f:SetScript("OnEvent", function(_, event, arg1)
     if event == "GET_ITEM_INFO_RECEIVED" then
-      cache.dungeon = nil
-      markBagCacheDirty()
-      if upgradePageShown() then
-        scheduleAhRescore()
-      else
+      -- 页面没开时，别人加载物品也会刷这个事件；这里直接返回，避免跟着空转
+      if not upgradePageShown() and not (WGA.BgOn and WGA.BgOn("upgrade")) then
+        bagCache.dirty = true
         cache.ahLiveStale = true
+        cache.dungeonLiveStale = true
+        return
+      end
+      local itemId = tonumber(arg1)
+      if itemId and itemParseCache[itemId] and not itemParseCache[itemId].ready then
+        itemParseCache[itemId] = nil
+      end
+      -- 打分过程会狂刷该事件：不要每次都 markBag 重扫；有 pending 时防抖补扫一次
+      if dungeonJob or ahJob then
+        if bagCache.pending and scheduleBagCacheRefresh then
+          scheduleBagCacheRefresh(0.8)
+        end
+        return
+      end
+      if bagCache.pending and scheduleBagCacheRefresh then
+        scheduleBagCacheRefresh(0.4)
+      end
+      if not upgradePageShown() then
+        cache.ahLiveStale = true
+        return
+      end
+      scheduleAhRescore()
+      local live = cache.selectedDungeonId and cache.dungeonLive and cache.dungeonLive[cache.selectedDungeonId]
+      if live and live.pending and (tonumber(live.loadTries) or 0) < 3 and scheduleDungeonRefresh then
+        scheduleDungeonRefresh(1.2, cache.selectedDungeonId, { retryOnly = true })
       end
       return
     end
     if event == "BAG_UPDATE" then
       markBagCacheDirty()
-      cache.dungeon = nil
-      if not upgradePageShown() then
+      dungeonBaselineDirty = true
+      if not upgradePageShown() and not (WGA.BgOn and WGA.BgOn("upgrade")) then
         cache.ahLiveStale = true
+        cache.dungeonLiveStale = true
         return
       end
       if ahJob then
         scheduleAhRescore()
       else
-        invalidate("bag")
+        invalidateAh("bag")
+      end
+      -- 背包底线变了：已解析的地下城只重比分
+      scheduleDungeonSlotRescore(0.2, { ALL = true })
+      return
+    end
+    if event == "PLAYER_EQUIPMENT_CHANGED" then
+      local invSlot = tonumber(arg1)
+      local groups = (invSlot and INV_SLOT_TO_GROUPS[invSlot]) or nil
+      markWornSlotsDirty(groups)
+      markBagCacheDirty()
+      invalidateAh("equip")
+      if not upgradePageShown() and not (WGA.BgOn and WGA.BgOn("upgrade")) then
+        dungeonBaselineDirty = true
+        cache.dungeonLiveStale = true
+        cache.dungeonStaleSlots = mergeDirtyGroups(cache.dungeonStaleSlots, groups or { ALL = true })
+        return
+      end
+      if groups then
+        scheduleDungeonSlotRescore(0.1, groups)
+      else
+        markWornSlotsDirty(nil)
+        scheduleDungeonSlotRescore(0.1, { ALL = true })
       end
       return
     end
-    invalidate(event == "PLAYER_EQUIPMENT_CHANGED" and "equip" or "level")
+    -- PLAYER_LEVEL_UP：等级门槛/权重可能变，清解析与比分
+    clearItemParseScores()
+    markWornSlotsDirty(nil)
+    wipeDungeonScoreCache()
+    invalidateAh("level")
+    if upgradePageShown() and scheduleDungeonRefresh then
+      scheduleDungeonRefresh(0.2, cache.selectedDungeonId)
+    end
   end)
 end
 
@@ -3164,6 +4866,20 @@ function WGA.UpgradeResumeLive()
     scheduleAhJob(0)
   end
   if not upgradePageShown() then return end
+  if cache.dungeonStale and cache.dungeonScanAll and scheduleDungeonRefresh then
+    scheduleDungeonRefresh(0.2, cache.selectedDungeonId)
+  end
+  if cache.dungeonLiveStale and scheduleDungeonSlotRescore then
+    cache.dungeonLiveStale = false
+    scheduleDungeonSlotRescore(0.1, cache.dungeonStaleSlots or { ALL = true })
+  end
+  -- 重新打开时，已有结果但还没加载完的本再补扫几件
+  if dungeonScoreCache.hasPending and dungeonScoreCache.hasPending() then
+    for _, live in pairs(cache.dungeonLive or {}) do
+      if live and live.pending then live.loadTries = 0 end
+    end
+    if scheduleIdleDungeonParse then scheduleIdleDungeonParse() end
+  end
   if not cache.ahLiveStale then return end
   if ahJob then
     cache.ahLiveStale = true
