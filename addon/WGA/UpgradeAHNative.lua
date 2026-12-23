@@ -19,9 +19,37 @@ local SLOT_LABEL = {
   FINGER = "手指", TRINKET = "饰品", MAINHAND = "主手", TWOHAND = "双手", OFFHAND = "副手", RELIC = "远程",
 }
 
+local function slotLabel(key)
+  if WGA.UpgradeSlotLabel then
+    local label = WGA.UpgradeSlotLabel(key)
+    if type(label) == "string" and label ~= "" then return label end
+  end
+  return SLOT_LABEL[key] or key
+end
+
 local GAIN_COL_W = 68
 local PRICE_COL_W = 136
+local DPS_COL_W = 58
+local SPEED_COL_W = 52
 local COL_GAP = 6
+
+local function itemTitle(item)
+  return (item and (item.link or item.name)) or "?"
+end
+
+local function weaponStat(item, which)
+  if not WGA.UpgradeWeaponStats then return nil end
+  local dps, speed = WGA.UpgradeWeaponStats(item)
+  if which == "speed" then return tonumber(speed) end
+  return tonumber(dps)
+end
+
+local function weaponStatText(item, which)
+  local n = weaponStat(item, which)
+  if not n then return "—" end
+  if which == "speed" then return string.format("%.2f", n) end
+  return string.format("%.1f", n)
+end
 
 local function gainText(item)
   local g = tonumber(item and item.gain) or 0
@@ -35,7 +63,7 @@ local RULE_LINES = {
   "按部件搜索拍卖行：仅可用装备，等级为当前等级减 10 至当前等级。",
   "护甲和武器按职业过滤。法师远程只看魔杖，双手单独列出。",
   "适配分按当前职业和专精给属性加权。输出看法伤、主属性、命中和爆击；治疗看治疗和回蓝；坦克看耐力和防御。",
-  "提升 = 候选适配分减去当前穿着。双手按主手加副手整套比较。",
+  "提升 = 候选适配分减去当前穿着。双持时副手武器秒伤按一半计入，双手和双持按整套比较。",
   "数字前的 ≈ 表示估算。权重是近似值，触发效果和部分特效可能没有完全计入。",
   "只列出适配分至少高出 1 分的装备。背包里已有更好的同部位装备时，也不再列出。",
   "点击列表中的装备，会再核对当前最低一口价，确认后购买。",
@@ -128,6 +156,9 @@ local function sortRows(rows)
       av, bv = priceValue(a), priceValue(b)
       -- 无报价排在有报价后面
       if (av > 0) ~= (bv > 0) then return av > 0 end
+    elseif sortKey == "dps" or sortKey == "speed" then
+      av, bv = weaponStat(a, sortKey) or 0, weaponStat(b, sortKey) or 0
+      if (av > 0) ~= (bv > 0) then return av > 0 end
     else
       av, bv = gainValue(a), gainValue(b)
     end
@@ -151,6 +182,8 @@ local function refreshSortHeaders()
     end
   end
   mark(view.hGain, "gain", "提升")
+  mark(view.hDps, "dps", "秒伤")
+  mark(view.hSpeed, "speed", "速度")
   mark(view.hPrice, "price", "一口价")
 end
 
@@ -174,6 +207,8 @@ local function ensureView(host)
     view:ClearAllPoints()
     view:SetAllPoints(host)
     bindSortHeader(view.hGain, "gain", true)
+    bindSortHeader(view.hDps, "dps", true)
+    bindSortHeader(view.hSpeed, "speed", true)
     bindSortHeader(view.hPrice, "price", false)
     refreshSortHeaders()
     return view
@@ -280,14 +315,22 @@ local function ensureView(host)
   hPrice:SetPoint("TOPRIGHT", 0, 0)
   local hGain = makeHeader(header, "提升", GAIN_COL_W, "RIGHT")
   hGain:SetPoint("TOPRIGHT", hPrice, "TOPLEFT", -COL_GAP, 0)
+  local hSpeed = makeHeader(header, "速度", SPEED_COL_W, "RIGHT")
+  hSpeed:SetPoint("TOPRIGHT", hGain, "TOPLEFT", -COL_GAP, 0)
+  local hDps = makeHeader(header, "秒伤", DPS_COL_W, "RIGHT")
+  hDps:SetPoint("TOPRIGHT", hSpeed, "TOPLEFT", -COL_GAP, 0)
   local hItem = makeHeader(header, "物品")
   hItem:SetPoint("TOPLEFT", 0, 0)
-  hItem:SetPoint("BOTTOMRIGHT", hGain, "BOTTOMLEFT", -COL_GAP, 0)
+  hItem:SetPoint("BOTTOMRIGHT", hDps, "BOTTOMLEFT", -COL_GAP, 0)
   v.hGain = hGain
   v.hPrice = hPrice
+  v.hDps = hDps
+  v.hSpeed = hSpeed
   v.gainColW = GAIN_COL_W
   v.priceColW = PRICE_COL_W
   bindSortHeader(hGain, "gain", true)
+  bindSortHeader(hDps, "dps", true)
+  bindSortHeader(hSpeed, "speed", true)
   bindSortHeader(hPrice, "price", false)
 
   local itemScroll = makeScroll(results)
@@ -400,8 +443,10 @@ local function paintItems(group)
       row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
       row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
       row.name:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
-      row.name:SetPoint("RIGHT", row, "RIGHT", -(PRICE_COL_W + COL_GAP + GAIN_COL_W), 0)
+      row.name:SetPoint("RIGHT", row, "RIGHT", -(PRICE_COL_W + COL_GAP + GAIN_COL_W + COL_GAP + SPEED_COL_W + COL_GAP + DPS_COL_W), 0)
       row.name:SetJustifyH("LEFT")
+      if row.name.SetWordWrap then row.name:SetWordWrap(false) end
+      if row.name.SetMaxLines then row.name:SetMaxLines(1) end
       row.price = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
       row.price:SetPoint("RIGHT", -6, 0)
       row.price:SetWidth(PRICE_COL_W - 6)
@@ -410,6 +455,14 @@ local function paintItems(group)
       row.gain:SetPoint("RIGHT", row, "RIGHT", -(PRICE_COL_W + COL_GAP + 6), 0)
       row.gain:SetWidth(GAIN_COL_W - 6)
       row.gain:SetJustifyH("RIGHT")
+      row.speed = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      row.speed:SetPoint("RIGHT", row.gain, "LEFT", -COL_GAP, 0)
+      row.speed:SetWidth(SPEED_COL_W)
+      row.speed:SetJustifyH("RIGHT")
+      row.dps = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      row.dps:SetPoint("RIGHT", row.speed, "LEFT", -COL_GAP, 0)
+      row.dps:SetWidth(DPS_COL_W)
+      row.dps:SetJustifyH("RIGHT")
       if row.price.SetWordWrap then row.price:SetWordWrap(false) end
       if row.price.SetNonSpaceWrap then row.price:SetNonSpaceWrap(false) end
       if row.price.SetMaxLines then row.price:SetMaxLines(1) end
@@ -429,7 +482,9 @@ local function paintItems(group)
     row:SetPoint("TOPLEFT", 0, -y)
     row:SetWidth(width)
     row.icon:SetTexture(item.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
-    row.name:SetText(item.link or item.name or "?")
+    row.name:SetText(itemTitle(item))
+    row.dps:SetText(weaponStatText(item, "dps"))
+    row.speed:SetText(weaponStatText(item, "speed"))
     row.gain:SetText(gainText(item))
     row.price:SetText(tostring(item.price or ""))
     row._item = item
@@ -481,7 +536,7 @@ local function paintSlots(groups)
     btn:SetPoint("TOPLEFT", 0, -((i - 1) * 20))
     btn:SetWidth(width)
     local count = group and (group.count or 0) or 0
-    btn.text:SetText(string.format("%s (%d)", SLOT_LABEL[key] or key, count))
+    btn.text:SetText(string.format("%s (%d)", slotLabel(key), count))
     if count > 0 then
       btn.text:SetTextColor(1, 0.82, 0)
     else

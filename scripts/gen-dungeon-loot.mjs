@@ -16,6 +16,15 @@ const CACHE_DIR = path.join(REPO_ROOT, "scripts", "data", "dungeon-loot-cache");
 const INDEX_URL = "https://wowtbc.gg/page-data/warcraftforever/loot-tables/dungeons/page-data.json";
 const DUNGEON_URL = (slug) =>
   `https://wowtbc.gg/page-data/warcraftforever/loot-tables/dungeons/${slug}/page-data.json`;
+const RAID_URL = (slug) =>
+  `https://wowtbc.gg/page-data/warcraftforever/loot-tables/raids/${slug}/page-data.json`;
+
+/** wowtbc 团本 slug → 活动目录 id。等级按 Forever 首批 60 级团本。 */
+const RAID_SLUG_MAP = {
+  "barrow-deeps": { id: "barrow-deeps", name: "深穴" },
+  "hyjal-summit": { id: "hyjal-summit", name: "海加尔峰" },
+  "onyxia-s-lair": { id: "onyxias-lair", name: "奥妮克希亚的巢穴" },
+};
 
 /** wowtbc slug → WGA 活动/展示用 id + 中文名 */
 const SLUG_MAP = {
@@ -76,12 +85,12 @@ function cachePath(slug) {
   return path.join(CACHE_DIR, `${slug}.json`);
 }
 
-async function loadDungeon(slug) {
+async function loadPage(slug, url) {
   const cached = cachePath(slug);
   if (fs.existsSync(cached)) {
     return JSON.parse(fs.readFileSync(cached, "utf8"));
   }
-  const data = await fetchJson(DUNGEON_URL(slug));
+  const data = await fetchJson(url);
   fs.mkdirSync(CACHE_DIR, { recursive: true });
   fs.writeFileSync(cached, JSON.stringify(data), "utf8");
   return data;
@@ -114,14 +123,14 @@ function isEquipGear(g) {
   return true;
 }
 
-function extractDungeon(slug, page) {
-  const meta = SLUG_MAP[slug];
+function extractDungeon(slug, page, meta, fallbackLevel) {
+  meta = meta || SLUG_MAP[slug];
   if (!meta) return null;
   const loot = page?.result?.pageContext?.loot;
   if (!Array.isArray(loot) || !loot[0]) return null;
   const entry = loot[0];
   const levels = Array.isArray(entry.levels) ? entry.levels : [];
-  const levelMin = Number(levels[0]) || 1;
+  const levelMin = Number(levels[0]) || fallbackLevel || 1;
   const levelMax = Number(levels[1]) || levelMin;
   const gear = gearById(page);
   const seen = new Set();
@@ -139,7 +148,7 @@ function extractDungeon(slug, page) {
   return {
     id: meta.id,
     name: meta.name,
-    nameEn: entry.dungeon || slug,
+    nameEn: entry.dungeon || entry.raid || slug,
     levelMin,
     levelMax,
     items,
@@ -157,9 +166,23 @@ function discoverSlugs(indexPage) {
   return Object.keys(SLUG_MAP);
 }
 
-function toLua(dungeons, sourceNote) {
+function luaEntry(d, kind) {
   const lines = [];
-  lines.push("--[[ 地下城掉落目录（自动生成，勿手改）");
+  lines.push("    {");
+  lines.push(`      id = "${d.id}",`);
+  lines.push(`      name = "${d.name.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}",`);
+  lines.push(`      name_en = "${String(d.nameEn || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"')}",`);
+  if (kind) lines.push(`      kind = "${kind}",`);
+  lines.push(`      level_min = ${d.levelMin},`);
+  lines.push(`      level_max = ${d.levelMax},`);
+  lines.push(`      items = { ${d.items.join(", ")} },`);
+  lines.push("    },");
+  return lines;
+}
+
+function toLua(dungeons, raids, sourceNote) {
+  const lines = [];
+  lines.push("--[[ 地下城与团本掉落目录（自动生成，勿手改）");
   lines.push(`  ${sourceNote}`);
   lines.push("  每本只列首领装备物品 ID；运行时再按当前穿着打分。");
   lines.push("]]");
@@ -168,16 +191,10 @@ function toLua(dungeons, sourceNote) {
   lines.push(`  generated_at = "${new Date().toISOString()}",`);
   lines.push('  source = "wowtbc.gg/warcraftforever/loot-tables",');
   lines.push("  dungeons = {");
-  for (const d of dungeons) {
-    lines.push("    {");
-    lines.push(`      id = "${d.id}",`);
-    lines.push(`      name = "${d.name.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}",`);
-    lines.push(`      name_en = "${String(d.nameEn || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"')}",`);
-    lines.push(`      level_min = ${d.levelMin},`);
-    lines.push(`      level_max = ${d.levelMax},`);
-    lines.push(`      items = { ${d.items.join(", ")} },`);
-    lines.push("    },");
-  }
+  for (const d of dungeons) lines.push(...luaEntry(d));
+  lines.push("  },");
+  lines.push("  raids = {");
+  for (const d of raids) lines.push(...luaEntry(d, "raid"));
   lines.push("  },");
   lines.push("}");
   lines.push("");
@@ -199,7 +216,7 @@ async function main() {
   for (const slug of slugs) {
     process.stdout.write(`  ${slug} ... `);
     try {
-      const page = await loadDungeon(slug);
+      const page = await loadPage(slug, DUNGEON_URL(slug));
       const d = extractDungeon(slug, page);
       if (!d) {
         console.log("跳过");
@@ -213,15 +230,35 @@ async function main() {
     }
   }
 
+  const raids = [];
+  for (const slug of Object.keys(RAID_SLUG_MAP)) {
+    process.stdout.write(`  raid ${slug} ... `);
+    try {
+      const page = await loadPage(`raid-${slug}`, RAID_URL(slug));
+      const d = extractDungeon(slug, page, RAID_SLUG_MAP[slug], 60);
+      if (!d) {
+        console.log("跳过");
+        continue;
+      }
+      console.log(`${d.items.length} 件`);
+      raids.push(d);
+      await new Promise((r) => setTimeout(r, 120));
+    } catch (err) {
+      console.log(`失败: ${err.message}`);
+    }
+  }
+
   dungeons.sort((a, b) => a.levelMin - b.levelMin || a.name.localeCompare(b.name, "zh"));
   const lua = toLua(
     dungeons,
+    raids,
     `来源：wowtbc.gg Forever 掉落表 · 生成于 ${new Date().toISOString().slice(0, 10)}`,
   );
   fs.writeFileSync(OUT, lua, "utf8");
-  const totalItems = dungeons.reduce((n, d) => n + d.items.length, 0);
+  const totalItems = dungeons.reduce((n, d) => n + d.items.length, 0)
+    + raids.reduce((n, d) => n + d.items.length, 0);
   console.log(
-    `输出 ${path.relative(REPO_ROOT, OUT)}：${dungeons.length} 本，${totalItems} 件，${(fs.statSync(OUT).size / 1024).toFixed(1)} KB`,
+    `输出 ${path.relative(REPO_ROOT, OUT)}：${dungeons.length} 本地下城，${raids.length} 个团本，${totalItems} 件，${(fs.statSync(OUT).size / 1024).toFixed(1)} KB`,
   );
 }
 

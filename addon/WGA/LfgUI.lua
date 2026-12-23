@@ -1073,17 +1073,30 @@ local function myClassRoleLevel()
 end
 
 local function myItemLevel()
+  local function oneDecimal(v)
+    local n = tonumber(v)
+    if not n or n <= 0 then return nil end
+    n = tonumber(string.format("%.1f", n))
+    if not n then return nil end
+    if math.floor(n) == n then return math.floor(n) end
+    return n
+  end
   if type(GetAverageItemLevel) == "function" then
-    local ok, avg = pcall(GetAverageItemLevel)
-    if ok and tonumber(avg) then return math.floor(tonumber(avg)) end
+    local ok, overall, equipped = pcall(GetAverageItemLevel)
+    if ok then
+      -- 第二个返回值是当前穿戴装等；客户端没给时才退回综合装等
+      local il = oneDecimal(equipped)
+      if not il and equipped == nil then il = oneDecimal(overall) end
+      if il then return il end
+    end
   end
   if type(WGADB) == "table" and type(WGADB.characters) == "table" then
     local me = UnitName and UnitName("player")
     if me then
       for _, c in pairs(WGADB.characters) do
         if type(c) == "table" and bareName(c.name or ""):lower() == bareName(me):lower() then
-          local il = tonumber(c.item_level or c.ilvl)
-          if il then return math.floor(il) end
+          local il = oneDecimal(c.item_level or c.ilvl)
+          if il then return il end
         end
       end
     end
@@ -1756,9 +1769,9 @@ local EXTRA_ACTIVITY_AREAS = {
   -- 洛丹伦废墟位于提瑞斯法林地
   { match = "洛丹伦废墟", areas = { "提瑞斯法林地" } },
   { match = "ruinsoflordaeron", areas = { "tirisfalglades" } },
-  -- 达拉然城：入口在奥特兰克山脉
-  { match = "达拉然城", areas = { "奥特兰克山脉" } },
-  { match = "cityofdalaran", areas = { "alteracmountains" } },
+  -- 达拉然城：入口在奥特兰克山脉；队长在希尔斯布莱德丘陵、银松森林、达拉然也算本地
+  { match = "达拉然城", areas = { "奥特兰克山脉", "希尔斯布莱德丘陵", "银松森林", "达拉然" } },
+  { match = "cityofdalaran", areas = { "alteracmountains", "hillsbradfoothills", "silverpineforest", "dalaran" } },
   -- 诺莫瑞根位于丹莫罗
   { match = "诺莫瑞根", areas = { "丹莫罗" } },
   { match = "gnomeregan", areas = { "dunmorogh" } },
@@ -4217,9 +4230,46 @@ function WGA.MountLfgPanel(parent)
     st.y = st.y - (dutyRows * 28 + CONTENT_PAD)
 
     local localRow = Widgets:Check(body, "本地")
-    localRow:SetSize(96, 24)
+    localRow:SetSize(lfgCheckWidth(localRow, 52), 24)
     localRow:SetPoint("LEFT", whisperLabel, "RIGHT", 8, 0)
     localRow:SetChecked(ensureWhisperDb().whisper_local)
+    local varBtn = CreateFrame("Button", nil, body)
+    varBtn:SetSize(20, 20)
+    varBtn:SetPoint("RIGHT", body, "RIGHT", -8, 0)
+    varBtn:SetPoint("TOP", localRow, "TOP", 0, -2)
+    local varIcon = varBtn:CreateTexture(nil, "ARTWORK")
+    varIcon:SetAllPoints()
+    varIcon:SetTexture("Interface\\FriendsFrame\\InformationIcon")
+    varBtn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    varBtn:SetScript("OnEnter", function(self)
+      if not GameTooltip then return end
+      local class, role, level = myClassRoleLevel()
+      local duties = selectedWhisperDuties()
+      local dutyText = table.concat(duties, " ")
+      if dutyText == "" then dutyText = "未选择" end
+      local activityText = "密语时取该队伍的活动"
+      if selectedResultId and C_LFGList and C_LFGList.GetSearchResultInfo then
+        local ok, info = pcall(C_LFGList.GetSearchResultInfo, selectedResultId)
+        if ok and type(info) == "table" then
+          activityText = activityLabel(info.activityIDs)
+        end
+      end
+      GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+      GameTooltip:SetText("密语变量", 1, 0.82, 0.35)
+      GameTooltip:AddLine("写在密语里，发送时换成下面的当前值。", 0.85, 0.85, 0.85, true)
+      GameTooltip:AddLine(" ")
+      GameTooltip:AddDoubleLine("{class}  职业", tostring(class or ""), 1, 1, 1, 1, 0.92, 0.7)
+      GameTooltip:AddDoubleLine("{duty}  个人职责", dutyText, 1, 1, 1, 1, 0.92, 0.7)
+      GameTooltip:AddDoubleLine("{level}  等级", tostring(tonumber(level) or 0), 1, 1, 1, 1, 0.92, 0.7)
+      GameTooltip:AddDoubleLine("{role}  职责", tostring(role or ""), 1, 1, 1, 1, 0.92, 0.7)
+      GameTooltip:AddDoubleLine("{activity}  活动", tostring(activityText), 1, 1, 1, 1, 0.92, 0.7)
+      GameTooltip:AddDoubleLine("{ilvl}  装等", tostring(myItemLevel()), 1, 1, 1, 1, 0.92, 0.7)
+      GameTooltip:Show()
+    end)
+    varBtn:SetScript("OnLeave", function()
+      if GameTooltip then GameTooltip:Hide() end
+    end)
+    fp.whisperVarBtn = varBtn
     localRow:SetOnClick(function(self)
       local on = self:GetChecked() and true or false
       local wdb = ensureWhisperDb()

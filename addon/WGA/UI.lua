@@ -369,6 +369,7 @@ local function refreshConfig()
       row:SetChecked(WGA.BgOn(key) and true or false)
     end
   end
+  if WGA.RefreshUpgradeRuleSettings then WGA.RefreshUpgradeRuleSettings() end
   if p.skinButtons then
     local cur = Theme and Theme.skin or "dark"
     for id, btn in pairs(p.skinButtons) do
@@ -693,7 +694,7 @@ function WGA.MountSettingsPanel(parent)
   local generalScroll = Widgets:ScrollArea(generalPage, 400, 400)
   generalScroll:SetPoint("TOPLEFT", 0, -28)
   generalScroll:SetPoint("BOTTOMRIGHT", 0, 0)
-  generalScroll:SetContentHeight(760)
+  generalScroll:SetContentHeight(1280)
   generalPage = generalScroll.child
 
   pageSection(generalPage, "界面皮肤", -8)
@@ -743,19 +744,50 @@ function WGA.MountSettingsPanel(parent)
   pageSeparator(generalPage, -142)
   pageSection(generalPage, "窗口关闭后", -154)
   local bgHint = Widgets:Text(generalPage, "small",
-    "默认关闭。关闭后，只有打开对应页面时才做这些事。打开开关后，即使窗口没显示也会继续。公益值班仍在公益设置里，默认也是关。", "muted")
+    "自动保存快照默认开启，其余默认关闭。关闭后只有打开对应页面才继续。鼠标放在勾选上可看说明。", "muted")
   bgHint:SetPoint("TOPLEFT", 0, -172)
   bgHint:SetPoint("TOPRIGHT", 0, -172)
   bgHint:SetJustifyH("LEFT")
   if bgHint.SetWordWrap then bgHint:SetWordWrap(true) end
   p.bgChecks = {}
   local bgRows = {
-    { "snapshot", "有变化后自动保存快照" },
-    { "upgrade", "继续计算装备提升" },
-    { "orders", "继续接收附魔订单" },
-    { "whisper", "继续记录私聊" },
-    { "activity", "继续记录活动频道" },
+    { "snapshot", "有变化后自动保存快照",
+      "默认开启。装备、天赋、任务、专业、副本进度等有变化后，先等设置里的延迟分钟数（默认 2 分钟），再把当前角色写入本地快照。窗口关掉也会继续。内容没变时不重复写。战斗中等到脱战再写。关掉后，只有点「立即快照」或退出游戏时才保存。插件本身不联网；桌面端若开了上传，会在快照更新后同步。" },
+    { "upgrade", "继续计算装备提升",
+      "默认关闭。关闭时，只有装备提升页或拍卖行的装备提升页打开时，才会给装备打分并统计提升。打开后，即使关掉插件窗口，装备或背包变化时也会继续重算已保存的提升结果。" },
+    { "orders", "继续接收附魔订单",
+      "默认关闭。关闭时，只有订单页打开时，才会收录公会、说、喊和频道里的附魔订单。打开后，即使关掉插件窗口，也会继续接收并把新订单存到本地。" },
+    { "whisper", "继续记录私聊",
+      "默认关闭。关闭时，只有聊天页打开时，才会记下私聊。打开后，即使关掉插件窗口，也会继续记录收到和发出的私聊，之后仍可在聊天页查看。" },
+    { "activity", "继续记录活动频道",
+      "默认关闭。关闭时，只有本会活动页打开时，才会记录活动频道消息。打开后，即使关掉插件窗口，也会继续记下活动频道内容。" },
   }
+  local function bindCheckTip(row, title, body)
+    if not row or not body then return end
+    row:EnableMouse(true)
+    if row.box and row.GetFrameLevel then
+      row.box:SetFrameLevel((row:GetFrameLevel() or 1) + 2)
+    end
+    local function showTip(owner)
+      if not GameTooltip then return end
+      GameTooltip:SetOwner(owner or row, "ANCHOR_RIGHT")
+      GameTooltip:SetText(title or "", 1, 1, 1)
+      GameTooltip:AddLine(body, 0.75, 0.78, 0.82, true)
+      GameTooltip:Show()
+    end
+    local function hideTip()
+      if not GameTooltip then return end
+      if GameTooltip:IsOwned(row) or (row.box and GameTooltip:IsOwned(row.box)) then
+        GameTooltip:Hide()
+      end
+    end
+    row:SetScript("OnEnter", function(self) showTip(self) end)
+    row:SetScript("OnLeave", hideTip)
+    if row.box and row.box.HookScript then
+      row.box:HookScript("OnEnter", function(self) showTip(self) end)
+      row.box:HookScript("OnLeave", hideTip)
+    end
+  end
   for i = 1, #bgRows do
     local spec = bgRows[i]
     local row = Widgets:Check(generalPage, spec[2])
@@ -764,7 +796,14 @@ function WGA.MountSettingsPanel(parent)
       if WGA.SetBg then WGA.SetBg(spec[1], self:GetChecked() and true or false) end
       refreshConfig()
     end)
+    bindCheckTip(row, spec[2], spec[3])
     p.bgChecks[spec[1]] = row
+  end
+
+  pageSeparator(generalPage, -360)
+  if WGA.MountUpgradeRuleSettings then
+    local used = WGA.MountUpgradeRuleSettings(generalPage, -372) or 0
+    generalScroll:SetContentHeight(math.max(1100, 372 + used + 48))
   end
 
   local aboutPage = makePage("about")
@@ -830,6 +869,32 @@ function WGA.MountSettingsPanel(parent)
     end
     refreshConfig()
   end)
+  do
+    local tip = "默认开启。装备、天赋、任务、专业、副本进度等有变化后，先等下方的延迟分钟数（默认 2 分钟），再把当前角色写入本地快照。内容没变时不重复写。战斗中等到脱战再写。关掉后，只有点「立即快照」或退出游戏时才保存。插件本身不联网；桌面端若开了上传，会在快照更新后同步。"
+    autoRow:EnableMouse(true)
+    if autoRow.box then
+      autoRow.box:SetFrameLevel((autoRow:GetFrameLevel() or 1) + 2)
+    end
+    local function showAutoTip(owner)
+      if not GameTooltip then return end
+      GameTooltip:SetOwner(owner or autoRow, "ANCHOR_RIGHT")
+      GameTooltip:SetText("有变化后自动保存", 1, 1, 1)
+      GameTooltip:AddLine(tip, 0.75, 0.78, 0.82, true)
+      GameTooltip:Show()
+    end
+    local function hideAutoTip()
+      if not GameTooltip then return end
+      if GameTooltip:IsOwned(autoRow) or (autoRow.box and GameTooltip:IsOwned(autoRow.box)) then
+        GameTooltip:Hide()
+      end
+    end
+    autoRow:SetScript("OnEnter", showAutoTip)
+    autoRow:SetScript("OnLeave", hideAutoTip)
+    if autoRow.box and autoRow.box.HookScript then
+      autoRow.box:HookScript("OnEnter", showAutoTip)
+      autoRow.box:HookScript("OnLeave", hideAutoTip)
+    end
+  end
   p.autoCheck = autoRow
 
   local delayLabel = Widgets:Text(charPage, "body", "延迟写入（分钟）", "text")
@@ -901,6 +966,7 @@ end
 local charsPanel
 local charsUiRefreshing = false
 local selectChar
+local refreshCharDetail
 local pendingSelfSelect = false
 local charsEnterMode = "keep" -- restore: 重开窗口恢复提升页；details: 从其它页签进入看详情；keep: 就地刷新保持当前页
 local selectSnapTab
@@ -1529,6 +1595,7 @@ selectChar = function(summary)
     if p.headClass then p.headClass:SetText("同账号快照会显示在这里") end
     if p.headMeta then p.headMeta:SetText("") end
     if p.upgradeBtn then p.upgradeBtn:Hide() end
+    if p.refreshBtn then p.refreshBtn:Hide() end
     if WGA.LayoutCharsDetailHeader then WGA.LayoutCharsDetailHeader(p) end
     p._charInfo = nil
     p.snapTabs = {}
@@ -1607,6 +1674,7 @@ selectChar = function(summary)
   if p.upgradeBtn then
     if isSelfSummary(summary) then p.upgradeBtn:Show() else p.upgradeBtn:Hide() end
   end
+  if p.refreshBtn then p.refreshBtn:Show() end
   if WGA.LayoutCharsDetailHeader then WGA.LayoutCharsDetailHeader(p) end
   if not isSelfSummary(summary) and WGA.HideUpgradePanel then WGA.HideUpgradePanel(false) end
   rebuildSnapTabs(snap, summary)
@@ -2046,6 +2114,23 @@ function WGA.MountCharsPanel(parent)
   end)
   p.upgradeBtn:Hide()
 
+  p.refreshBtn = Widgets:Button(detail, "刷新", 56, 24)
+  p.refreshBtn:SetPoint("RIGHT", p.upgradeBtn, "LEFT", -8, 0)
+  p.refreshBtn:SetScript("OnClick", function()
+    if refreshCharDetail then refreshCharDetail() end
+  end)
+  p.refreshBtn:HookScript("OnEnter", function(self)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:SetText("刷新角色详情", 1, 1, 1)
+    GameTooltip:AddLine("重新采集当前角色的装备、天赋、专业和副本进度，并更新这一页。查看其他角色时，最新内容需要重新载入界面。", 0.75, 0.78, 0.82, true)
+    GameTooltip:Show()
+  end)
+  p.refreshBtn:HookScript("OnLeave", function()
+    if GameTooltip then GameTooltip:Hide() end
+  end)
+  p.refreshBtn:Hide()
+
   p.tabBar = CreateFrame("Frame", nil, detail)
   p.tabBar:SetPoint("TOPLEFT", 12, -80)
   p.tabBar:SetPoint("TOPRIGHT", -12, -80)
@@ -2214,6 +2299,15 @@ function WGA.LayoutCharsDetailHeader(p)
     end
     right = p.upgradeBtn
   end
+  if p.refreshBtn and p.refreshBtn:IsShown() then
+    p.refreshBtn:ClearAllPoints()
+    if right then
+      p.refreshBtn:SetPoint("RIGHT", right, "LEFT", -8, 0)
+    else
+      p.refreshBtn:SetPoint("TOPRIGHT", -12, -8)
+    end
+    right = p.refreshBtn
+  end
   p.headTitle:ClearAllPoints()
   p.headTitle:SetPoint("TOPLEFT", 12, -10)
   if right then
@@ -2246,6 +2340,68 @@ function WGA.PrepareCharsEnter(mode)
   else
     charsEnterMode = "keep"
   end
+end
+
+local function charDetailInCombat()
+  if InCombatLockdown and InCombatLockdown() then return true end
+  if UnitAffectingCombat and UnitAffectingCombat("player") then return true end
+  return false
+end
+
+local function showCharDetailNotice(title, message, confirmText, onConfirm)
+  if not Widgets or not Widgets.Confirm then
+    print("|cff33ff99WGA|r " .. tostring(message or title or ""))
+    return
+  end
+  Widgets:Confirm({
+    title = title,
+    message = message,
+    confirmText = confirmText or "知道了",
+    cancelText = onConfirm and "稍后" or "关闭",
+    parent = UIParent,
+    onConfirm = onConfirm,
+  })
+end
+
+--- 角色详情刷新：当前角色重采后立刻重画；其他角色要读到新快照时提示重新载入
+refreshCharDetail = function()
+  local p = charsPanel
+  if not p or not p.hasSelection then return end
+  local viewingSelf = p._charInfo and p._charInfo.is_self
+  if viewingSelf then
+    if charDetailInCombat() then
+      showCharDetailNotice(
+        "暂时无法刷新",
+        "战斗中不能重新采集装备和天赋。脱战后请再点一次刷新。",
+        "知道了"
+      )
+      return
+    end
+    if not WGA.CaptureSnapshot then
+      showCharDetailNotice("刷新失败", "快照功能还没准备好，请稍后再试。", "知道了")
+      return
+    end
+    local ok, err = pcall(WGA.CaptureSnapshot, {
+      announce = false,
+      force = true,
+      skip_unchanged = false,
+    })
+    if not ok then
+      showCharDetailNotice("刷新失败", "角色详情没有更新：" .. tostring(err), "知道了")
+      return
+    end
+    refreshCharsPanel()
+    return
+  end
+  refreshCharsPanel()
+  showCharDetailNotice(
+    "需要重新载入界面",
+    "当前查看的不是登录中的角色，这一页只能显示已经载入的快照。若该角色刚保存过新内容，重新载入界面后才会显示出来。",
+    "重新载入",
+    function()
+      if WGA.DoReloadNow then WGA.DoReloadNow() end
+    end
+  )
 end
 
 function WGA.RefreshCharsPanel()

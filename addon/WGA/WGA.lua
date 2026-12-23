@@ -6,7 +6,7 @@
 
 local ADDON_NAME = ...
 WGA = WGA or {}
-WGA.VERSION = "1.1.33"
+WGA.VERSION = "1.1.35"
 
 local DEFAULT_AUTO_MINUTES = 2
 local MIN_AUTO_MINUTES = 1
@@ -98,8 +98,13 @@ local function defaults()
     WGADB.bg.activity = false
     WGADB.bg_defaults_v1 = true
   end
+  -- 默认勾选：有变化后自动保存快照。之后再关掉的保持关闭。
+  if WGADB.bg_snapshot_default_on ~= true then
+    WGADB.auto_save = true
+    WGADB.bg_snapshot_default_on = true
+  end
   if WGADB.auto_save == nil then
-    WGADB.auto_save = false
+    WGADB.auto_save = true
   end
   if type(WGADB.auto_interval_min) ~= "number" then
     WGADB.auto_interval_min = DEFAULT_AUTO_MINUTES

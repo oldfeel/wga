@@ -53,7 +53,7 @@ export default function GuildCharacterPage() {
     data?.class,
     data?.spec,
     data?.level != null ? `Lv${data.level}` : "",
-    data?.item_level != null ? `装等 ${Math.round(Number(data.item_level))}` : "",
+    data?.item_level != null ? `装等 ${data.item_level}` : "",
   ].filter(Boolean);
 
   return (

@@ -741,8 +741,12 @@ local function collectGroupMembers()
     end
     local itemLevel
     if isPlayer and type(GetAverageItemLevel) == "function" then
-      local ok, avg = pcall(GetAverageItemLevel)
-      if ok then itemLevel = tonumber(avg) end
+      local ok, overall, equipped = pcall(GetAverageItemLevel)
+      if ok then
+        -- 第二个返回值是当前穿戴装等；客户端没给时才退回综合装等
+        itemLevel = tonumber(equipped)
+        if itemLevel == nil then itemLevel = tonumber(overall) end
+      end
     end
     out[#out + 1] = {
       name = name,

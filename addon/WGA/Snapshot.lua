@@ -230,7 +230,10 @@ end
 
 local function getItemLevel()
   if GetAverageItemLevel then
-    local avg = GetAverageItemLevel()
+    local overall, equipped = GetAverageItemLevel()
+    -- 第二个返回值是当前穿戴装等；客户端没给时才退回综合装等
+    local avg = tonumber(equipped)
+    if avg == nil then avg = tonumber(overall) end
     if avg and avg > 0 then return tonumber(string.format("%.1f", avg)) end
   end
   return nil

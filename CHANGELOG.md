@@ -1,3 +1,20 @@
+1.1.35
+
+- Gear upgrades: rogues, hunters and fury warriors list one-hand and off-hand weapons separately. A one-hand weapon can be listed for either hand. Dual-wield scoring counts off-hand weapon DPS at half, applies the dual-wield talent, and compares the whole weapon set. A two-hand weapon and a dual-wield set are not added together.
+- Gear upgrades: auction and dungeon lists show weapon DPS and speed, and both columns can be sorted. Items without those stats show a dash.
+- Gear upgrades: opening the page reuses saved dungeon results instead of scanning again. Slot grouping keeps both dual-wield hands, and the dungeon column lines up with its header.
+- Characters: Refresh beside gear upgrade recaptures the current character and redraws the page. Viewing another character asks to reload the interface.
+- Settings: saving a snapshot after changes is on by default. Hovering each background checkbox explains what it does.
+- Group finder: an info button beside the whisper row lists each variable and its current value. Whisper item level uses currently equipped gear and keeps one decimal.
+- Characters and activities: average item level is the equipped average, kept to one decimal.
+
+1.1.34
+
+- Gear upgrades: the dungeon tab is now 副本 and also lists Forever raids 深穴, 海加尔峰 and 奥妮克希亚的巢穴. Each instance has a checkbox, with 全选 and 按部位分组. Only checked instances are scanned, and Refresh rescans those same instances. Dungeon rows use the blue Dungeon map mark; raid rows use the green Raid mark.
+- Gear upgrades: grouping by slot lists each slot as count | max gain, the same way as the auction-house list. The right-hand list shows the source instance, and the same item is counted once across checked instances. Slot grouping parses and scores by slot, starting at the head. Opening the upgrade page starts in instance grouping. Item, gain, slot and instance column headers are plain text without button borders.
+- Gear upgrades: Settings → General can change the minimum gain and each stat weight for the current spec. Changed weights are marked. Restore defaults resets that spec.
+- Group finder: a Dalaran City listing also counts as local when the leader is in Hillsbrad Foothills, Silverpine Forest or Dalaran.
+
 1.1.33
 
 - Gear upgrades: the dungeon tab lists recommended instances with upgrade count and estimated max gain, such as `18 | 56`. Results load from cache; Refresh rescans. Opening the page selects the first dungeon. The hint names the selected dungeon and states that the estimate follows class and spec.
