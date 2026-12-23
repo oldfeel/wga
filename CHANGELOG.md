@@ -1,3 +1,8 @@
+1.1.36
+
+- Group finder: right-click a listing to skip that leader for a set time. The default is 4 hours, and Settings → Looking For Group can change it. Skips are saved per character, do not report the listing, and do not add the leader to the blacklist. The listing tooltip says so in red under the note. The filter panel has a Skip tab that lists each leader with the remaining time, name above the time, and can remove one entry or clear the list.
+- Guild activities: the activity list and the create page no longer have a guild dropdown. The guild being viewed, and the guild used when creating, follows the guild selected on the left. The create page still lets you choose the host character.
+
 1.1.35
 
 - Gear upgrades: rogues, hunters and fury warriors list one-hand and off-hand weapons separately. A one-hand weapon can be listed for either hand. Dual-wield scoring counts off-hand weapon DPS at half, applies the dual-wield talent, and compares the whole weapon set. A two-hand weapon and a dual-wield set are not added together.

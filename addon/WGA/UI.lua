@@ -379,6 +379,9 @@ local function refreshConfig()
   if p.applyWindowBox and WGA.GetLfgApplyWindowMinutes then
     p.applyWindowBox:SetText(tostring(WGA.GetLfgApplyWindowMinutes()))
   end
+  if p.skipHoursBox and WGA.GetLfgSkipHours then
+    p.skipHoursBox:SetText(tostring(WGA.GetLfgSkipHours()))
+  end
   if p.aboutBoxes then
     for _, box in ipairs(p.aboutBoxes) do
       if box._readonlyText and box:GetText() ~= box._readonlyText then
@@ -667,6 +670,31 @@ function WGA.MountSettingsPanel(parent)
   local applyUnit = Widgets:Text(lfgPage, "small", "分钟（默认 10）", "muted")
   applyUnit:SetPoint("LEFT", applyBox, "RIGHT", 8, 0)
   p.applyWindowBox = applyBox
+
+  pageSection(lfgPage, "临时跳过", -124)
+  local skipIntro = Widgets:Text(lfgPage, "small",
+    "在寻求组队列表里右键一支队伍，该队长会在这段时间内不再显示。按当前角色分别保存，到期后自动恢复。", "muted")
+  skipIntro:SetPoint("TOPLEFT", 0, -140)
+  skipIntro:SetPoint("TOPRIGHT", 0, -140)
+  skipIntro:SetJustifyH("LEFT")
+  if skipIntro.SetWordWrap then skipIntro:SetWordWrap(true) end
+  local skipLabel = Widgets:Text(lfgPage, "body", "跳过时长", "text")
+  skipLabel:SetPoint("TOPLEFT", 0, -178)
+  local skipBox = Widgets:Input(lfgPage, 56, 22)
+  skipBox:SetPoint("LEFT", skipLabel, "RIGHT", 12, 0)
+  skipBox:SetNumeric(true)
+  skipBox:SetMaxLetters(2)
+  local function skipHoursValue(self)
+    if WGA.SetLfgSkipHours then
+      self:SetText(tostring(WGA.SetLfgSkipHours(self:GetText())))
+    end
+    self:ClearFocus()
+  end
+  skipBox:SetScript("OnEnterPressed", skipHoursValue)
+  skipBox:SetScript("OnEditFocusLost", skipHoursValue)
+  local skipUnit = Widgets:Text(lfgPage, "small", "小时（默认 4）", "muted")
+  skipUnit:SetPoint("LEFT", skipBox, "RIGHT", 8, 0)
+  p.skipHoursBox = skipBox
 
   -- 聊天暂无设置；公会活动的设置放在「公会」
   emptyPage("chat", "聊天")

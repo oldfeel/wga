@@ -256,6 +256,9 @@ local function ensureDb()
     end
   end
   WGADB.lfg.blacklist = type(WGADB.lfg.blacklist) == "table" and WGADB.lfg.blacklist or {}
+  if type(WGADB.lfg.skip_hours) ~= "number" then
+    WGADB.lfg.skip_hours = 4
+  end
   -- 自动刷新已移除，清掉旧存档残留
   WGADB.lfg.auto_refresh = nil
   WGADB.lfg.auto_refresh_minutes = nil
@@ -396,6 +399,169 @@ local function clearBlacklist()
   ensureDb().blacklist = {}
 end
 
+-- 临时跳过：按角色保存队长和到期时间。新函数都放这张表，避免再增加文件级 local。
+local lfgSkip = {}
+
+function lfgSkip.clampHours(v)
+  local n = math.floor(tonumber(v) or 4)
+  if n < 1 then n = 1 end
+  if n > 72 then n = 72 end
+  return n
+end
+
+function lfgSkip.hours()
+  local n = lfgSkip.clampHours(ensureDb().skip_hours)
+  ensureDb().skip_hours = n
+  return n
+end
+
+function lfgSkip.setHours(v)
+  local n = lfgSkip.clampHours(v)
+  ensureDb().skip_hours = n
+  return n
+end
+
+function lfgSkip.leaderKey(leader)
+  local key = bareName(leader):lower()
+  return key
+end
+
+function lfgSkip.store()
+  local root = ensureDb()
+  local key = currentCharKey()
+  local c = root.by_char[key]
+  if type(c) ~= "table" then
+    c = {}
+    root.by_char[key] = c
+  end
+  if type(c.skipped) ~= "table" then c.skipped = {} end
+  return c.skipped
+end
+
+function lfgSkip.expireOf(v)
+  if type(v) == "number" then return v end
+  if type(v) == "table" then return tonumber(v.expire) end
+  return nil
+end
+
+function lfgSkip.prune()
+  local store = lfgSkip.store()
+  local now = (type(time) == "function" and time()) or 0
+  for key, v in pairs(store) do
+    local exp = lfgSkip.expireOf(v)
+    if type(key) ~= "string" or key == "" or not exp or exp <= now then
+      store[key] = nil
+    end
+  end
+  return store
+end
+
+function lfgSkip.isSkipped(leader)
+  local key = lfgSkip.leaderKey(leader)
+  if key == "" then return false end
+  local store = lfgSkip.prune()
+  return lfgSkip.expireOf(store[key]) ~= nil
+end
+
+function lfgSkip.add(leader)
+  local key = lfgSkip.leaderKey(leader)
+  if key == "" then return false, "" end
+  local now = (type(time) == "function" and time()) or 0
+  local name = bareName(leader)
+  if name == "" then name = key end
+  lfgSkip.store()[key] = {
+    expire = now + lfgSkip.hours() * 3600,
+    name = name,
+  }
+  return true, name
+end
+
+function lfgSkip.remove(name)
+  local key = lfgSkip.leaderKey(name)
+  if key == "" then return false, "" end
+  local store = lfgSkip.store()
+  if store[key] ~= nil then
+    store[key] = nil
+    return true, key
+  end
+  return false, key
+end
+
+function lfgSkip.clear()
+  local root = ensureDb()
+  local key = currentCharKey()
+  local c = root.by_char[key]
+  if type(c) == "table" then c.skipped = {} end
+end
+
+function lfgSkip.remainText(expire)
+  local now = (type(time) == "function" and time()) or 0
+  local left = math.max(0, (tonumber(expire) or 0) - now)
+  local hours = math.floor(left / 3600)
+  local mins = math.floor((left % 3600) / 60)
+  if hours > 0 then
+    return string.format("还剩 %d 小时 %d 分", hours, mins)
+  end
+  if mins > 0 then
+    return string.format("还剩 %d 分", mins)
+  end
+  return "还剩不到 1 分"
+end
+
+function lfgSkip.list()
+  local store = lfgSkip.prune()
+  local entries = {}
+  for key, v in pairs(store) do
+    local exp = lfgSkip.expireOf(v)
+    if exp then
+      local name = key
+      if type(v) == "table" and type(v.name) == "string" and v.name ~= "" then
+        name = v.name
+      end
+      entries[#entries + 1] = { key = key, name = name, expire = exp }
+    end
+  end
+  table.sort(entries, function(a, b)
+    if a.expire ~= b.expire then return a.expire > b.expire end
+    return a.name < b.name
+  end)
+  return entries
+end
+
+function lfgSkip.hintLine()
+  return string.format(
+    "右键点击跳过这支队伍，%d 小时内不再显示，可在设置-寻求组队配置时间",
+    lfgSkip.hours()
+  )
+end
+
+function lfgSkip.skipRow(row, p)
+  if not row or row.selfParty == 1 then return end
+  local leader = row.leader
+  if type(leader) ~= "string" or leader == "" then
+    print("|cffff6666WGA|r 无法跳过：队长名为空")
+    return
+  end
+  local ok, name = lfgSkip.add(leader)
+  if not ok then
+    print("|cffff6666WGA|r 无法跳过：队长名为空")
+    return
+  end
+  print("|cff33ff99WGA|r 已跳过 " .. tostring(name) .. "，" .. tostring(lfgSkip.hours()) .. " 小时内不再显示")
+  if p and p.filterPanel and p.filterPanel.refreshSkipList then
+    p.filterPanel.refreshSkipList()
+  end
+  if p and paintResults then paintResults(p, { immediate = true }) end
+end
+
+function WGA.GetLfgSkipHours()
+  return lfgSkip.hours()
+end
+
+function WGA.SetLfgSkipHours(hours)
+  return lfgSkip.setHours(hours)
+end
+
 --- 原生「举报广告」：预填理由并跳过对话框（与预组队右键菜单一致）
 local function reportAdViaNativeFrame(rid, leader)
   if type(ReportInfo) ~= "table" or type(ReportFrame) ~= "table" then
@@ -449,6 +615,7 @@ end
 local function rowPassesAllFilters(row)
   if row.selfParty == 1 then return true end
   if isBlacklisted(row.leader) then return false end
+  if lfgSkip.isSkipped(row.leader) then return false end
   -- 广告关键词过滤暂时停用（说明是 Kstring，读不到正文）；广告改用行内「举报」
   return rowPassesAdvancedFilter(row)
 end
@@ -501,7 +668,7 @@ local function saveLfgPicks()
   db.level_only = levelOnly and true or false
   db.filter_open = filterOpen and true or false
   db.auto_accept_invite = autoAcceptInvite and true or false
-  if type(db.filter_tab) ~= "string" or (db.filter_tab ~= "filter" and db.filter_tab ~= "blacklist") then
+  if db.filter_tab ~= "filter" and db.filter_tab ~= "blacklist" and db.filter_tab ~= "skip" then
     db.filter_tab = "filter"
   end
   local acts, names = {}, {}
@@ -719,6 +886,9 @@ local function syncFilterPanelUI(fp)
     fp.refreshBlacklistList()
   elseif fp.blacklistCount then
     fp.blacklistCount:SetText("黑名单 " .. tostring(blacklistCount()) .. " 人")
+  end
+  if fp.refreshSkipList then
+    fp.refreshSkipList()
   end
 end
 
@@ -2921,6 +3091,9 @@ local function showLfgRowTooltip(owner, row)
     preLines[#preLines + 1] = { text = "说明", r = 0.7, g = 0.75, b = 0.8 }
     preLines[#preLines + 1] = { text = rawNote, secret = true, wrap = true }
   end
+  if row.selfParty ~= 1 and row.leader and row.leader ~= "" then
+    preLines[#preLines + 1] = { text = lfgSkip.hintLine(), r = 1, g = 0.25, b = 0.25, wrap = true }
+  end
   if WGA.MemberPaint and WGA.MemberPaint.showDualListingTooltip then
     WGA.MemberPaint.showDualListingTooltip(owner, {
       title = head,
@@ -2939,7 +3112,12 @@ local function ensureResultLine(p, i, listW)
   local line = resultLines[i]
   if line then return line end
   line = Widgets:Row(p.list.child, listW, RESULT_ROW_H)
-  line:SetScript("OnClick", function(self)
+  line:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  line:SetScript("OnClick", function(self, button)
+    if button == "RightButton" then
+      lfgSkip.skipRow(self._row, p)
+      return
+    end
     selectedResultId = self._rid
     paintResults(p, { immediate = true })
   end)
@@ -3691,7 +3869,7 @@ function WGA.MountLfgPanel(parent)
   local filterTabId = "filter"
   do
     local saved = ensureDb().filter_tab
-    if saved == "blacklist" then
+    if saved == "blacklist" or saved == "skip" then
       filterTabId = saved
     end
   end
@@ -3700,6 +3878,7 @@ function WGA.MountLfgPanel(parent)
   local tabBar = Widgets:TabBar(fp, {
     { id = "filter", label = "筛选" },
     { id = "blacklist", label = "黑名单" },
+    { id = "skip", label = "跳过" },
   })
   tabBar:SetPoint("TOPLEFT", 8, -6)
   fp.filterTabBar = tabBar
@@ -3766,7 +3945,8 @@ function WGA.MountLfgPanel(parent)
   local pageFilter = makeScrollPage()
   local pageAds = makeScrollPage()
   local pageBlacklist = makeScrollPage()
-  fp.pages = { filter = pageFilter.page, ads = pageAds.page, blacklist = pageBlacklist.page }
+  local pageSkip = makeScrollPage()
+  fp.pages = { filter = pageFilter.page, ads = pageAds.page, blacklist = pageBlacklist.page, skip = pageSkip.page }
   fp._pageBuilt = {}
 
   local function buildFilterPage()
@@ -4508,8 +4688,100 @@ function WGA.MountLfgPanel(parent)
     refreshBlacklistList()
   end
 
+  local function buildSkipPage()
+    local st, body = pageSkip, pageSkip.body
+    local skipCount = st:label("跳过 0 人")
+    fp.skipCount = skipCount
+
+    local skipListTop = st.y
+    fp.skipRows = fp.skipRows or {}
+    local SKIP_ROW_H = 36
+
+    local function refreshSkipContentHeight(listH)
+      local h = math.max(1, -skipListTop + 12) + math.max(listH or 0, SKIP_ROW_H) + 8
+      body:SetHeight(h)
+      if pageSkip.scroll.UpdateScrollChildRect then
+        pageSkip.scroll:UpdateScrollChildRect()
+      end
+    end
+
+    local function refreshSkipList()
+      local entries = lfgSkip.list()
+      skipCount:SetText("跳过 " .. tostring(#entries) .. " 人")
+      if #entries == 0 then
+        local empty = fp.skipEmpty
+        if not empty then
+          empty = Widgets:Text(body, "small", "（空）右键队伍可跳过", "muted")
+          fp.skipEmpty = empty
+        end
+        empty:ClearAllPoints()
+        empty:SetPoint("TOPLEFT", 8, skipListTop)
+        empty:SetPoint("TOPRIGHT", -8, skipListTop)
+        if empty.SetWordWrap then empty:SetWordWrap(true) end
+        empty:Show()
+        for _, row in ipairs(fp.skipRows) do
+          row:Hide()
+        end
+        refreshSkipContentHeight(SKIP_ROW_H + 8)
+        return
+      end
+      if fp.skipEmpty then fp.skipEmpty:Hide() end
+      for i, entry in ipairs(entries) do
+        local row = fp.skipRows[i]
+        if not row then
+          row = CreateFrame("Frame", nil, body)
+          local fs = Widgets:Text(row, "small", "", "text")
+          fs:SetJustifyH("LEFT")
+          local remain = Widgets:Text(row, "small", "", "muted")
+          remain:SetJustifyH("LEFT")
+          local rm = Widgets:Button(row, "移除", 40, 20)
+          row.nameFs = fs
+          row.remainFs = remain
+          row.rmBtn = rm
+          fp.skipRows[i] = row
+        end
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", 8, skipListTop - (i - 1) * SKIP_ROW_H)
+        row:SetSize(bodyW - 16, SKIP_ROW_H - 2)
+        row.rmBtn:ClearAllPoints()
+        row.rmBtn:SetPoint("RIGHT", 0, 0)
+        row.nameFs:ClearAllPoints()
+        row.nameFs:SetPoint("TOPLEFT", 0, -1)
+        row.nameFs:SetPoint("RIGHT", row.rmBtn, "LEFT", -6, 0)
+        row.nameFs:SetJustifyH("LEFT")
+        if row.nameFs.SetWordWrap then row.nameFs:SetWordWrap(false) end
+        if row.nameFs.SetNonSpaceWrap then row.nameFs:SetNonSpaceWrap(false) end
+        if row.nameFs.SetMaxLines then row.nameFs:SetMaxLines(1) end
+        row.remainFs:ClearAllPoints()
+        row.remainFs:SetPoint("TOPLEFT", row.nameFs, "BOTTOMLEFT", 0, -1)
+        row.remainFs:SetPoint("RIGHT", row.rmBtn, "LEFT", -6, 0)
+        row.remainFs:SetJustifyH("LEFT")
+        if row.remainFs.SetWordWrap then row.remainFs:SetWordWrap(false) end
+        row.nameFs:SetText(entry.name)
+        row.remainFs:SetText(lfgSkip.remainText(entry.expire))
+        row._skipKey = entry.key
+        row.rmBtn:SetScript("OnClick", function()
+          local ok, key = lfgSkip.remove(row._skipKey)
+          if ok then
+            print("|cff33ff99WGA|r 已取消跳过 " .. tostring(key))
+            refreshSkipList()
+            refilterLocalResults(p)
+          end
+        end)
+        row:Show()
+      end
+      for i = #entries + 1, #fp.skipRows do
+        fp.skipRows[i]:Hide()
+      end
+      refreshSkipContentHeight(#entries * SKIP_ROW_H)
+    end
+    fp.refreshSkipList = refreshSkipList
+
+    refreshSkipList()
+  end
+
   local function showFilterTab(id)
-    if id ~= "filter" and id ~= "blacklist" then
+    if id ~= "filter" and id ~= "blacklist" and id ~= "skip" then
       id = "filter"
     end
     filterTabId = id
@@ -4521,12 +4793,16 @@ function WGA.MountLfgPanel(parent)
       fp._pageBuilt[id] = true
       if id == "filter" then
         buildFilterPage()
+      elseif id == "skip" then
+        buildSkipPage()
       else
         buildBlacklistPage()
       end
       syncFilterPanelUI(fp)
     elseif id == "blacklist" and fp.refreshBlacklistList then
       fp.refreshBlacklistList()
+    elseif id == "skip" and fp.refreshSkipList then
+      fp.refreshSkipList()
     end
     if tabBar and tabBar.SetSelected then
       tabBar:SetSelected(id)
@@ -4556,6 +4832,12 @@ function WGA.MountLfgPanel(parent)
       clearBlacklist()
       saveLfgPicks()
       if fp.refreshBlacklistList then fp.refreshBlacklistList() end
+      refilterLocalResults(p)
+      return
+    end
+    if filterTabId == "skip" then
+      lfgSkip.clear()
+      if fp.refreshSkipList then fp.refreshSkipList() end
       refilterLocalResults(p)
       return
     end

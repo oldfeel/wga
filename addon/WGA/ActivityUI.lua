@@ -140,9 +140,6 @@ local filterPanel
 local filterPanelOpen = false
 C.FILTER_PANEL_W = 268
 C.MAX_LIST_MEMBER_ICONS = 8
-local guildMenu
-local guildPickerBtn
-local syncGuildPicker
 local categoryMenu
 local categoryPickerBtn
 local syncCategoryPicker
@@ -160,7 +157,6 @@ local groupEventFrame
 local shareMenu
 local hideShareMenu
 local listEmptyText
-local createGuildMenu
 local createCharMenu
 local hideCreateHostMenus
 -- 与活动详情「返回活动」顶栏对齐：上内边距 8 + 控件 26 → 行高 40
@@ -179,43 +175,15 @@ local function setButtonLabel(btn, text)
   end
 end
 
-local function truncateGuildLabel(name, maxLen)
-  name = tostring(name or "")
-  maxLen = maxLen or 10
-  if #name <= maxLen then return name end
-  -- 按 UTF-8 粗截断：优先字数而非字节
-  local chars, i = {}, 1
-  while i <= #name and #chars < maxLen do
-    local c = string.byte(name, i)
-    local n = 1
-    if c >= 0xF0 then n = 4
-    elseif c >= 0xE0 then n = 3
-    elseif c >= 0xC0 then n = 2
-    end
-    chars[#chars + 1] = name:sub(i, i + n - 1)
-    i = i + n
-  end
-  if i <= #name then
-    return table.concat(chars) .. "…"
-  end
-  return table.concat(chars)
-end
-
-local function hideGuildMenu()
-  if guildMenu then guildMenu:Hide() end
-end
-
 local function hideCategoryMenu()
   if categoryMenu then categoryMenu:Hide() end
 end
 
 local function hideCreateHostMenus()
-  if createGuildMenu then createGuildMenu:Hide() end
   if createCharMenu then createCharMenu:Hide() end
 end
 
 local function hideActivityMenus()
-  hideGuildMenu()
   hideCategoryMenu()
   hideCreateHostMenus()
   if hideShareMenu then hideShareMenu() end
@@ -295,19 +263,6 @@ local function currentPlayerHost()
   return name, realm
 end
 
-local function ensureGuildMenu(parent)
-  if guildMenu then return guildMenu end
-  local menu = Widgets:Panel(parent or UIParent, "WGAGuildMenu")
-  menu:SetFrameStrata("FULLSCREEN_DIALOG")
-  menu:SetFrameLevel(600)
-  menu:SetSize(300, 40)
-  menu:EnableMouse(true)
-  menu:Hide()
-  menu.buttons = {}
-  guildMenu = menu
-  return menu
-end
-
 local function ensureCategoryMenu(parent)
   if categoryMenu then return categoryMenu end
   local menu = Widgets:Panel(parent or UIParent, "WGACategoryMenu")
@@ -319,66 +274,6 @@ local function ensureCategoryMenu(parent)
   menu.buttons = {}
   categoryMenu = menu
   return menu
-end
-
-local function openGuildMenu()
-  if not guildPickerBtn then return end
-  hideCategoryMenu()
-  local menu = ensureGuildMenu(UIParent)
-  local list = WGA.ListKnownGuilds and WGA.ListKnownGuilds() or {}
-  if #list == 0 then
-    print("|cffff6666WGA|r 尚无已知公会。请先用各角色做快照，或等桌面同步活动缓存。")
-    return
-  end
-  local viewName = WGA.GetActivityViewGuild and WGA.GetActivityViewGuild() or nil
-  local y = -8
-  local rowH = 28
-  local menuInnerW = 260
-  for i, g in ipairs(list) do
-    local btn = menu.buttons[i]
-    if not btn then
-      btn = Widgets:Button(menu, "", 260, 26)
-      menu.buttons[i] = btn
-    end
-    local label = g.name
-    if g.is_current then
-      label = label .. "（本角色）"
-    end
-    setButtonLabel(btn, label)
-    local rowW = 260
-    if btn.label and btn.label.GetStringWidth then
-      rowW = math.max(180, math.min(320, (btn.label:GetStringWidth() or 120) + 28))
-    end
-    if rowW > menuInnerW then menuInnerW = rowW end
-    btn:ClearAllPoints()
-    btn:SetPoint("TOPLEFT", 10, y)
-    btn:SetWidth(rowW)
-    btn:SetSelected(viewName and string.lower(viewName) == string.lower(g.name))
-    btn._guildName = g.name
-    btn:SetScript("OnClick", function(self)
-      if WGA.SetActivityViewGuild then
-        WGA.SetActivityViewGuild(self._guildName)
-      end
-      hideGuildMenu()
-      if syncGuildPicker then syncGuildPicker() end
-      if layoutActivityToolbar then layoutActivityToolbar() end
-      if WGA.RefreshActivityUI then WGA.RefreshActivityUI() end
-      print("|cff33ff99WGA|r 正在查看公会：" .. tostring(self._guildName))
-    end)
-    btn:Show()
-    y = y - (rowH + 4)
-  end
-  for i = #list + 1, #menu.buttons do
-    menu.buttons[i]:Hide()
-  end
-  for i = 1, #list do
-    if menu.buttons[i] then menu.buttons[i]:SetWidth(menuInnerW) end
-  end
-  menu:SetWidth(menuInnerW + 20)
-  menu:SetHeight(math.max(40, 16 + #list * (rowH + 4)))
-  menu:ClearAllPoints()
-  menu:SetPoint("TOPLEFT", guildPickerBtn, "BOTTOMLEFT", 0, -4)
-  menu:Show()
 end
 
 C.CATEGORY_FILTER_OPTS = {
@@ -399,7 +294,6 @@ end
 
 local function openCategoryMenu()
   if not categoryPickerBtn then return end
-  hideGuildMenu()
   local menu = ensureCategoryMenu(UIParent)
   local y = -8
   local rowH = 28
@@ -502,26 +396,6 @@ local function sizePickerBtn(btn, label, minW, maxW)
   btn:SetWidth(w)
 end
 
-syncGuildPicker = function()
-  if not guildPickerBtn then return end
-  local viewName = WGA.GetActivityViewGuild and WGA.GetActivityViewGuild() or nil
-  local label
-  if viewName and viewName ~= "" then
-    label = viewName
-    local maxW = 160
-    sizePickerBtn(guildPickerBtn, label, 88, maxW)
-    if guildPickerBtn.label and guildPickerBtn.label.GetStringWidth then
-      local pad = 8 + 4 + 12 + 6
-      if (guildPickerBtn.label:GetStringWidth() or 0) + pad > maxW then
-        label = truncateGuildLabel(viewName, 10)
-        sizePickerBtn(guildPickerBtn, label, 88, maxW)
-      end
-    end
-  else
-    sizePickerBtn(guildPickerBtn, "选择公会", 88, 140)
-  end
-end
-
 syncCategoryPicker = function()
   if not categoryPickerBtn then return end
   sizePickerBtn(categoryPickerBtn, categoryFilterLabel(categoryFilter), 88, 120)
@@ -549,17 +423,6 @@ layoutActivityToolbar = function()
   if not frame then return end
   local filterY = -activityToolTop()
   local prev = nil
-  if guildPickerBtn then
-    if activityEmbedded then
-      guildPickerBtn:Hide()
-    else
-      guildPickerBtn:Show()
-      guildPickerBtn:SetHeight(C.ACTIVITY_TOOL_BTN_H)
-      guildPickerBtn:ClearAllPoints()
-      guildPickerBtn:SetPoint("TOPLEFT", activityLeft(), filterY)
-      prev = guildPickerBtn
-    end
-  end
   if categoryPickerBtn then
     categoryPickerBtn:SetHeight(C.ACTIVITY_TOOL_BTN_H)
     categoryPickerBtn:ClearAllPoints()
@@ -1628,13 +1491,13 @@ local function ensureCreatePanel(parent)
   -- 顶行：公会 / 角色（对齐列表页工具条高度）
   local hostLb = Widgets:Text(p, "small", "公会", "muted")
   hostLb:SetPoint("TOPLEFT", 14, -8)
-  local createGuildBtn = Widgets:Button(p, "选择公会", 140, C.ACTIVITY_TOOL_BTN_H)
-  createGuildBtn:SetPoint("LEFT", hostLb, "RIGHT", 8, 0)
-  Widgets:AttachCaret(createGuildBtn, 12)
-  p.createGuildBtn = createGuildBtn
+  local createGuildName = Widgets:Text(p, "body", "", "text")
+  createGuildName:SetPoint("LEFT", hostLb, "RIGHT", 8, 0)
+  createGuildName:SetJustifyH("LEFT")
+  p.createGuildName = createGuildName
 
   local hostCharLb = Widgets:Text(p, "small", "角色", "muted")
-  hostCharLb:SetPoint("LEFT", createGuildBtn, "RIGHT", 14, 0)
+  hostCharLb:SetPoint("LEFT", createGuildName, "RIGHT", 14, 0)
   local createCharBtn = Widgets:Button(p, "选择角色", 140, C.ACTIVITY_TOOL_BTN_H)
   createCharBtn:SetPoint("LEFT", hostCharLb, "RIGHT", 8, 0)
   Widgets:AttachCaret(createCharBtn, 12)
@@ -1651,13 +1514,13 @@ local function ensureCreatePanel(parent)
   p.summaryFs = summary
 
   local function syncCreateHostButtons()
-    -- 完整公会名，按文字自适应宽度（上限避免撑破面板）
-    local gLabel = p.state.guildName or "选择公会"
-    sizePickerBtn(createGuildBtn, gLabel, 88, 360)
+    local gLabel = p.state.guildName or ""
+    if gLabel == "" then gLabel = "未选择公会" end
+    createGuildName:SetText(gLabel)
     local cLabel = p.state.hostName or "选择角色"
     sizePickerBtn(createCharBtn, cLabel, 88, 220)
     hostCharLb:ClearAllPoints()
-    hostCharLb:SetPoint("LEFT", createGuildBtn, "RIGHT", 14, 0)
+    hostCharLb:SetPoint("LEFT", createGuildName, "RIGHT", 14, 0)
     createCharBtn:ClearAllPoints()
     createCharBtn:SetPoint("LEFT", hostCharLb, "RIGHT", 8, 0)
   end
@@ -1666,19 +1529,6 @@ local function ensureCreatePanel(parent)
     p.state.hostName = name
     p.state.hostRealm = realm or ""
     syncCreateHostButtons()
-  end
-
-  local function ensureCreateGuildMenu()
-    if createGuildMenu then return createGuildMenu end
-    local menu = Widgets:Panel(UIParent, "WGACreateGuildMenu")
-    menu:SetFrameStrata("FULLSCREEN_DIALOG")
-    menu:SetFrameLevel(620)
-    menu:SetSize(280, 40)
-    menu:EnableMouse(true)
-    menu:Hide()
-    menu.buttons = {}
-    createGuildMenu = menu
-    return menu
   end
 
   local function ensureCreateCharMenu()
@@ -1695,9 +1545,7 @@ local function ensureCreatePanel(parent)
   end
 
   local function openCreateCharMenu()
-    hideGuildMenu()
     hideCategoryMenu()
-    if createGuildMenu then createGuildMenu:Hide() end
     local menu = ensureCreateCharMenu()
     local chars = listLocalCharsForGuild(p.state.guildName)
     local curName, curRealm = currentPlayerHost()
@@ -1797,67 +1645,6 @@ local function ensureCreatePanel(parent)
     syncCreateHostButtons()
   end
 
-  local function openCreateGuildMenu()
-    hideGuildMenu()
-    hideCategoryMenu()
-    if createCharMenu then createCharMenu:Hide() end
-    local menu = ensureCreateGuildMenu()
-    local list = WGA.ListKnownGuilds and WGA.ListKnownGuilds() or {}
-    if #list == 0 then
-      print("|cffff6666WGA|r 尚无已知公会，请先用角色做快照")
-      return
-    end
-    local y = -8
-    local rowH = 28
-    local menuInnerW = 240
-    for i, g in ipairs(list) do
-      local btn = menu.buttons[i]
-      if not btn then
-        btn = Widgets:Button(menu, "", 240, 26)
-        menu.buttons[i] = btn
-      end
-      local label = g.name
-      if g.is_current then label = label .. "（本角色）" end
-      setButtonLabel(btn, label)
-      local rowW = 240
-      if btn.label and btn.label.GetStringWidth then
-        rowW = math.max(180, math.min(320, (btn.label:GetStringWidth() or 120) + 28))
-      end
-      if rowW > menuInnerW then menuInnerW = rowW end
-      btn:ClearAllPoints()
-      btn:SetPoint("TOPLEFT", 10, y)
-      btn:SetWidth(rowW)
-      btn:SetSelected(
-        p.state.guildName and guildNameKeyLocal(p.state.guildName) == guildNameKeyLocal(g.name)
-      )
-      btn._guildName = g.name
-      btn:SetScript("OnClick", function(self)
-        setCreateGuild(self._guildName)
-        hideCreateHostMenus()
-      end)
-      btn:Show()
-      y = y - (rowH + 4)
-    end
-    for i = #list + 1, #menu.buttons do
-      menu.buttons[i]:Hide()
-    end
-    for i = 1, #list do
-      if menu.buttons[i] then menu.buttons[i]:SetWidth(menuInnerW) end
-    end
-    menu:SetWidth(menuInnerW + 20)
-    menu:SetHeight(math.max(40, 16 + #list * (rowH + 4)))
-    menu:ClearAllPoints()
-    menu:SetPoint("TOPLEFT", createGuildBtn, "BOTTOMLEFT", 0, -4)
-    menu:Show()
-  end
-
-  createGuildBtn:SetScript("OnClick", function()
-    if createGuildMenu and createGuildMenu:IsShown() then
-      hideCreateHostMenus()
-    else
-      openCreateGuildMenu()
-    end
-  end)
   createCharBtn:SetScript("OnClick", function()
     if createCharMenu and createCharMenu:IsShown() then
       hideCreateHostMenus()
@@ -1879,6 +1666,18 @@ local function ensureCreatePanel(parent)
     end
   end
   p.initCreateHostDefaults = initCreateHostDefaults
+  function p:syncViewGuild()
+    if self.editId then return end
+    local gname = (WGA.GetActivityViewGuild and WGA.GetActivityViewGuild())
+      or (WGA.CurrentGuildName and WGA.CurrentGuildName())
+      or nil
+    if not gname or gname == "" then return end
+    if self.state.guildName and guildNameKeyLocal(self.state.guildName) == guildNameKeyLocal(gname) then
+      syncCreateHostButtons()
+      return
+    end
+    setCreateGuild(gname)
+  end
 
   -- 类别（集合石式芯片栏）
   local catLb = Widgets:Text(p, "small", "类别", "muted")
@@ -4194,7 +3993,6 @@ end
 
 local function openShareMenu(anchor)
   if not anchor then return end
-  hideGuildMenu()
   hideCategoryMenu()
   local row = detailPanel and detailPanel._row
   if not row then
@@ -4941,9 +4739,11 @@ end
 
 function WGA.RefreshActivityUI()
   if not frame or not frame:IsShown() then return end
-  if syncGuildPicker then syncGuildPicker() end
   if syncCategoryPicker then syncCategoryPicker() end
   if layoutActivityToolbar then layoutActivityToolbar() end
+  if createOpen and createPanel and createPanel.syncViewGuild then
+    createPanel:syncViewGuild()
+  end
   if createOpen or activityDetailOpen or not activityViewOpen then return end
   if listHost then listHost:Show() end
   local rows = WGA.ActivityListRows and WGA.ActivityListRows(filterMode) or {}
@@ -4985,7 +4785,7 @@ function WGA.RefreshActivityUI()
       local n = type(WGADB) == "table" and type(WGADB.activity_cache) == "table" and #WGADB.activity_cache or 0
       listEmptyText:SetText(
         string.format(
-          "暂无活动\n查看公会：%s\n缓存条数：%d\n可点「刷新」或切换顶部公会；需桌面已同步活动。",
+          "暂无活动\n查看公会：%s\n缓存条数：%d\n可点「刷新」或在左侧切换公会；需桌面已同步活动。",
           viewName ~= "" and viewName or "（未识别）",
           n
         )
@@ -5166,7 +4966,7 @@ raiseActivityFrames = function()
   if guildPanel and guildPanel.GetFrameLevel then
     level = (guildPanel:GetFrameLevel() or 1) + 8
   end
-  local frames = { listHost, detailPanel, createPanel, filterPanel, listActionBar, guildPickerBtn, categoryPickerBtn, searchBox and (searchBox._paper or searchBox) }
+  local frames = { listHost, detailPanel, createPanel, filterPanel, listActionBar, categoryPickerBtn, searchBox and (searchBox._paper or searchBox) }
   if frame then
     frames[#frames + 1] = frame.createActBtn
     frames[#frames + 1] = frame.filterToggleBtn
@@ -5193,7 +4993,6 @@ local function applyActivityListView()
     if WGA.RefreshGuildPanel then WGA.RefreshGuildPanel() end
   end
   setToolbarVisible(true)
-  if syncGuildPicker then syncGuildPicker() end
   if syncCategoryPicker then syncCategoryPicker() end
   if layoutActivityToolbar then layoutActivityToolbar() end
   layoutActivityPanels()
@@ -5766,19 +5565,8 @@ createFrame = function()
   hintHit:Hide()
   f.compactResizeHintHit = hintHit
 
-  -- 活动工具行：公会 | 类型 | 搜索（自适应拉伸） | 创建公会活动 | 刷新 | 筛选（高度对齐详情「返回活动」行）
+  -- 活动工具行：类型 | 搜索（自适应拉伸） | 创建公会活动 | 刷新 | 筛选（高度对齐详情「返回活动」行）
   local filterY = -activityToolTop()
-
-  guildPickerBtn = Widgets:Button(f, "选择公会", 110, C.ACTIVITY_TOOL_BTN_H)
-  guildPickerBtn:SetFrameLevel((f:GetFrameLevel() or 1) + 5)
-  Widgets:AttachCaret(guildPickerBtn, 12)
-  guildPickerBtn:SetScript("OnClick", function()
-    if guildMenu and guildMenu:IsShown() then
-      hideGuildMenu()
-    else
-      openGuildMenu()
-    end
-  end)
 
   categoryPickerBtn = Widgets:Button(f, "全部类型", 100, C.ACTIVITY_TOOL_BTN_H)
   categoryPickerBtn:SetFrameLevel((f:GetFrameLevel() or 1) + 5)
@@ -5824,11 +5612,6 @@ createFrame = function()
       print("|cffff6666WGA|r 公会名尚未读到，请先打开公会面板或 /wga snapshot 后再试")
       return
     end
-    local viewName = WGA.GetActivityViewGuild and WGA.GetActivityViewGuild() or nil
-    local curName = WGA.CurrentGuildName and WGA.CurrentGuildName() or nil
-    if viewName and curName and string.lower(viewName) ~= string.lower(curName) then
-      print("|cff33ff99WGA|r 将以本角色公会「" .. curName .. "」创建（当前正在查看「" .. viewName .. "」）")
-    end
     WGA.ShowActivityCreate()
   end)
   f.createActBtn = createActBtn
@@ -5856,12 +5639,10 @@ createFrame = function()
   end)
   f.refreshBtn = refreshBtn
 
-  syncGuildPicker()
   syncCategoryPicker()
   layoutActivityToolbar()
 
   toolbarFrames = {
-    guildPickerBtn,
     categoryPickerBtn,
     searchBox._paper or searchBox,
     createActBtn,
@@ -5884,7 +5665,6 @@ createFrame = function()
     hideActivityMenus()
     applyCompactLayout(f)
     if WGA.CheckGuildScope then WGA.CheckGuildScope() end
-    if syncGuildPicker then syncGuildPicker() end
     if syncCategoryPicker then syncCategoryPicker() end
     if layoutActivityToolbar then layoutActivityToolbar() end
     if createOpen and activityViewOpen then
