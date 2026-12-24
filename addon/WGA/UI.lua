@@ -369,6 +369,14 @@ local function refreshConfig()
       row:SetChecked(WGA.BgOn(key) and true or false)
     end
   end
+  if p.merchantChecks and WGA.MerchantOn then
+    for key, row in pairs(p.merchantChecks) do
+      row:SetChecked(WGA.MerchantOn(key) and true or false)
+    end
+  end
+  if p.bagUpgradeCheck and WGA.BagUpgradeOn then
+    p.bagUpgradeCheck:SetChecked(WGA.BagUpgradeOn() and true or false)
+  end
   if WGA.RefreshUpgradeRuleSettings then WGA.RefreshUpgradeRuleSettings() end
   if p.skinButtons then
     local cur = Theme and Theme.skin or "dark"
@@ -526,8 +534,6 @@ local SETTINGS_GROUPS = {
   { id = "chat", label = "聊天" },
   { id = "guild", label = "公会" },
 }
-
-local settingsPanel
 
 --- 设置页（主窗「设置」页签内：左侧分组菜单 + 右侧内容）
 function WGA.MountSettingsPanel(parent)
@@ -829,9 +835,53 @@ function WGA.MountSettingsPanel(parent)
   end
 
   pageSeparator(generalPage, -360)
+  pageSection(generalPage, "商人", -372)
+  local merchantHint = Widgets:Text(generalPage, "small",
+    "打开商人时按勾选自动处理。三项默认都关闭。鼠标放在勾选上可看说明。", "muted")
+  merchantHint:SetPoint("TOPLEFT", 0, -390)
+  merchantHint:SetPoint("TOPRIGHT", 0, -390)
+  merchantHint:SetJustifyH("LEFT")
+  if merchantHint.SetWordWrap then merchantHint:SetWordWrap(true) end
+  p.merchantChecks = {}
+  local merchantRows = {
+    { "repair", "自动修理",
+      "默认关闭。和能修理的商人对话时，用自己的金币修理全部装备。结束后聊天框会列出修理摘要；金币不够时写明没有修成。" },
+    { "guild_repair", "优先公会修理",
+      "默认关闭。要先打开自动修理。打开后，公会银行允许修理时先用公会资金；公会修不完或不能修时，再用自己的金币修完剩下的。" },
+    { "sell_gray", "自动售卖灰色垃圾",
+      "默认关闭。和商人对话时，自动卖出背包里的灰色物品。只卖商人肯收、并且不是任务物品的灰色垃圾。白色和其他品质不会卖。结束后聊天框会列出件数和收入。" },
+  }
+  for i = 1, #merchantRows do
+    local spec = merchantRows[i]
+    local row = Widgets:Check(generalPage, spec[2])
+    row:SetPoint("TOPLEFT", 0, -416 - (i - 1) * 28)
+    row:SetOnClick(function(self)
+      if WGA.SetMerchant then WGA.SetMerchant(spec[1], self:GetChecked() and true or false) end
+      refreshConfig()
+    end)
+    bindCheckTip(row, spec[2], spec[3])
+    p.merchantChecks[spec[1]] = row
+  end
+
+  pageSeparator(generalPage, -512)
+  pageSection(generalPage, "背包", -524)
+  local bagUpgradeRow = Widgets:Check(generalPage, "显示装备提升值")
+  bagUpgradeRow:SetPoint("TOPLEFT", 0, -540)
+  bagUpgradeRow:SetOnClick(function(self)
+    if WGA.SetBagUpgrade then WGA.SetBagUpgrade(self:GetChecked() and true or false) end
+    refreshConfig()
+  end)
+  bindCheckTip(bagUpgradeRow, "显示装备提升值",
+    "默认开启。背包和任务奖励里，可提升的装备在右下角显示提升值。左上角继续显示物品等级。算法和装备提升页相同，包含设置里的自定义权重。切换天赋后会重算。关掉后不再标记。")
+  if WGA.BagUpgradeOn then
+    bagUpgradeRow:SetChecked(WGA.BagUpgradeOn() and true or false)
+  end
+  p.bagUpgradeCheck = bagUpgradeRow
+
+  pageSeparator(generalPage, -580)
   if WGA.MountUpgradeRuleSettings then
-    local used = WGA.MountUpgradeRuleSettings(generalPage, -372) or 0
-    generalScroll:SetContentHeight(math.max(1100, 372 + used + 48))
+    local used = WGA.MountUpgradeRuleSettings(generalPage, -592) or 0
+    generalScroll:SetContentHeight(math.max(1100, 592 + used + 48))
   end
 
   local aboutPage = makePage("about")

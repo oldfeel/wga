@@ -420,7 +420,7 @@ local function parseTooltipStats(lines)
   local out = {}
   local dmgMin, dmgMax, speed
   for _, text in ipairs(lines or {}) do
-    if type(text) == "string" and text ~= "" then
+    if type(text) == "string" and text ~= "" and not text:find("套装", 1, true) and not text:find("附魔", 1, true) then
       for _, row in ipairs(TIP_STATS) do
         local v = tipNumber(text, "([%+%-]?%d+)%s*" .. row[2]) or tipNumber(text, row[2] .. "%s*([%+%-]?%d+)")
         if v and v ~= 0 then out[row[1]] = math.max(out[row[1]] or 0, math.abs(v)) end
@@ -1179,8 +1179,8 @@ local function secondBest(scores)
   return scores[2] or 0
 end
 
-function dungeonScoreCache.bestPartner(hand, excludeId)
-  rebuildBagCache()
+function dungeonScoreCache.bestPartner(hand, excludeId, wornOnly)
+  if not wornOnly then rebuildBagCache() end
   local best = 0
   local worn = equipped(hand)
   if worn and not worn.empty then
@@ -1194,6 +1194,7 @@ function dungeonScoreCache.bestPartner(hand, excludeId)
       if score > best then best = score end
     end
   end
+  if wornOnly then return best end
   local key = hand == "OFFHAND" and "oh" or "mh"
   for _, row in ipairs(bagCache.weapons or {}) do
     if (not excludeId or tonumber(row.id) ~= excludeId) and (tonumber(row[key]) or 0) > best then
@@ -1243,32 +1244,37 @@ function dungeonScoreCache.ownedWeaponSet()
 end
 
 -- 双持单手：有另一只手就按整套比；当前拿双手且另一只手空着，才按这只手占双手的份额比
-function dungeonScoreCache.dualHandGain(info, slot, handScore)
+function dungeonScoreCache.dualHandGain(info, slot, handScore, wornOnly)
   local mh = equipped("MAINHAND")
   local oh = equipped("OFFHAND")
   if mh and not mh.empty and not mh.ready then return nil, "loading" end
   if oh and not oh.empty and not oh.ready then return nil, "loading" end
   local excludeId = tonumber(info and info.id)
   local other = slot == "MAINHAND" and "OFFHAND" or "MAINHAND"
-  local partner, partnerWhy = dungeonScoreCache.bestPartner(other, excludeId)
+  local partner, partnerWhy = dungeonScoreCache.bestPartner(other, excludeId, wornOnly)
   if partnerWhy == "loading" then return nil, "loading" end
   partner = tonumber(partner) or 0
   local wornSet, setWhy = weaponSetGs()
   if setWhy == "loading" then return nil, "loading" end
-  local ownedSet, ownedWhy = dungeonScoreCache.ownedWeaponSet()
-  if ownedWhy == "loading" then return nil, "loading" end
-  local baseline = math.max(tonumber(wornSet) or 0, tonumber(ownedSet) or 0)
+  local baseline = tonumber(wornSet) or 0
+  if not wornOnly then
+    local ownedSet, ownedWhy = dungeonScoreCache.ownedWeaponSet()
+    if ownedWhy == "loading" then return nil, "loading" end
+    baseline = math.max(baseline, tonumber(ownedSet) or 0)
+  end
   local wearing2h = mh and mh.equipLoc == "INVTYPE_2HWEAPON"
   if partner > 0 or not wearing2h then
     return (handScore + partner) - baseline
   end
   local share = dungeonScoreCache.twoHandShare(mh and mh.stats, mh and mh.score, slot)
   local bagBest = 0
-  rebuildBagCache()
-  if slot == "OFFHAND" then
-    bagBest = bagCache.best.OFFHAND or 0
-  else
-    bagBest = bagCache.best.MAINHAND or 0
+  if not wornOnly then
+    rebuildBagCache()
+    if slot == "OFFHAND" then
+      bagBest = bagCache.best.OFFHAND or 0
+    else
+      bagBest = bagCache.best.MAINHAND or 0
+    end
   end
   return handScore - math.max(share, bagBest)
 end
@@ -1318,7 +1324,7 @@ local function ownedSlotBaseline(slot)
   return math.max(base, bagCache.best[slot] or 0)
 end
 
-local function upgradeAgainst(info, slot)
+local function upgradeAgainst(info, slot, wornOnly)
   local worn = equipped(slot == "TWOHAND" and "MAINHAND" or slot)
   -- 身上有装备但属性还没读到：不能按空槽来算提升
   if slot ~= "TWOHAND" and worn and not worn.empty and not worn.ready then
@@ -1357,7 +1363,7 @@ local function upgradeAgainst(info, slot)
   local wornIlvl = worn and tonumber(worn.ilvl) or 0
   local gain
   if dual and oneHand and (slot == "MAINHAND" or slot == "OFFHAND") then
-    local setGain, setWhy = dungeonScoreCache.dualHandGain(info, slot, score)
+    local setGain, setWhy = dungeonScoreCache.dualHandGain(info, slot, score, wornOnly)
     if setWhy == "loading" then return nil, "loading" end
     gain = tonumber(setGain) or 0
     local mh = equipped("MAINHAND")
@@ -1367,7 +1373,7 @@ local function upgradeAgainst(info, slot)
       local setScore, why = weaponSetGs()
       if why == "loading" then return nil, "loading" end
       base = setScore or 0
-      if dual then
+      if dual and not wornOnly then
         local ownedSet, ownedWhy = dungeonScoreCache.ownedWeaponSet()
         if ownedWhy == "loading" then return nil, "loading" end
         if (tonumber(ownedSet) or 0) > base then base = ownedSet end
@@ -1383,10 +1389,12 @@ local function upgradeAgainst(info, slot)
     elseif slot == "MAINHAND" and worn and worn.equipLoc == "INVTYPE_2HWEAPON" then
       base = worn.score or 0
     end
-    local owned, ownedWhy = ownedSlotBaseline(slot)
-    if ownedWhy == "loading" then return nil, "loading" end
-    if (tonumber(owned) or 0) > base then
-      base = owned
+    if not wornOnly then
+      local owned, ownedWhy = ownedSlotBaseline(slot)
+      if ownedWhy == "loading" then return nil, "loading" end
+      if (tonumber(owned) or 0) > base then
+        base = owned
+      end
     end
     gain = score - base
   end
@@ -1424,10 +1432,10 @@ local function upgradeAgainst(info, slot)
 end
 
 -- 狂怒的单手武器：主手、副手哪边提升更高就归哪边
-function dungeonScoreCache.furyWeaponSlot(info)
-  local mh, mhWhy = upgradeAgainst(info, "MAINHAND")
+function dungeonScoreCache.furyWeaponSlot(info, wornOnly)
+  local mh, mhWhy = upgradeAgainst(info, "MAINHAND", wornOnly)
   if mhWhy == "loading" then return nil, "loading" end
-  local oh, ohWhy = upgradeAgainst(info, "OFFHAND")
+  local oh, ohWhy = upgradeAgainst(info, "OFFHAND", wornOnly)
   if ohWhy == "loading" then return nil, "loading" end
   local mg = mh and tonumber(mh.gain) or -1
   local og = oh and tonumber(oh.gain) or -1
@@ -1451,8 +1459,11 @@ function dungeonScoreCache.furyHandUpgrade(id, slot, source)
   return up
 end
 
-local function consider(id, source)
+local function consider(id, source, bagLink)
   local info = itemInfo(id)
+  if type(bagLink) == "string" and bagLink ~= "" then
+    info.link = bagLink
+  end
   -- 客户端尚未缓存物品数据：调用方应重试，不能当「不是提升」丢掉
   if not info or not info.name then return nil, "loading" end
   local forAh = source == "拍卖行"
@@ -1496,19 +1507,35 @@ local function consider(id, source)
   if classWeaponOk and not classWeaponOk(id, equipLoc) then
     return nil, "usable"
   end
+  local wornOnly = source == "背包"
   if equipLoc == "INVTYPE_WEAPON" and dungeonScoreCache.dualWield and dungeonScoreCache.dualWield() then
-    local hand, handWhy = dungeonScoreCache.furyWeaponSlot(info)
+    local hand, handWhy = dungeonScoreCache.furyWeaponSlot(info, wornOnly)
     if handWhy == "loading" then return nil, "loading" end
     if not hand then return nil, handWhy or "gain" end
     slot = hand
   end
-  local up, why = upgradeAgainst(info, slot)
+  local up, why = upgradeAgainst(info, slot, wornOnly)
   if why == "loading" then return nil, "loading" end
   if up then
     up.source = source
     return up
   end
   return nil, "gain"
+end
+
+--- 背包装备相对当前穿着的提升分。算法与装备提升页相同，含自定义权重。
+function WGA.UpgradeBagGain(linkOrId)
+  local id = tonumber(linkOrId)
+  if not id and type(linkOrId) == "string" then
+    id = tonumber(linkOrId:match("item:(%d+)"))
+  end
+  if not id or id <= 0 then return nil end
+  local up, why = consider(id, "背包", type(linkOrId) == "string" and linkOrId or nil)
+  if why == "loading" then return nil, "loading" end
+  if not up then return nil end
+  local gain = tonumber(up.gain)
+  if not gain or gain <= 0 then return nil end
+  return gain
 end
 
 ensureParsedItem = function(id)
@@ -6081,4 +6108,5 @@ function WGA.UpgradeRulesChanged()
   end
   if WGA.RefreshUpgradePanel then pcall(WGA.RefreshUpgradePanel) end
   if WGA.RefreshUpgradeAHNative then pcall(WGA.RefreshUpgradeAHNative) end
+  if WGA.RefreshBagUpgradeMarks then pcall(WGA.RefreshBagUpgradeMarks) end
 end

@@ -1,3 +1,9 @@
+1.1.37
+
+- Merchant: Settings → General can turn on auto repair, guild repair first, and selling gray junk. All three default off. Opening a merchant repairs gear or sells gray non-quest junk the vendor will buy, then chat lists the summary.
+- Bags and quest rewards: upgradeable gear keeps the item level at the top left and shows the gain at the bottom right. Settings → General can turn this off. It defaults on, uses the current spec weights, and recalculates after a talent change. These marks compare only with worn gear.
+- Gear upgrades: scoring uses the item's own stats. Set bonuses and applied enchants are not counted.
+
 1.1.36
 
 - Group finder: right-click a listing to skip that leader for a set time. The default is 4 hours, and Settings → Looking For Group can change it. Skips are saved per character, do not report the listing, and do not add the leader to the blacklist. The listing tooltip says so in red under the note. The filter panel has a Skip tab that lists each leader with the remaining time, name above the time, and can remove one entry or clear the list.

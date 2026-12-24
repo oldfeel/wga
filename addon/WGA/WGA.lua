@@ -6,7 +6,7 @@
 
 local ADDON_NAME = ...
 WGA = WGA or {}
-WGA.VERSION = "1.1.36"
+WGA.VERSION = "1.1.37"
 
 local DEFAULT_AUTO_MINUTES = 2
 local MIN_AUTO_MINUTES = 1
@@ -155,6 +155,13 @@ local function defaults()
   if type(WGADB.lfg) ~= "table" then
     WGADB.lfg = {}
   end
+  if type(WGADB.merchant) ~= "table" then
+    WGADB.merchant = {}
+  end
+  if WGADB.merchant.repair == nil then WGADB.merchant.repair = false end
+  if WGADB.merchant.guild_repair == nil then WGADB.merchant.guild_repair = false end
+  if WGADB.merchant.sell_gray == nil then WGADB.merchant.sell_gray = false end
+  if WGADB.bag_upgrade == nil then WGADB.bag_upgrade = true end
 end
 
 local flushPrompt
@@ -536,6 +543,8 @@ frame:SetScript("OnEvent", function(_, event, arg1)
     if WGA.InitEnchantOrders then pcall(WGA.InitEnchantOrders) end
     if WGA.InitCharity then pcall(WGA.InitCharity) end
     if WGA.InitUpgrade then pcall(WGA.InitUpgrade) end
+    if WGA.InitBagUpgrade then pcall(WGA.InitBagUpgrade) end
+    if WGA.InitMerchant then pcall(WGA.InitMerchant) end
     if WGA.InitLfgUI then pcall(WGA.InitLfgUI) end
     if WGA.InitActivityUI then pcall(WGA.InitActivityUI) end
     if WGA.ApplyBgListeners then pcall(WGA.ApplyBgListeners) end
