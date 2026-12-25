@@ -952,13 +952,14 @@ local function worseSlot(a, b)
   return b, eb
 end
 
-local function usable(info, forAh)
+local function usable(info, forAh, ignoreReq)
   if not info or not info.name then return false end
   local q = tonumber(info.quality) or 0
   -- 绿/蓝/紫；白灰材料在无部位时也会被 slot 过滤掉
   if q < 2 or q > 4 then return false end
   local req = tonumber(info.req) or 0
-  if req > playerLevel() then return false end
+  -- 背包比分仍要算出提升点数，等级不够也继续比
+  if not ignoreReq and req > playerLevel() then return false end
   -- 拍卖行才限「当前等级减 10」；地下城冒险指南不过这条
   if forAh and req > 0 and req < ahMinLevel() then return false end
   -- 不用 IsUsableItem：Forever 上对未入包的装绑常误判 false，会把提升全滤掉
@@ -1467,7 +1468,7 @@ local function consider(id, source, bagLink)
   -- 客户端尚未缓存物品数据：调用方应重试，不能当「不是提升」丢掉
   if not info or not info.name then return nil, "loading" end
   local forAh = source == "拍卖行"
-  if not usable(info, forAh) then return nil, "usable" end
+  if not usable(info, forAh, source == "背包") then return nil, "usable" end
   local equipLoc = info.equipLoc
   if type(equipLoc) ~= "string" or equipLoc == "" or equipLoc == "INVTYPE_NON_EQUIP" then
     -- 名字到了但部位未到，再等几帧

@@ -20,9 +20,12 @@ GuildScope.lua
 Activity.lua
 ActivityChannel.lua
 ChatStore.lua
+ChatGroup.lua
 ChatTrade.lua
+ChatFilter.lua
 Theme.lua
 Widgets.lua
+ChatFilterUI.lua
 ArmoryUI.lua
 EnchantData.lua
 EnchantOrders.lua
@@ -44,5 +47,7 @@ UpgradeAHNative.lua
 UpgradeAHTab.lua
 BagUpgrade.lua
 Merchant.lua
+Comprehend.lua
+Tooltip.lua
 ActivityUI.lua
 UI.lua

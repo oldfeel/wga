@@ -1,0 +1,3 @@
+<Bindings>
+    <Binding name="WGA_COMPREHEND" header="WGA" />
+</Bindings>

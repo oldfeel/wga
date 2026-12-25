@@ -51,6 +51,7 @@ end
 local function defaults()
   WGADB = WGADB or {}
   WGADB.snapshots = nil
+  WGADB.chat_archive = nil
   WGADB.last = WGADB.last or nil
   WGADB.chars = WGADB.chars or {}
   -- 与桌面同源：chars 空时从 chars_json 还原
@@ -162,6 +163,11 @@ local function defaults()
   if WGADB.merchant.guild_repair == nil then WGADB.merchant.guild_repair = false end
   if WGADB.merchant.sell_gray == nil then WGADB.merchant.sell_gray = false end
   if WGADB.bag_upgrade == nil then WGADB.bag_upgrade = true end
+  if WGADB.mouse_tip == nil then WGADB.mouse_tip = true end
+  if type(WGADB.comprehend) ~= "table" then WGADB.comprehend = {} end
+  if WGADB.comprehend.enabled == nil then WGADB.comprehend.enabled = true end
+  if type(WGADB.chat_filter) ~= "table" then WGADB.chat_filter = {} end
+  if WGADB.chat_filter.enabled == nil then WGADB.chat_filter.enabled = true end
 end
 
 local flushPrompt
@@ -539,12 +545,16 @@ frame:SetScript("OnEvent", function(_, event, arg1)
     if WGA.InitGuildScope then pcall(WGA.InitGuildScope) end
     if WGA.InitActivity then pcall(WGA.InitActivity) end
     if WGA.InitChatStore then pcall(WGA.InitChatStore) end
+    if WGA.InitChatGroup then pcall(WGA.InitChatGroup) end
     if WGA.InitChatTrade then pcall(WGA.InitChatTrade) end
+    if WGA.InitChatFilter then pcall(WGA.InitChatFilter) end
     if WGA.InitEnchantOrders then pcall(WGA.InitEnchantOrders) end
     if WGA.InitCharity then pcall(WGA.InitCharity) end
     if WGA.InitUpgrade then pcall(WGA.InitUpgrade) end
     if WGA.InitBagUpgrade then pcall(WGA.InitBagUpgrade) end
     if WGA.InitMerchant then pcall(WGA.InitMerchant) end
+    if WGA.InitComprehend then pcall(WGA.InitComprehend) end
+    if WGA.InitTooltip then pcall(WGA.InitTooltip) end
     if WGA.InitLfgUI then pcall(WGA.InitLfgUI) end
     if WGA.InitActivityUI then pcall(WGA.InitActivityUI) end
     if WGA.ApplyBgListeners then pcall(WGA.ApplyBgListeners) end

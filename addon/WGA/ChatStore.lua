@@ -85,6 +85,10 @@ local function currentCharKey()
   return cachedCharKey
 end
 
+function WGA.ChatCurrentCharKey()
+  return currentCharKey()
+end
+
 function WGA.ChatEnsureDefaults()
   WGADB = WGADB or {}
   if type(WGADB.chat) ~= "table" then
@@ -506,6 +510,7 @@ function WGA.ChatListConversations()
     if seen[key] then return end
     local c = b.convs[key]
     if not c then return end
+    if (c.kind or "") == "debug" or key == DEBUG_KEY then return end
     -- 已退出但不在最近 10 个：不展示
     if (c.kind or "") == "channel" and c.left then
       local keep = false
@@ -579,29 +584,7 @@ function WGA.ChatListConversations()
     if ta ~= tb then return ta > tb end
     return tostring(a.key) < tostring(b.key)
   end)
-  -- 调试日志固定在会话列表最前
-  local pinned, rest = nil, {}
-  for _, item in ipairs(list) do
-    if item.kind == "debug" or item.key == DEBUG_KEY then
-      pinned = item
-    else
-      rest[#rest + 1] = item
-    end
-  end
-  if not pinned then
-    pinned = {
-      key = DEBUG_KEY,
-      name = "调试日志",
-      kind = "debug",
-      last_t = 0,
-      unread = 0,
-      preview = "插件调试输出",
-      listening = true,
-      left = false,
-    }
-  end
-  table.insert(rest, 1, pinned)
-  return rest
+  return list
 end
 
 --- 取会话消息（时间正序）。limit>0 时只返回最近 limit 条，避免 UI 拿到整表

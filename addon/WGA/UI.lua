@@ -349,7 +349,7 @@ local function refreshConfig()
   if p.autoCheck then
     p.autoCheck:SetChecked(st.enabled and true or false)
   end
-  if p.intervalBox then
+  if p.intervalBox and not (p.intervalBox.HasFocus and p.intervalBox:HasFocus()) then
     p.intervalBox:SetText(tostring(st.interval_min or 2))
   end
   if p.statusText then
@@ -377,6 +377,12 @@ local function refreshConfig()
   if p.bagUpgradeCheck and WGA.BagUpgradeOn then
     p.bagUpgradeCheck:SetChecked(WGA.BagUpgradeOn() and true or false)
   end
+  if p.mouseTipCheck and WGA.MouseTipOn then
+    p.mouseTipCheck:SetChecked(WGA.MouseTipOn() and true or false)
+  end
+  if p.comprehendCheck and WGA.ComprehendOn then
+    p.comprehendCheck:SetChecked(WGA.ComprehendOn() and true or false)
+  end
   if WGA.RefreshUpgradeRuleSettings then WGA.RefreshUpgradeRuleSettings() end
   if p.skinButtons then
     local cur = Theme and Theme.skin or "dark"
@@ -384,11 +390,14 @@ local function refreshConfig()
       if btn.SetSelected then btn:SetSelected(id == cur) end
     end
   end
-  if p.applyWindowBox and WGA.GetLfgApplyWindowMinutes then
+  if p.applyWindowBox and WGA.GetLfgApplyWindowMinutes and not (p.applyWindowBox.HasFocus and p.applyWindowBox:HasFocus()) then
     p.applyWindowBox:SetText(tostring(WGA.GetLfgApplyWindowMinutes()))
   end
-  if p.skipHoursBox and WGA.GetLfgSkipHours then
+  if p.skipHoursBox and WGA.GetLfgSkipHours and not (p.skipHoursBox.HasFocus and p.skipHoursBox:HasFocus()) then
     p.skipHoursBox:SetText(tostring(WGA.GetLfgSkipHours()))
+  end
+  if p.chatSkipHoursBox and WGA.ChatGroupSkipHours and not (p.chatSkipHoursBox.HasFocus and p.chatSkipHoursBox:HasFocus()) then
+    p.chatSkipHoursBox:SetText(tostring(WGA.ChatGroupSkipHours()))
   end
   if p.aboutBoxes then
     for _, box in ipairs(p.aboutBoxes) do
@@ -398,6 +407,7 @@ local function refreshConfig()
     end
   end
   if WGA.RefreshCharitySettings then WGA.RefreshCharitySettings() end
+  if WGA.RefreshChatFilterSettings then WGA.RefreshChatFilterSettings() end
 end
 
 
@@ -533,6 +543,7 @@ local SETTINGS_GROUPS = {
   { id = "orders", label = "订单" },
   { id = "chat", label = "聊天" },
   { id = "guild", label = "公会" },
+  { id = "class", label = "职业插件" },
 }
 
 --- 设置页（主窗「设置」页签内：左侧分组菜单 + 右侧内容）
@@ -702,8 +713,37 @@ function WGA.MountSettingsPanel(parent)
   skipUnit:SetPoint("LEFT", skipBox, "RIGHT", 8, 0)
   p.skipHoursBox = skipBox
 
-  -- 聊天暂无设置；公会活动的设置放在「公会」
-  emptyPage("chat", "聊天")
+  local chatSettings = makePage("chat")
+  pageTitle(chatSettings, "聊天")
+  local chatSkipIntro = Widgets:Text(chatSettings, "small",
+    "在聊天分组的玩家列表里右键一名玩家，这段时间内不再显示。按当前角色分别保存，到期后自动恢复。", "muted")
+  chatSkipIntro:SetPoint("TOPLEFT", 0, -28)
+  chatSkipIntro:SetPoint("TOPRIGHT", 0, -28)
+  chatSkipIntro:SetJustifyH("LEFT")
+  if chatSkipIntro.SetWordWrap then chatSkipIntro:SetWordWrap(true) end
+  local chatSkipLabel = Widgets:Text(chatSettings, "body", "跳过时长", "text")
+  chatSkipLabel:SetPoint("TOPLEFT", 0, -58)
+  local chatSkipBox = Widgets:Input(chatSettings, 56, 22)
+  chatSkipBox:SetPoint("LEFT", chatSkipLabel, "RIGHT", 12, 0)
+  chatSkipBox:SetNumeric(true)
+  chatSkipBox:SetMaxLetters(2)
+  local function chatSkipHoursValue(self)
+    if WGA.SetChatGroupSkipHours then
+      self:SetText(tostring(WGA.SetChatGroupSkipHours(self:GetText())))
+    end
+    self:ClearFocus()
+  end
+  chatSkipBox:SetScript("OnEnterPressed", chatSkipHoursValue)
+  chatSkipBox:SetScript("OnEditFocusLost", chatSkipHoursValue)
+  local chatSkipUnit = Widgets:Text(chatSettings, "small", "小时（默认 4）", "muted")
+  chatSkipUnit:SetPoint("LEFT", chatSkipBox, "RIGHT", 8, 0)
+  p.chatSkipHoursBox = chatSkipBox
+  if WGA.MountChatFilterSettings then
+    WGA.MountChatFilterSettings(chatSettings)
+  else
+    local fs = Widgets:Text(chatSettings, "body", "频道净化未加载", "muted")
+    fs:SetPoint("TOPLEFT", 0, -36)
+  end
   local guildSettings = makePage("guild")
   pageTitle(guildSettings, "公会")
   local guildHint = Widgets:Text(guildSettings, "small",
@@ -722,14 +762,44 @@ function WGA.MountSettingsPanel(parent)
     fs:SetPoint("TOPLEFT", 0, -36)
   end
 
-  -- 通用：界面皮肤、小地图按钮
-  local generalPage = makePage("general")
-  pageTitle(generalPage, "通用")
-  local generalScroll = Widgets:ScrollArea(generalPage, 400, 400)
-  generalScroll:SetPoint("TOPLEFT", 0, -28)
-  generalScroll:SetPoint("BOTTOMRIGHT", 0, 0)
+  -- 通用：顶部四组，界面与保存、商人、背包、鼠标提示
+  local generalHost = makePage("general")
+  pageTitle(generalHost, "通用")
+  local generalTabs = {
+    { id = "base", label = "通用" },
+    { id = "merchant", label = "商人" },
+    { id = "bag", label = "背包" },
+    { id = "tip", label = "鼠标提示" },
+  }
+  local generalBar = Widgets:TabBar(generalHost, generalTabs)
+  generalBar:SetPoint("TOPLEFT", 0, -32)
+  generalBar:SetHeight(40)
+  local generalFrames = {}
+  for i = 1, #generalTabs do
+    local frame = CreateFrame("Frame", nil, generalHost)
+    frame:SetPoint("TOPLEFT", 0, -80)
+    frame:SetPoint("BOTTOMRIGHT", 0, 0)
+    frame:Hide()
+    generalFrames[generalTabs[i].id] = frame
+  end
+  local generalScroll = Widgets:ScrollArea(generalFrames.base, 400, 400)
+  generalScroll:SetAllPoints(generalFrames.base)
   generalScroll:SetContentHeight(1280)
-  generalPage = generalScroll.child
+  local generalPage = generalScroll.child
+  local merchantPage = generalFrames.merchant
+  local bagPage = generalFrames.bag
+  local tipPage = generalFrames.tip
+  local function showGeneralTab(id)
+    if not generalFrames[id] then id = "base" end
+    p.generalTabId = id
+    generalBar:SetSelected(id)
+    for tabId, frame in pairs(generalFrames) do
+      if tabId == id then frame:Show() else frame:Hide() end
+    end
+  end
+  generalBar:OnChange(showGeneralTab)
+  p.generalBar = generalBar
+  p.showGeneralTab = showGeneralTab
 
   pageSection(generalPage, "界面皮肤", -8)
   local prevSkinBtn
@@ -834,12 +904,10 @@ function WGA.MountSettingsPanel(parent)
     p.bgChecks[spec[1]] = row
   end
 
-  pageSeparator(generalPage, -360)
-  pageSection(generalPage, "商人", -372)
-  local merchantHint = Widgets:Text(generalPage, "small",
+  local merchantHint = Widgets:Text(merchantPage, "small",
     "打开商人时按勾选自动处理。三项默认都关闭。鼠标放在勾选上可看说明。", "muted")
-  merchantHint:SetPoint("TOPLEFT", 0, -390)
-  merchantHint:SetPoint("TOPRIGHT", 0, -390)
+  merchantHint:SetPoint("TOPLEFT", 0, -8)
+  merchantHint:SetPoint("TOPRIGHT", 0, -8)
   merchantHint:SetJustifyH("LEFT")
   if merchantHint.SetWordWrap then merchantHint:SetWordWrap(true) end
   p.merchantChecks = {}
@@ -853,8 +921,8 @@ function WGA.MountSettingsPanel(parent)
   }
   for i = 1, #merchantRows do
     local spec = merchantRows[i]
-    local row = Widgets:Check(generalPage, spec[2])
-    row:SetPoint("TOPLEFT", 0, -416 - (i - 1) * 28)
+    local row = Widgets:Check(merchantPage, spec[2])
+    row:SetPoint("TOPLEFT", 0, -36 - (i - 1) * 28)
     row:SetOnClick(function(self)
       if WGA.SetMerchant then WGA.SetMerchant(spec[1], self:GetChecked() and true or false) end
       refreshConfig()
@@ -863,10 +931,8 @@ function WGA.MountSettingsPanel(parent)
     p.merchantChecks[spec[1]] = row
   end
 
-  pageSeparator(generalPage, -512)
-  pageSection(generalPage, "背包", -524)
-  local bagUpgradeRow = Widgets:Check(generalPage, "显示装备提升值")
-  bagUpgradeRow:SetPoint("TOPLEFT", 0, -540)
+  local bagUpgradeRow = Widgets:Check(bagPage, "显示装备提升值")
+  bagUpgradeRow:SetPoint("TOPLEFT", 0, -8)
   bagUpgradeRow:SetOnClick(function(self)
     if WGA.SetBagUpgrade then WGA.SetBagUpgrade(self:GetChecked() and true or false) end
     refreshConfig()
@@ -878,11 +944,25 @@ function WGA.MountSettingsPanel(parent)
   end
   p.bagUpgradeCheck = bagUpgradeRow
 
-  pageSeparator(generalPage, -580)
-  if WGA.MountUpgradeRuleSettings then
-    local used = WGA.MountUpgradeRuleSettings(generalPage, -592) or 0
-    generalScroll:SetContentHeight(math.max(1100, 592 + used + 48))
+  local mouseTipRow = Widgets:Check(tipPage, "鼠标提示")
+  mouseTipRow:SetPoint("TOPLEFT", 0, -8)
+  mouseTipRow:SetOnClick(function(self)
+    if WGA.SetMouseTip then WGA.SetMouseTip(self:GetChecked() and true or false) end
+    refreshConfig()
+  end)
+  bindCheckTip(mouseTipRow, "鼠标提示",
+    "默认开启。玩家提示显示职业色名字、职业图标，组队时再显示职责图标，以及公会、天赋、装等和 GearScore。职业、阵营和 PVP 会合成一行。物品提示显示物品等级和该件 GearScore。关掉后不再改系统提示。若仍启用 TacoTip，这里不会重复追加。")
+  if WGA.MouseTipOn then
+    mouseTipRow:SetChecked(WGA.MouseTipOn() and true or false)
   end
+  p.mouseTipCheck = mouseTipRow
+
+  pageSeparator(generalPage, -356)
+  if WGA.MountUpgradeRuleSettings then
+    local used = WGA.MountUpgradeRuleSettings(generalPage, -368) or 0
+    generalScroll:SetContentHeight(math.max(720, 368 + used + 48))
+  end
+  showGeneralTab("base")
 
   local aboutPage = makePage("about")
   pageTitle(aboutPage, "关于")
@@ -1009,6 +1089,70 @@ function WGA.MountSettingsPanel(parent)
   status:SetPoint("TOPRIGHT", 0, -170)
   status:SetJustifyH("LEFT")
   p.statusText = status
+
+  local classPage = makePage("class")
+  pageTitle(classPage, "职业插件")
+  local classTabs = {
+    { id = "WARRIOR", label = "战士" },
+    { id = "PALADIN", label = "圣骑士" },
+    { id = "HUNTER", label = "猎人" },
+    { id = "ROGUE", label = "潜行者" },
+    { id = "PRIEST", label = "牧师" },
+    { id = "SHAMAN", label = "萨满" },
+    { id = "MAGE", label = "法师" },
+    { id = "WARLOCK", label = "术士" },
+    { id = "DRUID", label = "德鲁伊" },
+  }
+  local classBar = Widgets:TabBar(classPage, classTabs)
+  classBar:SetPoint("TOPLEFT", 0, -32)
+  classBar:SetHeight(40)
+  p.classPluginBar = classBar
+  local classEmpty = Widgets:Text(classPage, "body", "该职业暂无设置", "muted")
+  classEmpty:SetPoint("TOPLEFT", 0, -88)
+  p.classPluginEmpty = classEmpty
+  local comprehendRow = Widgets:Check(classPage, "解读卷轴")
+  comprehendRow:SetPoint("TOPLEFT", 0, -84)
+  comprehendRow:SetOnClick(function(self)
+    if WGA.SetComprehend then WGA.SetComprehend(self:GetChecked() and true or false) end
+    refreshConfig()
+  end)
+  bindCheckTip(comprehendRow, "解读卷轴",
+    "默认开启。只对已学会解读的法师生效。左键点按钮尝试解读一张未翻译卷轴，右键拖动可移动按钮。战斗中不能使用。关掉后不再显示按钮。")
+  if WGA.ComprehendOn then
+    comprehendRow:SetChecked(WGA.ComprehendOn() and true or false)
+  end
+  p.comprehendCheck = comprehendRow
+  local function showClassPlugin(id)
+    local known = false
+    for i = 1, #classTabs do
+      if classTabs[i].id == id then known = true end
+    end
+    if not known then id = "WARRIOR" end
+    p.classPluginId = id
+    classBar:SetSelected(id)
+    if id == "MAGE" then
+      comprehendRow:Show()
+      classEmpty:Hide()
+    else
+      comprehendRow:Hide()
+      classEmpty:Show()
+    end
+  end
+  classBar:OnChange(showClassPlugin)
+  local playerClass
+  if UnitClass then
+    local ok, _, classFile = pcall(UnitClass, "player")
+    local hidden = false
+    if ok and issecretvalue then
+      local okSecret, yes = pcall(issecretvalue, classFile)
+      hidden = okSecret and yes
+    end
+    if ok and not hidden and type(classFile) == "string" then
+      playerClass = classFile
+    end
+  end
+  showClassPlugin(playerClass)
+  p.showClassPlugin = showClassPlugin
 
   selectGroup(SETTINGS_GROUPS[1].id)
   settingsPanel = p

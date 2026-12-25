@@ -225,16 +225,22 @@ function Widgets:Input(parent, width, height)
   local h = height or 24
   local wrap = CreateFrame("Frame", nil, parent, "BackdropTemplate")
   wrap:SetSize((width or 200) + 4, h + 6)
+  wrap:EnableMouse(true)
   applyPaper(wrap, "background")
 
   local box = CreateFrame("EditBox", nil, wrap)
   box:SetPoint("LEFT", 8, 0)
   box:SetPoint("RIGHT", -8, 0)
   box:SetHeight(h)
+  box:EnableMouse(true)
+  if box.EnableKeyboard then box:EnableKeyboard(true) end
   box:SetAutoFocus(false)
   box:SetFontObject(Theme.fonts.body)
   box:SetTextInsets(0, 0, 0, 0)
   Theme:ApplyText(box, "text")
+  wrap:SetScript("OnMouseDown", function()
+    box:SetFocus()
+  end)
   box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
   -- Tab 由 LinkTabOrder 接线；未接线时 Tab 仅失焦
   box:SetScript("OnTabPressed", function(self)

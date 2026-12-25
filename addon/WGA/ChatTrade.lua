@@ -1146,14 +1146,26 @@ local function makeMenuButton(text, fn)
   return nil
 end
 
+local function muteMenuLabel(name)
+  if WGA.ChatFilterMuted and WGA.ChatFilterMuted(name) then
+    return "取消屏蔽此人发言"
+  end
+  return "屏蔽此人频道发言"
+end
+
+local function toggleMute(name)
+  if WGA.ToggleChatFilterMute then WGA.ToggleChatFilterMute(name) end
+end
+
 local function insertIntoOtherGroup(description, name, unit)
   local otherIndex = findOtherGroupIndex(description)
   if not otherIndex or type(description.Insert) ~= "function" then return false end
   local items = {
     makeMenuButton("wga 目标", function() doTarget(name, unit) end),
     makeMenuButton("邀请到公会", function() doGuildInvite(name) end),
+    makeMenuButton(muteMenuLabel(name), function() toggleMute(name) end),
   }
-  if not items[1] or not items[2] then return false end
+  if not items[1] or not items[2] or not items[3] then return false end
   local insertAt = otherIndex + 1
   local inserted = 0
   for i = #items, 1, -1 do
@@ -1175,6 +1187,9 @@ local function appendWgaGroup(description, name, unit)
   end)
   pcall(description.CreateButton, description, "邀请到公会", function()
     doGuildInvite(name)
+  end)
+  pcall(description.CreateButton, description, muteMenuLabel(name), function()
+    toggleMute(name)
   end)
 end
 
