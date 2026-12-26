@@ -1,5 +1,5 @@
---[[ 战士战斗怒吼监控。显示在个人头像下方。
-     脱战时直接读增益；战斗中增益可能读不到，改用自己的施法重新计时。 ]]
+--[[ 战士战斗怒吼监控。只在战斗中显示在个人头像下方。
+     脱战时先记下剩余时间；战斗中增益读不到时，沿用记下的时间，并用自己的施法重新计时。 ]]
 
 local SHOUT_IDS = {
   [6673] = true, [5242] = true, [6192] = true, [11549] = true,
@@ -137,7 +137,8 @@ local function readUnitShout(unit)
       if spellAuraReadable(spellId) then
         anyReadable = true
         local aura = call(C_UnitAuras.GetPlayerAuraBySpellID, spellId)
-        if type(aura) == "table" and not secret(aura) then
+        if secret(aura) then return false, nil, false end
+        if type(aura) == "table" then
           local up, expires = readAuraTime(aura)
           return up, expires, true
         end
@@ -379,20 +380,35 @@ local function savePosition(self)
   }
 end
 
+local function playerInCombat()
+  if type(InCombatLockdown) == "function" then
+    local yes = call(InCombatLockdown)
+    if yes == true then return true end
+    if yes == false then return false end
+  end
+  return call(UnitAffectingCombat, "player") == true
+end
+
 local function shouldShow()
   if not playerIsWarrior() or not WGA.BattleShoutOn() then return false end
+  if not playerInCombat() then return false end
   if PlayerFrame and PlayerFrame.IsShown and not PlayerFrame:IsShown() then return false end
   return true
 end
 
 function WGA.RefreshBattleShout()
+  if not playerIsWarrior() or not WGA.BattleShoutOn() then
+    if frame then frame:Hide() end
+    return
+  end
   if not frame then return end
+  -- 脱战也要记下增益，进战后读不到时才能显示剩余时间
+  refreshShout()
   if not shouldShow() then
     frame:Hide()
     return
   end
   placeFrame()
-  refreshShout()
   paint()
   frame:Show()
 end
@@ -539,7 +555,10 @@ function WGA.InitBattleShout()
   events:SetScript("OnEvent", function(_, event, unit, _, spellId)
     if event == "UNIT_SPELLCAST_SUCCEEDED" then
       if secret(unit) or unit ~= "player" then return end
-      if playerIsWarrior() and WGA.BattleShoutOn() then onShoutCast(spellId) end
+      if playerIsWarrior() and WGA.BattleShoutOn() then
+        onShoutCast(spellId)
+        WGA.RefreshBattleShout()
+      end
       return
     end
     if event == "UNIT_AURA" then

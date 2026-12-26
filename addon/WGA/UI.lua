@@ -1164,7 +1164,7 @@ function WGA.MountSettingsPanel(parent)
     refreshConfig()
   end)
   bindCheckTip(shoutRow, "战斗怒吼监控",
-    "默认开启。只对战士生效，在个人头像下方显示战斗怒吼剩余时间。按住图标可以拖到别处，位置会记住。组队时如果能读到增益，会标出缺少战斗怒吼的人数。战斗中以自己的施法重新计时。关掉后不再显示。")
+    "默认开启。只对战士生效，战斗中在个人头像下方显示战斗怒吼剩余时间。非战斗时不显示。按住图标可以拖到别处，位置会记住。组队时如果能读到增益，会标出缺少战斗怒吼的人数。战斗中以自己的施法重新计时。关掉后不再显示。")
   shoutRow:Hide()
   p.shoutCheck = shoutRow
   local function showClassPlugin(id)
