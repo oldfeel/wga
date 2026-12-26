@@ -8,7 +8,6 @@ local Widgets = WGA.Widgets
 local chatPanel
 local activeKey
 local groupPane = "content"
-local groupKeyword
 local groupPaused = {}
 local LEFT_W = 220
 local PAINT_MSG_CAP = 80 -- 渲染窗口：200 条全量重建/重排会明显卡顿，只渲染最近 N 条
@@ -28,7 +27,9 @@ local function setButtonLabel(btn, text)
 end
 
 local function groupIsPaused(groupId)
-  return groupId and groupPaused[groupId] ~= nil
+  if not groupId then return false end
+  if groupPaused[groupId] ~= nil then return true end
+  return WGA.ChatGroupIsPaused and WGA.ChatGroupIsPaused(groupId) or false
 end
 
 local function refreshChatTabBadge()
@@ -120,8 +121,12 @@ local function messagesForActive()
   if not activeKey then return {} end
   local groupId = activeGroupId()
   if groupId then
-    local paused = groupPaused[groupId]
-    if paused then
+    if groupIsPaused(groupId) then
+      local paused = groupPaused[groupId]
+      if not paused then
+        paused = {}
+        groupPaused[groupId] = paused
+      end
       local actionRev = (WGA.ChatGroupActionRev and WGA.ChatGroupActionRev()) or 0
       if type(paused.players) ~= "table" or actionRev ~= paused.actionRev then
         paused.players = (WGA.ChatGroupPlayers and WGA.ChatGroupPlayers(groupId, PAINT_MSG_CAP)) or {}
@@ -367,7 +372,8 @@ local function skipGroupPlayer(name)
   local hours = (WGA.ChatGroupSkipHours and WGA.ChatGroupSkipHours()) or 4
   print("|cff33ff99WGA|r 已跳过 " .. tostring(name) .. "，" .. tostring(hours) .. " 小时内不再显示")
   local pausedId = activeGroupId()
-  if pausedId and groupPaused[pausedId] then
+  if pausedId and groupIsPaused(pausedId) then
+    if not groupPaused[pausedId] then groupPaused[pausedId] = {} end
     groupPaused[pausedId].players = (WGA.ChatGroupPlayers and WGA.ChatGroupPlayers(pausedId, PAINT_MSG_CAP)) or {}
   end
   if chatPanel then
@@ -1068,7 +1074,6 @@ local function paintConvList(p)
             activeKey = self._key
             rememberActiveKey()
             groupPane = "content"
-            groupKeyword = nil
             local groupId = activeGroupId()
             if groupId and WGA.ChatGroupMarkRead then
               WGA.ChatGroupMarkRead(groupId)
@@ -1148,29 +1153,65 @@ local function paintGroupSettings(p)
     end
     if #words == 0 then p.groupKeywordEmpty:Show() else p.groupKeywordEmpty:Hide() end
   end
-  local y = -4
+  if p.groupKeywordList.SyncChildWidth then p.groupKeywordList:SyncChildWidth() end
+  local maxW = (p.groupKeywordList.child and p.groupKeywordList.child:GetWidth()) or 280
+  if maxW < 80 then maxW = 280 end
+  local chipH = 22
+  local gapX = 10
+  local gapY = 10
+  local x = 2
+  local y = -8
   for i = 1, #words do
     local word = words[i]
-    local row = rows[i]
-    if not row then
-      row = Widgets:Button(p.groupKeywordList.child, word, 220, 24)
-      row:SetScript("OnClick", function(self)
-        groupKeyword = self._word
+    local chip = rows[i]
+    if not chip then
+      chip = Widgets:Chip(p.groupKeywordList.child, word, "muted")
+      chip:SetHeight(chipH)
+      local del = Widgets:CloseButton(chip, 14)
+      del:SetPoint("TOPRIGHT", chip, "TOPRIGHT", 5, 5)
+      del:HookScript("OnEnter", function(self)
+        if GameTooltip then
+          GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+          GameTooltip:SetText("删除")
+          GameTooltip:Show()
+        end
+      end)
+      del:SetScript("OnClick", function(self)
+        local host = self:GetParent()
+        local id = activeGroupId()
+        if id and host and host._word and WGA.ChatGroupRemoveKeyword then
+          WGA.ChatGroupRemoveKeyword(id, host._word)
+        end
         if WGA.RefreshChatHub then WGA.RefreshChatHub() end
       end)
-      rows[i] = row
+      chip.del = del
+      rows[i] = chip
     end
-    row._word = word
-    if row.SetLabel then row:SetLabel(word) end
-    row:ClearAllPoints()
-    row:SetPoint("TOPLEFT", 0, y)
-    if row.SetSelected then row:SetSelected(groupKeyword == word) end
-    row:Show()
-    y = y - 28
+    chip._word = word
+    if chip.SetChipText then chip:SetChipText(word, "muted") end
+    local textW = (chip.label and chip.label.GetStringWidth and chip.label:GetStringWidth()) or 40
+    chip:SetWidth(math.max(52, textW + 28))
+    if chip.label then
+      chip.label:ClearAllPoints()
+      chip.label:SetPoint("LEFT", 8, 0)
+      chip.label:SetPoint("RIGHT", -14, 0)
+      chip.label:SetJustifyH("LEFT")
+    end
+    if x > 2 and (x + chip:GetWidth() + 6) > maxW then
+      x = 2
+      y = y - chipH - gapY
+    end
+    chip:ClearAllPoints()
+    chip:SetPoint("TOPLEFT", x, y)
+    chip:Show()
+    if chip.del then chip.del:Show() end
+    x = x + chip:GetWidth() + gapX
   end
   for i = #words + 1, #rows do rows[i]:Hide() end
   p.groupKeywordRows = rows
-  p.groupKeywordList:SetContentHeight(math.max(40, -y + 8))
+  local contentH = 40
+  if #words > 0 then contentH = math.max(40, -y + chipH + 12) end
+  p.groupKeywordList:SetContentHeight(contentH)
 end
 
 local function refreshChatHub()
@@ -1368,7 +1409,7 @@ function WGA.MountChatHubPanel(parent)
   p.pauseBtn:SetScript("OnClick", function()
     local groupId = activeGroupId()
     if not groupId then return end
-    if groupPaused[groupId] then
+    if groupIsPaused(groupId) then
       groupPaused[groupId] = nil
       if WGA.ChatGroupSetPaused then WGA.ChatGroupSetPaused(groupId, false) end
     else
@@ -1418,7 +1459,6 @@ function WGA.MountChatHubPanel(parent)
     if not id or not p.groupKeywordBox then return end
     if WGA.ChatGroupAddKeyword then WGA.ChatGroupAddKeyword(id, p.groupKeywordBox:GetText()) end
     p.groupKeywordBox:SetText("")
-    groupKeyword = nil
     refreshChatHub()
   end
   p.groupKeywordBox:SetScript("OnEnterPressed", function(self)
@@ -1428,22 +1468,11 @@ function WGA.MountChatHubPanel(parent)
   local gsAdd = Widgets:Button(p.groupSettings, "添加", 52, 22)
   gsAdd:SetPoint("LEFT", p.groupKeywordBox._paper or p.groupKeywordBox, "RIGHT", 6, 0)
   gsAdd:SetScript("OnClick", addGroupKeyword)
-  local gsDel = Widgets:Button(p.groupSettings, "删除所选", 76, 22)
-  gsDel:SetPoint("LEFT", gsAdd, "RIGHT", 6, 0)
-  gsDel:SetScript("OnClick", function()
-    local id = activeGroupId()
-    if id and groupKeyword and WGA.ChatGroupRemoveKeyword then
-      WGA.ChatGroupRemoveKeyword(id, groupKeyword)
-    end
-    groupKeyword = nil
-    refreshChatHub()
-  end)
   local gsClear = Widgets:Button(p.groupSettings, "清空", 52, 22)
-  gsClear:SetPoint("LEFT", gsDel, "RIGHT", 6, 0)
+  gsClear:SetPoint("LEFT", gsAdd, "RIGHT", 6, 0)
   gsClear:SetScript("OnClick", function()
     local id = activeGroupId()
     if id and WGA.ChatGroupClearKeywords then WGA.ChatGroupClearKeywords(id) end
-    groupKeyword = nil
     refreshChatHub()
   end)
   local gsReset = Widgets:Button(p.groupSettings, "恢复默认", 76, 22)
@@ -1451,7 +1480,6 @@ function WGA.MountChatHubPanel(parent)
   gsReset:SetScript("OnClick", function()
     local id = activeGroupId()
     if id and WGA.ChatGroupResetKeywords then WGA.ChatGroupResetKeywords(id) end
-    groupKeyword = nil
     refreshChatHub()
   end)
   p.groupKeywordList = Widgets:ScrollArea(p.groupSettings, 300, 200)

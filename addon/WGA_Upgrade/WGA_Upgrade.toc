@@ -4,7 +4,7 @@
 ## Notes: Gear upgrade scoring for WGA.
 ## Notes-zhCN: WGA 装备提升模块：提升计算、背包标记和拍卖行页。可在插件列表中单独关闭。
 ## Author: 宜阳县树皮软件开发工作室
-## Version: 1.1.39
+## Version: 1.1.40
 ## IconTexture: Interface\AddOns\WGA\Media\logo
 ## Dependencies: WGA
 ## Category: WGA

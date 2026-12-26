@@ -4,7 +4,7 @@
 ## Notes: Charity services for WGA.
 ## Notes-zhCN: WGA 公益模块。可在插件列表中单独关闭。
 ## Author: 宜阳县树皮软件开发工作室
-## Version: 1.1.39
+## Version: 1.1.40
 ## IconTexture: Interface\AddOns\WGA\Media\logo
 ## Dependencies: WGA
 ## Category: WGA

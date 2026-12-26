@@ -127,16 +127,21 @@ function WGA.EnsureSettingsModules()
 end
 
 -- 登录后立刻要工作的模块：聊天记录与净化、组队邀请、鼠标提示、商人、职业按钮。
--- 订单、公会活动、装备提升只在对应后台打开时提前载入，其余等打开页面再载入。
+-- 背包提升值默认开启，登录后就要载入装备提升模块。订单、公会活动只在对应后台打开时提前载入。
 function WGA.LoadStartupModules()
   local always = { "chat", "lfg", "tooltip", "merchant", "class" }
   for i = 1, #always do
     if WGA.ModuleOn(always[i]) then WGA.EnsureModule(always[i]) end
   end
+  if WGA.ModuleOn("upgrade") then
+    local bagMarks = not WGADB or WGADB.bag_upgrade ~= false
+    if bagMarks or (WGA.BgOn and WGA.BgOn("upgrade")) then
+      WGA.EnsureModule("upgrade")
+    end
+  end
   if WGA.BgOn then
     if WGA.BgOn("orders") then WGA.EnsureModule("orders") end
     if WGA.BgOn("activity") then WGA.EnsureModule("guild") end
-    if WGA.BgOn("upgrade") then WGA.EnsureModule("upgrade") end
     if WGA.BgOn("whisper") then WGA.EnsureModule("chat") end
   end
 end
@@ -153,6 +158,25 @@ function WGA.SettingsGroupEnabled(groupId)
   local mod = SETTINGS_MODULE[groupId]
   if not mod then return false end
   return WGA.ModuleOn(mod)
+end
+
+-- 装备提升是按需模块。打开拍卖行时先载入，底部「装备提升」页签才会出现。
+local function ensureUpgradeForAuction()
+  if not WGA.ModuleOn("upgrade") then return end
+  WGA.EnsureModule("upgrade")
+  if WGA.EnsureUpgradeAHTab then WGA.EnsureUpgradeAHTab() end
+end
+
+if CreateFrame then
+  local ahLoad = CreateFrame("Frame")
+  ahLoad:RegisterEvent("AUCTION_HOUSE_SHOW")
+  pcall(ahLoad.RegisterEvent, ahLoad, "ADDON_LOADED")
+  ahLoad:SetScript("OnEvent", function(_, event, name)
+    if event == "ADDON_LOADED" and name ~= "Blizzard_AuctionHouseUI" and name ~= "Blizzard_AuctionUI" then
+      return
+    end
+    ensureUpgradeForAuction()
+  end)
 end
 
 function WGA.FirstMainTab()

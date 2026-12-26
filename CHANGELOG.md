@@ -1,3 +1,11 @@
+1.1.40
+
+- Chat: group pause is saved per character and stays paused after reload.
+- Chat: group keywords are shown in a wrapping row, and each keyword has a delete button in its top-right corner.
+- Chat: enchant, dungeon, raid, and battleground groups also match common shouts that omit 附魔, 副本, 团本, or 战场. Weekly dungeon shouts with 周常 go to both Quests and Dungeons. Existing characters pick up the new keywords once, and stored messages are regrouped.
+- Gear upgrades: opening the auction house loads the 装备提升 tab again. Buyout prices show gold, silver, and copper.
+- Bags: upgrade gains show again after login when bag marks are on.
+
 1.1.39
 
 - Chat: pausing a group stops that group from collecting new messages, the same way mute hides a player. Other groups keep collecting. Hovering the pause button explains this. Switching groups leaves the paused group paused.

@@ -6,6 +6,7 @@ local tabButton
 local content
 local hookedAH
 local hookedClassic
+local ahTabInited
 
 local function ahParent()
   if AuctionHouseFrame then return AuctionHouseFrame end
@@ -261,8 +262,24 @@ local function hookClassicAH()
   end)
 end
 
+function WGA.EnsureUpgradeAHTab()
+  if not CreateFrame then return end
+  hookModernAH()
+  hookClassicAH()
+  if AuctionHouseFrame or AuctionFrame then
+    ensureTab()
+    placeTab()
+    hookAuctionatorTabs()
+  end
+end
+
 function WGA.InitUpgradeAHTab()
   if not CreateFrame then return end
+  if ahTabInited then
+    WGA.EnsureUpgradeAHTab()
+    return
+  end
+  ahTabInited = true
   local f = CreateFrame("Frame")
   f:RegisterEvent("AUCTION_HOUSE_SHOW")
   f:RegisterEvent("AUCTION_HOUSE_CLOSED")
@@ -292,4 +309,6 @@ function WGA.InitUpgradeAHTab()
       end
     end
   end)
+  -- 拍卖行已经打开时再载入模块，收不到刚才那次 AUCTION_HOUSE_SHOW
+  WGA.EnsureUpgradeAHTab()
 end

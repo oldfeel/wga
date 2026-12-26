@@ -3279,13 +3279,25 @@ function WGA.UpgradeAbortDungeon()
 end
 
 local function priceText(unit)
-  unit = tonumber(unit)
-  if unit and unit > 0 then
-    if GetCoinTextureString then return GetCoinTextureString(unit) end
-    if WGA.EnchantFormatMoneyIcon then return WGA.EnchantFormatMoneyIcon(unit) end
-    return tostring(unit)
+  unit = math.floor((tonumber(unit) or 0) + 0.5)
+  if unit <= 0 then return "无报价" end
+  if GetCoinTextureString then
+    local ok, text = pcall(GetCoinTextureString, unit)
+    if ok and type(text) == "string" and text:find("|T", 1, true) then return text end
   end
-  return "无报价"
+  -- 订单模块未加载时也要显示金银铜，不能退回成铜币数字
+  local size = 12
+  local function coin(value, icon)
+    return string.format("%d|TInterface\\MoneyFrame\\UI-%sIcon:%d:%d:0:0|t", value, icon, size, size)
+  end
+  local g = math.floor(unit / 10000)
+  local s = math.floor((unit % 10000) / 100)
+  local c = unit % 100
+  local out = {}
+  if g > 0 then out[#out + 1] = coin(g, "Gold") end
+  if s > 0 then out[#out + 1] = coin(s, "Silver") end
+  if c > 0 or #out == 0 then out[#out + 1] = coin(c, "Copper") end
+  return table.concat(out, " ")
 end
 
 local function isEquipCandidate(id)
@@ -5759,6 +5771,10 @@ local function showBuyConfirm(offer, item)
   local function popupMoney(copper)
     copper = math.floor((tonumber(copper) or 0) + 0.5)
     if WGA.EnchantFormatMoney then return WGA.EnchantFormatMoney(copper) end
+    if GetCoinTextureString then
+      local okCoin, coinText = pcall(GetCoinTextureString, copper)
+      if okCoin and type(coinText) == "string" and coinText:find("|T", 1, true) then return coinText end
+    end
     if GetMoneyString then
       local ok, textMoney = pcall(GetMoneyString, copper, false)
       if ok and type(textMoney) == "string" and textMoney ~= "" then return textMoney end

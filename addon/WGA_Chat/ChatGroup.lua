@@ -5,11 +5,36 @@ WGA = WGA or {}
 local MAX_MSGS = 200
 local SAME_DELIVERY = 0.2
 local GROUPS = {
-  { id = "enchant", name = "附魔", defaults = { "附魔" } },
-  { id = "quest", name = "任务", defaults = { "任务" } },
-  { id = "dungeon", name = "地下城", defaults = { "地下城", "副本" } },
-  { id = "raid", name = "团本", defaults = { "团本", "团队" } },
-  { id = "battleground", name = "战场", defaults = { "战场" } },
+  { id = "enchant", name = "附魔", defaults = { "附魔", "秘药", "FM", "十字军", "烈焰", "专业+10" } },
+  { id = "quest", name = "任务", defaults = { "任务", "周常" } },
+  { id = "dungeon", name = "地下城", defaults = {
+    "地下城", "副本",
+    "领主大厅", "怒焰裂谷", "怒焰", "哀嚎洞穴", "哀嚎", "洛丹伦废墟",
+    "死亡矿井", "死矿", "暴风城监狱", "监狱", "影牙城堡", "影牙", "黑暗深渊",
+    "挖掘场", "达拉然城",
+    "血色修道院", "血色区", "血色·墓地", "血色·图书馆", "血色·军械库", "血色·大教堂",
+    "血色墓地", "血色图书馆", "血色军械库", "血色大教堂",
+    "诺莫瑞根", "诺莫", "矮子本",
+    "剃刀沼泽", "剃刀高地", "剃刀", "沉没之城", "克罗多克要塞", "克罗多克",
+    "奥达曼", "祖尔法拉克", "祖尔", "玛拉顿", "奥卡兹监狱", "奥卡兹",
+    "沉没的神庙", "神庙",
+    "黑石深渊", "黑石", "黑喉要塞", "黑喉", "黑石塔下层", "黑石塔上层", "黑石塔", "黑上", "黑下",
+    "厄运之槌", "厄运", "斯坦索姆", "STSM", "DK区",
+    "塑造者之台", "塑造者平台", "塑造者", "通灵学院", "通灵",
+    "周常",
+  } },
+  { id = "raid", name = "团本", defaults = {
+    "团本", "团队",
+    "深穴", "海加尔峰", "海山",
+    "奥妮克希亚的巢穴", "奥妮克希亚",
+  } },
+  { id = "battleground", name = "战场", defaults = {
+    "战场",
+    "战歌峡谷", "战歌",
+    "阿拉希盆地",
+    "暗矛群岛", "暗矛",
+    "奥特兰克山谷", "奥山",
+  } },
   { id = "other", name = "其他", defaults = {}, catchAll = true },
 }
 local CHANNELS = {
@@ -51,6 +76,8 @@ local skipPrunedAt = 0
 local pausedGroups = {}
 local bucketCache
 local bucketKey
+local fold
+local forgetFoldedWords
 local foldedWords = {}
 local previewCache = {}
 
@@ -110,6 +137,18 @@ local function bucket()
   if type(g.rev) ~= "table" then g.rev = {} end
   if type(g.skipped) ~= "table" then g.skipped = {} end
   if type(g.followed) ~= "table" then g.followed = {} end
+  if type(g.paused) ~= "table" then g.paused = {} end
+  for id in pairs(pausedGroups) do pausedGroups[id] = nil end
+  for id, on in pairs(g.paused) do
+    if on then
+      for i = 1, #GROUPS do
+        if GROUPS[i].id == id then
+          pausedGroups[id] = true
+          break
+        end
+      end
+    end
+  end
   for i = 1, #GROUPS do
     local id = GROUPS[i].id
     if type(g.rules[id]) ~= "table" then
@@ -120,6 +159,269 @@ local function bucket()
     if type(g.msgs[id]) ~= "table" then g.msgs[id] = {} end
     if g.unread[id] == nil then g.unread[id] = 0 end
     if g.rev[id] == nil then g.rev[id] = 0 end
+  end
+  -- 已有角色的附魔分组补上喊话里不写「附魔」的关键字，只补一次
+  if g.enchant_kw_rev ~= 1 then
+    local list = g.rules.enchant
+    local extras = GROUPS[1].defaults
+    for j = 2, #extras do
+      local word = extras[j]
+      local folded = fold(word)
+      local found = false
+      for k = 1, #list do
+        if type(list[k]) == "string" and fold(list[k]) == folded then
+          found = true
+          break
+        end
+      end
+      if not found then list[#list + 1] = word end
+    end
+    g.enchant_kw_rev = 1
+    forgetFoldedWords()
+  end
+  -- 已有角色的地下城分组补上副本全名和聊天里的简称，只补一次
+  if g.dungeon_kw_rev ~= 1 then
+    local list = g.rules.dungeon
+    local extras = GROUPS[3].defaults
+    for j = 3, #extras do
+      local word = extras[j]
+      local folded = fold(word)
+      local found = false
+      for k = 1, #list do
+        if type(list[k]) == "string" and fold(list[k]) == folded then
+          found = true
+          break
+        end
+      end
+      if not found then list[#list + 1] = word end
+    end
+    -- 已存消息按新关键字补进地下城；原先只因没对上关键字才进「其他」的，从其他里拿掉
+    local words = g.rules.dungeon
+    local function dungeonHit(text)
+      if type(text) ~= "string" or text == "" then return false end
+      local folded = fold(text)
+      for j = 1, #words do
+        local word = words[j]
+        if type(word) == "string" and word ~= "" then
+          local needle = fold(word)
+          if needle ~= "" and folded:find(needle, 1, true) then return true end
+        end
+      end
+      return false
+    end
+    local dest = g.msgs.dungeon
+    local seen = {}
+    for i = 1, #dest do
+      local m = dest[i]
+      if type(m) == "table" then
+        seen[(m.author or "") .. "\1" .. (m.text or "") .. "\1" .. tostring(m.t or "")] = true
+      end
+    end
+    for gi = 1, #GROUPS do
+      local id = GROUPS[gi].id
+      if id ~= "dungeon" then
+        local src = g.msgs[id]
+        for i = 1, #src do
+          local m = src[i]
+          if type(m) == "table" and dungeonHit(m.text) then
+            local msgKey = (m.author or "") .. "\1" .. (m.text or "") .. "\1" .. tostring(m.t or "")
+            if not seen[msgKey] then
+              seen[msgKey] = true
+              dest[#dest + 1] = {
+                t = m.t, dir = m.dir, author = m.author, channel = m.channel,
+                text = m.text, guid = m.guid, lineID = m.lineID,
+              }
+            end
+          end
+        end
+      end
+    end
+    table.sort(dest, function(a, b) return (tonumber(a.t) or 0) < (tonumber(b.t) or 0) end)
+    if #dest > MAX_MSGS then
+      local drop = #dest - MAX_MSGS
+      for i = 1, MAX_MSGS do dest[i] = dest[i + drop] end
+      for i = MAX_MSGS + 1, #dest do dest[i] = nil end
+    end
+    local other = g.msgs.other
+    local kept = {}
+    for i = 1, #other do
+      local m = other[i]
+      if not (type(m) == "table" and dungeonHit(m.text)) then
+        kept[#kept + 1] = m
+      end
+    end
+    g.msgs.other = kept
+    g.rev.dungeon = (tonumber(g.rev.dungeon) or 0) + 1
+    g.rev.other = (tonumber(g.rev.other) or 0) + 1
+    g.dungeon_kw_rev = 1
+    forgetFoldedWords()
+  end
+  -- 当前周常是打三个地下城，同时进任务和地下城
+  if g.weekly_kw_rev ~= 2 then
+    local extras = { "周常" }
+    local function ensureWords(list)
+      for j = 1, #extras do
+        local word = extras[j]
+        local folded = fold(word)
+        local found = false
+        for k = 1, #list do
+          if type(list[k]) == "string" and fold(list[k]) == folded then
+            found = true
+            break
+          end
+        end
+        if not found then list[#list + 1] = word end
+      end
+    end
+    ensureWords(g.rules.quest)
+    ensureWords(g.rules.dungeon)
+    local function weeklyHit(text)
+      if type(text) ~= "string" or text == "" then return false end
+      local folded = fold(text)
+      return folded:find("周常", 1, true) ~= nil
+    end
+    local function adopt(destId)
+      local dest = g.msgs[destId]
+      local seen = {}
+      for i = 1, #dest do
+        local m = dest[i]
+        if type(m) == "table" then
+          seen[(m.author or "") .. "\1" .. (m.text or "") .. "\1" .. tostring(m.t or "")] = true
+        end
+      end
+      for gi = 1, #GROUPS do
+        local id = GROUPS[gi].id
+        if id ~= destId then
+          local src = g.msgs[id]
+          for i = 1, #src do
+            local m = src[i]
+            if type(m) == "table" and weeklyHit(m.text) then
+              local msgKey = (m.author or "") .. "\1" .. (m.text or "") .. "\1" .. tostring(m.t or "")
+              if not seen[msgKey] then
+                seen[msgKey] = true
+                dest[#dest + 1] = {
+                  t = m.t, dir = m.dir, author = m.author, channel = m.channel,
+                  text = m.text, guid = m.guid, lineID = m.lineID,
+                }
+              end
+            end
+          end
+        end
+      end
+      table.sort(dest, function(a, b) return (tonumber(a.t) or 0) < (tonumber(b.t) or 0) end)
+      if #dest > MAX_MSGS then
+        local drop = #dest - MAX_MSGS
+        for i = 1, MAX_MSGS do dest[i] = dest[i + drop] end
+        for i = MAX_MSGS + 1, #dest do dest[i] = nil end
+      end
+    end
+    adopt("quest")
+    adopt("dungeon")
+    local other = g.msgs.other
+    local kept = {}
+    for i = 1, #other do
+      local m = other[i]
+      if not (type(m) == "table" and weeklyHit(m.text)) then
+        kept[#kept + 1] = m
+      end
+    end
+    g.msgs.other = kept
+    g.rev.quest = (tonumber(g.rev.quest) or 0) + 1
+    g.rev.dungeon = (tonumber(g.rev.dungeon) or 0) + 1
+    g.rev.other = (tonumber(g.rev.other) or 0) + 1
+    local function dropTypo(list)
+      for i = #list, 1, -1 do
+        if list[i] == "周长" then table.remove(list, i) end
+      end
+    end
+    dropTypo(g.rules.quest)
+    dropTypo(g.rules.dungeon)
+    g.weekly_kw_rev = 2
+    forgetFoldedWords()
+  end
+  -- 已有角色的团本、战场分组补上副本和战场名，只补一次
+  if g.raid_bg_kw_rev ~= 1 then
+    local function ensureWords(list, extras, from)
+      for j = from, #extras do
+        local word = extras[j]
+        local folded = fold(word)
+        local found = false
+        for k = 1, #list do
+          if type(list[k]) == "string" and fold(list[k]) == folded then
+            found = true
+            break
+          end
+        end
+        if not found then list[#list + 1] = word end
+      end
+    end
+    ensureWords(g.rules.raid, GROUPS[4].defaults, 3)
+    ensureWords(g.rules.battleground, GROUPS[5].defaults, 2)
+    local function groupHit(text, words)
+      if type(text) ~= "string" or text == "" then return false end
+      local folded = fold(text)
+      for j = 1, #words do
+        local word = words[j]
+        if type(word) == "string" and word ~= "" then
+          local needle = fold(word)
+          if needle ~= "" and folded:find(needle, 1, true) then return true end
+        end
+      end
+      return false
+    end
+    local function adopt(destId)
+      local dest = g.msgs[destId]
+      local words = g.rules[destId]
+      local seen = {}
+      for i = 1, #dest do
+        local m = dest[i]
+        if type(m) == "table" then
+          seen[(m.author or "") .. "\1" .. (m.text or "") .. "\1" .. tostring(m.t or "")] = true
+        end
+      end
+      for gi = 1, #GROUPS do
+        local id = GROUPS[gi].id
+        if id ~= destId then
+          local src = g.msgs[id]
+          for i = 1, #src do
+            local m = src[i]
+            if type(m) == "table" and groupHit(m.text, words) then
+              local msgKey = (m.author or "") .. "\1" .. (m.text or "") .. "\1" .. tostring(m.t or "")
+              if not seen[msgKey] then
+                seen[msgKey] = true
+                dest[#dest + 1] = {
+                  t = m.t, dir = m.dir, author = m.author, channel = m.channel,
+                  text = m.text, guid = m.guid, lineID = m.lineID,
+                }
+              end
+            end
+          end
+        end
+      end
+      table.sort(dest, function(a, b) return (tonumber(a.t) or 0) < (tonumber(b.t) or 0) end)
+      if #dest > MAX_MSGS then
+        local drop = #dest - MAX_MSGS
+        for i = 1, MAX_MSGS do dest[i] = dest[i + drop] end
+        for i = MAX_MSGS + 1, #dest do dest[i] = nil end
+      end
+    end
+    adopt("raid")
+    adopt("battleground")
+    local other = g.msgs.other
+    local kept = {}
+    for i = 1, #other do
+      local m = other[i]
+      local text = type(m) == "table" and m.text or nil
+      if not (groupHit(text, g.rules.raid) or groupHit(text, g.rules.battleground)) then
+        kept[#kept + 1] = m
+      end
+    end
+    g.msgs.other = kept
+    g.rev.raid = (tonumber(g.rev.raid) or 0) + 1
+    g.rev.battleground = (tonumber(g.rev.battleground) or 0) + 1
+    g.rev.other = (tonumber(g.rev.other) or 0) + 1
+    g.raid_bg_kw_rev = 1
+    forgetFoldedWords()
   end
   bucketCache = g
   bucketKey = key
@@ -133,7 +435,7 @@ local function groupDef(id)
   return nil
 end
 
-local function fold(text)
+fold = function(text)
   if text:find("|", 1, true) then
     text = text:gsub("|c%x%x%x%x%x%x%x%x", "")
     text = text:gsub("|H.-|h%[(.-)%]|h", "%1")
@@ -154,7 +456,7 @@ local function foldedWord(word)
   return hit
 end
 
-local function forgetFoldedWords()
+forgetFoldedWords = function()
   foldedWords = {}
 end
 
@@ -995,14 +1297,19 @@ end
 --- 暂停某个分组后，只有该组不再收录新消息。
 function WGA.ChatGroupSetPaused(id, on)
   if type(id) ~= "string" or not groupDef(id) then return end
+  local g = bucket()
+  if type(g.paused) ~= "table" then g.paused = {} end
   if on then
     pausedGroups[id] = true
+    g.paused[id] = true
   else
     pausedGroups[id] = nil
+    g.paused[id] = nil
   end
 end
 
 function WGA.ChatGroupIsPaused(id)
+  bucket()
   return type(id) == "string" and pausedGroups[id] and true or false
 end
 
