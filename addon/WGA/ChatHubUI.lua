@@ -12,6 +12,7 @@ local groupKeyword
 local groupPaused = false
 local groupPausedId
 local groupPausedPlayers
+local groupPausedActionRev = 0
 local LEFT_W = 220
 local PAINT_MSG_CAP = 80 -- 渲染窗口：200 条全量重建/重排会明显卡顿，只渲染最近 N 条
 local channelListenerBound = false
@@ -35,7 +36,12 @@ local function refreshChatTabBadge()
   end
 end
 
-local function syncChannelSessions()
+local lastChannelSync = 0
+
+local function syncChannelSessions(force)
+  local t = (GetTime and GetTime()) or 0
+  if not force and lastChannelSync > 0 and (t - lastChannelSync) < 1 then return end
+  lastChannelSync = t
   if WGA.ChatSyncJoinedChannels then
     WGA.ChatSyncJoinedChannels()
   end
@@ -113,7 +119,12 @@ local function messagesForActive()
   if not activeKey then return {} end
   local groupId = activeGroupId()
   if groupId then
-    if groupPaused and groupPausedId == groupId and type(groupPausedPlayers) == "table" then
+    if groupPaused and groupPausedId == groupId then
+      local actionRev = (WGA.ChatGroupActionRev and WGA.ChatGroupActionRev()) or 0
+      if type(groupPausedPlayers) ~= "table" or actionRev ~= groupPausedActionRev then
+        groupPausedPlayers = (WGA.ChatGroupPlayers and WGA.ChatGroupPlayers(groupId, PAINT_MSG_CAP)) or {}
+        groupPausedActionRev = actionRev
+      end
       return groupPausedPlayers
     end
     return (WGA.ChatGroupPlayers and WGA.ChatGroupPlayers(groupId, PAINT_MSG_CAP)) or {}
@@ -142,16 +153,20 @@ local function updateChannelToolbar(p)
   if not p then return end
   local groupId = activeGroupId()
   local showingSettings = groupId and groupPane == "settings"
-  if p.contentBtn then
-    if groupId then p.contentBtn:Show() else p.contentBtn:Hide() end
-    if p.contentBtn.SetSelected then p.contentBtn:SetSelected(groupPane ~= "settings") end
-  end
-  if p.settingsBtn then
-    if groupId then p.settingsBtn:Show() else p.settingsBtn:Hide() end
-    if p.settingsBtn.SetSelected then p.settingsBtn:SetSelected(groupPane == "settings") end
+  if p.paneTabs then
+    if groupId then
+      p.paneTabs:Show()
+      if p.paneTabs.SetSelected then
+        p.paneTabs:SetSelected(groupPane == "settings" and "settings" or "content")
+      end
+    else
+      p.paneTabs:Hide()
+    end
   end
   if p.pauseBtn then
     if groupId then p.pauseBtn:Show() else p.pauseBtn:Hide() end
+    p.pauseBtn:ClearAllPoints()
+    p.pauseBtn:SetPoint("TOPRIGHT", -10, -6)
     setButtonLabel(p.pauseBtn, groupPaused and "继续" or "暂停")
     if p.pauseBtn.SetSelected then p.pauseBtn:SetSelected(groupPaused and true or false) end
   end
@@ -227,22 +242,32 @@ local function updateChannelToolbar(p)
   if p.headTitle then
     p.headTitle:ClearAllPoints()
     p.headTitle:SetPoint("TOPLEFT", 10, -8)
-    local rightAnchor = nil
-    if p.listenBtn and p.listenBtn:IsShown() then
-      rightAnchor = p.listenBtn
-    elseif p.leaveBtn and p.leaveBtn:IsShown() then
-      rightAnchor = p.leaveBtn
-    elseif p.joinBtn and p.joinBtn:IsShown() then
-      rightAnchor = p.joinBtn
-    end
-    if rightAnchor then
-      p.headTitle:SetPoint("TOPRIGHT", rightAnchor, "TOPLEFT", -8, 0)
-    elseif p.pauseBtn and p.pauseBtn:IsShown() then
-      p.headTitle:SetPoint("TOPRIGHT", p.pauseBtn, "TOPLEFT", -8, 0)
-    elseif p.contentBtn and p.contentBtn:IsShown() then
-      p.headTitle:SetPoint("TOPRIGHT", p.contentBtn, "TOPLEFT", -8, 0)
+    local tabsShown = p.paneTabs and p.paneTabs:IsShown()
+    if tabsShown then
+      if Theme and Theme.ApplyText then Theme:ApplyText(p.headTitle, "text") end
+      local titleW = 36
+      if p.headTitle.GetStringWidth then
+        titleW = math.max(36, math.ceil((p.headTitle:GetStringWidth() or 36) + 6))
+      end
+      p.headTitle:SetWidth(titleW)
+      p.paneTabs:ClearAllPoints()
+      p.paneTabs:SetPoint("LEFT", p.headTitle, "RIGHT", 8, 0)
     else
-      p.headTitle:SetPoint("TOPRIGHT", -10, -8)
+      if Theme and Theme.ApplyText then Theme:ApplyText(p.headTitle, "text") end
+      local rightAnchor = nil
+      if p.listenBtn and p.listenBtn:IsShown() then
+        rightAnchor = p.listenBtn
+      elseif p.leaveBtn and p.leaveBtn:IsShown() then
+        rightAnchor = p.leaveBtn
+      elseif p.joinBtn and p.joinBtn:IsShown() then
+        rightAnchor = p.joinBtn
+      end
+      p.headTitle:SetWidth(0)
+      if rightAnchor then
+        p.headTitle:SetPoint("TOPRIGHT", rightAnchor, "TOPLEFT", -8, 0)
+      else
+        p.headTitle:SetPoint("TOPRIGHT", -10, -8)
+      end
     end
   end
 end
@@ -268,9 +293,23 @@ local function showGroupTip(row)
   GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
   GameTooltip:ClearLines()
   GameTooltip:SetText(tostring(author), 1, 1, 1)
-  local zone = WGA.ChatPlayerZone and WGA.ChatPlayerZone(author, row._guid)
-  if zone and zone ~= "" then
-    GameTooltip:AddLine("区域：" .. tostring(zone), 0.88, 0.69, 0.35, true)
+  local info = WGA.ChatPlayerInfo and WGA.ChatPlayerInfo(author, row._guid)
+  if info then
+    if info.level then
+      GameTooltip:AddLine("等级：" .. tostring(info.level), 0.9, 0.92, 0.95, true)
+    end
+    if info.class and info.class ~= "" then
+      GameTooltip:AddLine("职业：" .. tostring(info.class), 0.9, 0.92, 0.95, true)
+    end
+    if info.zone and info.zone ~= "" then
+      GameTooltip:AddLine("区域：" .. tostring(info.zone), 0.88, 0.69, 0.35, true)
+    elseif info.state == "pending" then
+      GameTooltip:AddLine("正在查询职业、等级和区域", 0.75, 0.78, 0.82, true)
+    elseif info.state == "miss" then
+      GameTooltip:AddLine("这次没查到，可再点查询", 0.75, 0.78, 0.82, true)
+    else
+      GameTooltip:AddLine("区域未知，点「查询」可查职业、等级和区域", 0.75, 0.78, 0.82, true)
+    end
   end
   if #msgs == 0 then
     GameTooltip:AddLine("还没有消息", 0.75, 0.78, 0.82, true)
@@ -290,6 +329,11 @@ local function showGroupTip(row)
     end
   end
   local hours = (WGA.ChatGroupSkipHours and WGA.ChatGroupSkipHours()) or 4
+  if WGA.ChatGroupIsFollowed and WGA.ChatGroupIsFollowed(author) then
+    GameTooltip:AddLine("已关注，排在列表前面", 0.88, 0.69, 0.35, true)
+  else
+    GameTooltip:AddLine("点「关注」后会置顶", 0.75, 0.78, 0.82, true)
+  end
   GameTooltip:AddLine("左键点击私聊", 0.4, 0.85, 0.55, true)
   GameTooltip:AddLine("右键点击临时跳过，" .. tostring(hours) .. " 小时内不再显示", 1, 0.35, 0.35, true)
   GameTooltip:Show()
@@ -367,6 +411,33 @@ local function bindGroupRowActions(row)
   row.reportBtn:SetScript("OnClick", function(self)
     reportGroupPlayer(self:GetParent())
   end)
+  row.queryBtn = Widgets:Button(row, "查询", 48, 22)
+  row.queryBtn:SetPoint("RIGHT", row.reportBtn, "LEFT", -4, 0)
+  row.queryBtn:SetScript("OnClick", function(self)
+    if self.IsEnabled and not self:IsEnabled() then return end
+    local parent = self:GetParent()
+    if parent and WGA.ChatQueryPlayer then
+      WGA.ChatQueryPlayer(parent._author, parent._guid)
+    end
+  end)
+  row.queryBtn:Hide()
+  row.followBtn = Widgets:Button(row, "关注", 48, 22)
+  row.followBtn:SetPoint("RIGHT", row.reportBtn, "LEFT", -4, 0)
+  row.followBtn:SetScript("OnClick", function(self)
+    local parent = self:GetParent()
+    local name = parent and parent._author
+    if not name or not WGA.ChatGroupToggleFollow then return end
+    local on = WGA.ChatGroupToggleFollow(name)
+    if on then
+      print("|cff33ff99WGA|r 已关注 " .. tostring(name) .. "，会排在列表前面")
+    else
+      print("|cff33ff99WGA|r 已取消关注 " .. tostring(name))
+    end
+    if chatPanel then
+      chatPanel.groupPaintSig = nil
+      if WGA.RefreshChatHub then WGA.RefreshChatHub() end
+    end
+  end)
 end
 
 local function bindGroupTip(row)
@@ -376,11 +447,23 @@ local function bindGroupTip(row)
   row:HookScript("OnLeave", function(self) hideGroupTip(self) end)
 end
 
+local function measureFsWidth(fs, text)
+  if not fs then return 0 end
+  fs:SetText(text or "")
+  -- 先放开宽度再量，避免上次截断后 GetStringWidth 一直偏小
+  fs:SetWidth(2000)
+  local w = 0
+  if fs.GetStringWidth then w = fs:GetStringWidth() or 0 end
+  if w < 1 and fs.GetWidth then w = fs:GetWidth() or 0 end
+  if w < 8 and type(text) == "string" and text ~= "" then
+    w = math.max(24, #text * 7)
+  end
+  return math.ceil(w + 2)
+end
+
 local function paintGroupPlayers(p)
   if not p or not p.msgList then return end
-  for _, line in ipairs(p.msgLines or {}) do line:Hide() end
   p.groupRows = p.groupRows or {}
-  local players = messagesForActive()
   local listW = 400
   if p.msgList.SyncChildWidth then
     listW = p.msgList:SyncChildWidth()
@@ -388,10 +471,32 @@ local function paintGroupPlayers(p)
     listW = math.max(40, (p.msgList:GetWidth() or 400) - 8)
     if p.msgList.child then p.msgList.child:SetWidth(listW) end
   end
+  local groupId = activeGroupId()
+  local paintRev = (WGA.ChatGroupPaintRev and WGA.ChatGroupPaintRev()) or 0
+  local groupRev = (groupId and WGA.ChatGroupRev and WGA.ChatGroupRev(groupId)) or 0
+  local actionRev = (WGA.ChatGroupActionRev and WGA.ChatGroupActionRev()) or 0
+  local sig = table.concat({
+    tostring(activeKey or ""),
+    tostring(groupId or ""),
+    tostring(groupRev),
+    tostring(paintRev),
+    tostring(actionRev),
+    tostring(listW),
+    groupPaused and "1" or "0",
+    tostring(groupPane or ""),
+  }, "\1")
+  if p.groupPaintSig == sig then return end
+  p.groupPaintSig = sig
+  for _, line in ipairs(p.msgLines or {}) do line:Hide() end
+  local players = messagesForActive()
   if #players == 0 then
     hideGroupRows(p)
     if p.msgEmpty then
-      p.msgEmpty:SetText("这个分组还没有玩家\n公共频道里出现对应关键字后，会列出玩家和最后一句话")
+      if activeGroupId() == "other" then
+        p.msgEmpty:SetText("这个分组还没有玩家\n没有进入其他分组的公共频道消息，会出现在这里")
+      else
+        p.msgEmpty:SetText("这个分组还没有玩家\n公共频道里出现对应关键字后，会列出玩家和最后一句话")
+      end
       p.msgEmpty:Show()
     end
     p.msgList:SetContentHeight(40)
@@ -409,12 +514,54 @@ local function paintGroupPlayers(p)
       p.groupRows[i] = row
     end
     row._author = m.author
+    if type(row._author) == "string" and row._author:find("-", 1, true) then
+      local first, second = row._author:match("^([^%-]+)%-(.+)$")
+      if first and second and second ~= "" then row._author = first .. " " .. second end
+    end
     row._guid = m.guid
     row._lineID = m.lineID
     local who = tostring(m.author or "?")
+    if who:find("-", 1, true) then
+      local first, second = who:match("^([^%-]+)%-(.+)$")
+      if first and second and second ~= "" then who = first .. " " .. second end
+    end
     local channel = (m.channel and m.channel ~= "") and tostring(m.channel) or ""
-    local zone = (m.zone and m.zone ~= "") and tostring(m.zone) or "区域未知"
-    local body = (WGA.ChatReadableText and WGA.ChatReadableText(m.text)) or tostring(m.text or "")
+    local zoneKnown = m.zone and m.zone ~= ""
+    local zone = zoneKnown and tostring(m.zone) or ((m.whoState == "miss") and "未找到" or "区域未知")
+    if zoneKnown and (m.level or (m.class and m.class ~= "")) then
+      local bits = {}
+      if m.level then bits[#bits + 1] = tostring(m.level) .. "级" end
+      if m.class and m.class ~= "" then bits[#bits + 1] = tostring(m.class) end
+      bits[#bits + 1] = zone
+      zone = table.concat(bits, " ")
+    end
+    local showQuery = not zoneKnown
+    if row._rawBody ~= m.text then
+      row._rawBody = m.text
+      row._bodyText = (WGA.ChatReadableText and WGA.ChatReadableText(m.text)) or tostring(m.text or "")
+    end
+    local body = row._bodyText or ""
+    local rowSig = table.concat({
+      who,
+      channel,
+      zone,
+      body,
+      m.followed and "1" or "0",
+      m.queried and "1" or "0",
+      tostring(m.whoState or ""),
+      m.whoLock and "1" or "0",
+      showQuery and "1" or "0",
+      tostring(listW),
+    }, "\1")
+    if row._layoutSig == rowSig and row._listW == listW and row:IsShown() then
+      if row._paintY ~= y then
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", 0, -y)
+        row._paintY = y
+      end
+      row:Show()
+      y = y + (row:GetHeight() or 56) + 4
+    else
     if not row.nameFs then
       row.nameFs = Widgets:Text(row, "body", "", "text")
       row.channelFs = Widgets:Text(row, "small", "", "secondary")
@@ -427,46 +574,124 @@ local function paintGroupPlayers(p)
       if row.zoneFs.SetWordWrap then row.zoneFs:SetWordWrap(false) end
     end
     row.title:Hide()
-    row.nameFs:SetText(who)
-    row.channelFs:SetText(channel)
-    row.zoneFs:SetText(zone)
     if Theme and Theme.ApplyText then
-      Theme:ApplyText(row.nameFs, "text")
+      local nameTone = "text"
+      if m.followed then
+        nameTone = "accent"
+      elseif m.queried then
+        nameTone = "warning"
+      end
+      Theme:ApplyText(row.nameFs, nameTone)
       Theme:ApplyText(row.channelFs, "secondary")
-      Theme:ApplyText(row.zoneFs, (m.zone and m.zone ~= "") and "warning" or "muted")
+      Theme:ApplyText(row.zoneFs, zoneKnown and "warning" or "muted")
     end
+    if row.SetPin then
+      if m.followed then
+        row:SetPin("follow")
+      elseif m.queried then
+        row:SetPin("query")
+      else
+        row:SetPin(nil)
+      end
+    end
+    if row.followBtn then
+      local followW = m.followed and 56 or 48
+      setButtonLabel(row.followBtn, m.followed and "已关注" or "关注")
+      row.followBtn:SetWidth(followW)
+      row.followBtn:ClearAllPoints()
+      if showQuery and row.queryBtn then
+        row.followBtn:SetPoint("RIGHT", row.queryBtn, "LEFT", -4, 0)
+      else
+        row.followBtn:SetPoint("RIGHT", row.reportBtn, "LEFT", -4, 0)
+      end
+      row.followBtn:Show()
+    end
+    if row.queryBtn then
+      if showQuery then
+        row.queryBtn:Show()
+        local cooling = m.whoState == "cool" or m.whoState == "pending" or m.whoLock
+        local queryLabel = cooling and "冷却中" or "查询"
+        local queryW = cooling and 56 or 48
+        setButtonLabel(row.queryBtn, queryLabel)
+        row.queryBtn:SetWidth(queryW)
+        if cooling then
+          row.queryBtn:Disable()
+          row.queryBtn:SetAlpha(0.55)
+          if row.queryBtn.EnableMouse then row.queryBtn:EnableMouse(false) end
+        else
+          row.queryBtn:Enable()
+          row.queryBtn:SetAlpha(1)
+          if row.queryBtn.EnableMouse then row.queryBtn:EnableMouse(true) end
+        end
+      else
+        row.queryBtn:Hide()
+      end
+    end
+    local nameW = measureFsWidth(row.nameFs, who)
+    local channelW = channel ~= "" and measureFsWidth(row.channelFs, channel) or 0
+    local zoneW = measureFsWidth(row.zoneFs, zone)
+    local gap = 8
+    local followReserve = (m.followed and 56 or 48) + 8
+    local queryReserve = 0
+    if showQuery then
+      local queryW = 48
+      if m.whoState == "cool" or m.whoState == "pending" or m.whoLock then
+        queryW = 56
+      end
+      queryReserve = queryW + 8
+    end
+    local avail = math.max(80, listW - 12 - 64 - followReserve - queryReserve)
+    local used = nameW + zoneW + gap
+    if channelW > 0 then used = used + channelW + gap end
+    if used > avail then
+      local overflow = used - avail
+      if channelW > 0 then
+        local cut = math.min(overflow, channelW)
+        channelW = channelW - cut
+        overflow = overflow - cut
+      end
+      if overflow > 0 then
+        local cut = math.min(overflow, zoneW)
+        zoneW = zoneW - cut
+        overflow = overflow - cut
+      end
+      if overflow > 0 then
+        nameW = math.max(36, nameW - overflow)
+      end
+    end
+    if channelW < 8 then
+      channel = ""
+      channelW = 0
+    end
+    if zoneW < 8 then zoneW = 0 end
     row.nameFs:ClearAllPoints()
     row.channelFs:ClearAllPoints()
     row.zoneFs:ClearAllPoints()
     row.nameFs:SetPoint("TOPLEFT", 12, -8)
     row.nameFs:SetHeight(16)
-    local nameW = math.min(140, math.max(36, (row.nameFs.GetStringWidth and row.nameFs:GetStringWidth()) or 72))
-    row.nameFs:SetWidth(nameW)
-    row.channelFs:SetPoint("LEFT", row.nameFs, "RIGHT", 8, 0)
+    row.nameFs:SetWidth(math.max(36, nameW))
+    row.channelFs:SetPoint("LEFT", row.nameFs, "RIGHT", gap, 0)
     row.channelFs:SetHeight(16)
-    local channelW = 0
-    if channel ~= "" then
-      channelW = math.min(110, math.max(24, (row.channelFs.GetStringWidth and row.channelFs:GetStringWidth()) or 48))
-    end
     row.channelFs:SetWidth(math.max(1, channelW))
     if channel == "" then row.channelFs:Hide() else row.channelFs:Show() end
     if channel ~= "" then
-      row.zoneFs:SetPoint("LEFT", row.channelFs, "RIGHT", 8, 0)
+      row.zoneFs:SetPoint("LEFT", row.channelFs, "RIGHT", gap, 0)
     else
-      row.zoneFs:SetPoint("LEFT", row.nameFs, "RIGHT", 8, 0)
+      row.zoneFs:SetPoint("LEFT", row.nameFs, "RIGHT", gap, 0)
     end
-    row.zoneFs:SetPoint("RIGHT", row, "RIGHT", -64, 0)
+    row.zoneFs:SetWidth(math.max(1, zoneW))
     row.zoneFs:SetHeight(16)
     row.nameFs:Show()
-    row.zoneFs:Show()
+    if zoneW >= 8 then row.zoneFs:Show() else row.zoneFs:Hide() end
     row.sub:SetText(body ~= "" and body or " ")
     row.sub:ClearAllPoints()
     row.sub:SetPoint("TOPLEFT", 12, -28)
-    row.sub:SetPoint("TOPRIGHT", -64, -28)
+    local rightPad = 64 + followReserve + queryReserve
+    row.sub:SetPoint("TOPRIGHT", -rightPad, -28)
     row.sub:SetJustifyV("TOP")
     if row.sub.SetWordWrap then row.sub:SetWordWrap(true) end
     if row.sub.SetNonSpaceWrap then row.sub:SetNonSpaceWrap(true) end
-    local subW = math.max(40, listW - 76)
+    local subW = math.max(40, listW - rightPad - 12)
     row.sub:SetWidth(subW)
     local subH = 14
     if row.sub.GetStringHeight then
@@ -479,15 +704,32 @@ local function paintGroupPlayers(p)
     row:ClearAllPoints()
     row:SetPoint("TOPLEFT", 0, -y)
     if row.SetSelected then row:SetSelected(false) end
+    if row.SetPin then
+      if m.followed then
+        row:SetPin("follow")
+      elseif m.queried then
+        row:SetPin("query")
+      else
+        row:SetPin(nil)
+      end
+    end
     row:Show()
+    row._layoutSig = rowSig
+    row._listW = listW
+    row._paintY = y
     y = y + rowH + 4
+    end
   end
   for i = #players + 1, #p.groupRows do
     p.groupRows[i]:Hide()
+    p.groupRows[i]._layoutSig = nil
   end
   p.msgList:SetContentHeight(math.max(40, y))
-  if p.msgList.scroll and p.msgList.scroll.SetVerticalScroll then
-    p.msgList.scroll:SetVerticalScroll(0)
+  if p.groupScrollKey ~= activeKey then
+    p.groupScrollKey = activeKey
+    if p.msgList.scroll and p.msgList.scroll.SetVerticalScroll then
+      p.msgList.scroll:SetVerticalScroll(0)
+    end
   end
 end
 
@@ -525,7 +767,11 @@ local function paintMessages(p)
       if not activeKey then
         tip = "选择左侧分组或会话，或收到密语 / 加入活动频道后出现在此"
       elseif activeGroupId() then
-        tip = "这个分组还没有玩家\n公共频道里出现对应关键字后，会列出玩家和最后一句话"
+        if activeGroupId() == "other" then
+          tip = "这个分组还没有玩家\n没有进入其他分组的公共频道消息，会出现在这里"
+        else
+          tip = "这个分组还没有玩家\n公共频道里出现对应关键字后，会列出玩家和最后一句话"
+        end
       else
         local conv = activeConv()
         if conv and conv.kind == "channel" then
@@ -727,8 +973,6 @@ end
 
 local function paintConvList(p)
   if not p or not p.convList then return end
-  for _, line in ipairs(p.convLines or {}) do line:Hide() end
-  for _, head in ipairs(p.convHeads or {}) do head:Hide() end
   p.convLines = p.convLines or {}
   p.convHeads = p.convHeads or {}
   local convs = (WGA.ChatListConversations and WGA.ChatListConversations()) or {}
@@ -746,6 +990,29 @@ local function paintConvList(p)
     end
   end
   local listW = (p.convList.child and p.convList.child:GetWidth()) or (LEFT_W - 16)
+  local sigParts = {
+    tostring(activeKey or ""),
+    tostring(listW),
+    sectionFolded("group") and "1" or "0",
+    sectionFolded("channel") and "1" or "0",
+    sectionFolded("whisper") and "1" or "0",
+  }
+  for s = 1, #LIST_SECTIONS do
+    local items = buckets[LIST_SECTIONS[s].id]
+    for i = 1, #items do
+      local c = items[i]
+      sigParts[#sigParts + 1] = tostring(c.key or "")
+      sigParts[#sigParts + 1] = tostring(c.unread or 0)
+      sigParts[#sigParts + 1] = tostring(c.rev or "")
+      sigParts[#sigParts + 1] = tostring(c.preview or "")
+      sigParts[#sigParts + 1] = c.left and "1" or "0"
+    end
+  end
+  local sig = table.concat(sigParts, "\1")
+  if p.convPaintSig == sig then return end
+  p.convPaintSig = sig
+  for _, line in ipairs(p.convLines) do line:Hide() end
+  for _, head in ipairs(p.convHeads) do head:Hide() end
   if p.convEmpty then p.convEmpty:Hide() end
   local y = 0
   local lineIndex = 0
@@ -864,7 +1131,19 @@ local function paintGroupSettings(p)
   local rows = p.groupKeywordRows or {}
   for i = 1, #rows do rows[i]:Hide() end
   local words = (id and WGA.ChatGroupKeywords and WGA.ChatGroupKeywords(id)) or {}
+  if p.gsHint then
+    if id == "other" then
+      p.gsHint:SetText("没有进入前面分组的公共频道消息，会进入「其他」。这一组不靠关键字。")
+    else
+      p.gsHint:SetText("当前分组的关键字。正文包含其中任一词就会收入这一组。")
+    end
+  end
   if p.groupKeywordEmpty then
+    if id == "other" then
+      p.groupKeywordEmpty:SetText("其他分组不靠关键字")
+    else
+      p.groupKeywordEmpty:SetText("还没有关键字")
+    end
     if #words == 0 then p.groupKeywordEmpty:Show() else p.groupKeywordEmpty:Hide() end
   end
   local y = -4
@@ -933,6 +1212,10 @@ end
 
 function WGA.RefreshChatHub()
   refreshChatHub()
+end
+
+function WGA.ChatHubShown()
+  return chatPanel and chatPanel:IsShown() and true or false
 end
 
 function WGA.MountChatHubPanel(parent)
@@ -1053,19 +1336,32 @@ function WGA.MountChatHubPanel(parent)
     paintMessages(p)
   end)
 
-  p.headTitle = Widgets:Text(right, "heading", "会话", "text")
+  p.headTitle = Widgets:Text(right, "title", "会话", "text")
   p.headTitle:SetPoint("TOPLEFT", 10, -8)
   p.headTitle:SetPoint("TOPRIGHT", -10, -8)
   p.headTitle:SetJustifyH("LEFT")
 
-  p.settingsBtn = Widgets:Button(right, "设置", 52, 22)
-  p.settingsBtn:SetPoint("TOPRIGHT", -10, -6)
-  p.settingsBtn:Hide()
-  p.contentBtn = Widgets:Button(right, "内容", 52, 22)
-  p.contentBtn:SetPoint("RIGHT", p.settingsBtn, "LEFT", -6, 0)
-  p.contentBtn:Hide()
+  p.paneTabs = Widgets:TabBar(right, {
+    { id = "content", label = "内容" },
+    { id = "settings", label = "设置" },
+  })
+  p.paneTabs:SetHeight(28)
+  p.paneTabs:SetPoint("LEFT", p.headTitle, "RIGHT", 8, 0)
+  p.paneTabs:Hide()
+  if p.paneTabs.Layout then p.paneTabs:Layout() end
+  for _, tabId in ipairs({ "content", "settings" }) do
+    local tab = p.paneTabs.GetTab and p.paneTabs:GetTab(tabId)
+    if tab then tab:SetHeight(28) end
+  end
+  p.paneTabs:OnChange(function(id)
+    if id ~= "content" and id ~= "settings" then return end
+    groupPane = id
+    p.msgPaintSig = nil
+    p.groupPaintSig = nil
+    refreshChatHub()
+  end)
   p.pauseBtn = Widgets:Button(right, "暂停", 52, 22)
-  p.pauseBtn:SetPoint("RIGHT", p.contentBtn, "LEFT", -6, 0)
+  p.pauseBtn:SetPoint("TOPRIGHT", -10, -6)
   p.pauseBtn:Hide()
   p.pauseBtn:SetScript("OnClick", function()
     local groupId = activeGroupId()
@@ -1078,17 +1374,10 @@ function WGA.MountChatHubPanel(parent)
       groupPaused = true
       groupPausedId = groupId
       groupPausedPlayers = (WGA.ChatGroupPlayers and WGA.ChatGroupPlayers(groupId, PAINT_MSG_CAP)) or {}
+      groupPausedActionRev = (WGA.ChatGroupActionRev and WGA.ChatGroupActionRev()) or 0
     end
     p.msgPaintSig = nil
-    refreshChatHub()
-  end)
-  p.contentBtn:SetScript("OnClick", function()
-    groupPane = "content"
-    p.msgPaintSig = nil
-    refreshChatHub()
-  end)
-  p.settingsBtn:SetScript("OnClick", function()
-    groupPane = "settings"
+    p.groupPaintSig = nil
     refreshChatHub()
   end)
 
@@ -1101,6 +1390,7 @@ function WGA.MountChatHubPanel(parent)
   gsHint:SetPoint("TOPRIGHT", 0, 0)
   gsHint:SetJustifyH("LEFT")
   if gsHint.SetWordWrap then gsHint:SetWordWrap(true) end
+  p.gsHint = gsHint
   p.groupKeywordBox = Widgets:Input(p.groupSettings, 180, 22)
   p.groupKeywordBox:SetPoint("TOPLEFT", 0, -28)
   local function addGroupKeyword()
@@ -1228,6 +1518,10 @@ function WGA.MountChatHubPanel(parent)
 
   p:SetScript("OnShow", function()
     p.msgPaintSig = nil -- 重新展示时强制重排并滚到最新
+    p.groupPaintSig = nil
+    p.convPaintSig = nil
+    p.groupScrollKey = nil
+    syncChannelSessions(true)
     refreshChatHub()
   end)
 

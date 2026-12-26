@@ -89,17 +89,11 @@ local function paintChecks()
   local lv = WGA.ChatFilterLevel and WGA.ChatFilterLevel() or { id = "normal", label = "标准" }
   for i = 1, #dedupButtons do
     local btn = dedupButtons[i]
-    setButtonEnabled(btn, masterOn)
+    setButtonEnabled(btn, true)
     if btn.SetSelected then btn:SetSelected(btn.levelId == lv.id) end
   end
   if levelTitle then
-    levelTitle:SetAlpha(masterOn and 1 or 0.45)
-  end
-  if dedupLabel then
-    local tip = WGA.ChatFilterLevelTip and WGA.ChatFilterLevelTip(lv.id) or ""
-    local one = tip:gsub("\n", "。")
-    dedupLabel:SetText(one)
-    dedupLabel:SetAlpha(masterOn and 1 or 0.45)
+    levelTitle:SetAlpha(1)
   end
   if channelTitle then
     channelTitle:SetAlpha(masterOn and 1 or 0.45)
@@ -213,7 +207,7 @@ local function paintRules()
     end
   end
   if ruleHint then
-    ruleHint:SetText("正在编辑「" .. tostring(lv.label) .. "」。数字 0 表示关闭该项。")
+    ruleHint:SetText("当前档次「" .. tostring(lv.label) .. "」的规则。数字 0 表示关闭该项。改完会保存到这一档。")
   end
   if rulesText then
     local st = db()
@@ -264,7 +258,7 @@ end
 function WGA.RefreshChatFilterSettings()
   if not host then return end
   local st = db()
-  if st.level then editLevel = editLevel or st.level end
+  if st.level then editLevel = st.level end
   paintChecks()
   paintRules()
   refreshKeywords()
@@ -295,7 +289,6 @@ function WGA.MountChatFilterSettings(page)
 
   local tabs = {
     { id = "filter", label = "净化" },
-    { id = "rules", label = "规则" },
     { id = "keywords", label = "关键词" },
     { id = "mute", label = "屏蔽" },
   }
@@ -313,7 +306,7 @@ function WGA.MountChatFilterSettings(page)
 
   local filterScroll = Widgets:ScrollArea(pages.filter, 400, 400)
   filterScroll:SetAllPoints(pages.filter)
-  filterScroll:SetContentHeight(620)
+  filterScroll:SetContentHeight(860)
   local filterPage = filterScroll.child
 
   hintText = Widgets:Text(filterPage, "small", "", "muted")
@@ -338,7 +331,10 @@ function WGA.MountChatFilterSettings(page)
     btn.levelId = item.id
     btn:SetPoint("TOPLEFT", x, -110)
     btn:SetScript("OnClick", function()
-      if not masterOn then return end
+      for _, box in pairs(ruleBoxes) do
+        if box and box.ClearFocus then box:ClearFocus() end
+      end
+      applyRuleEdits()
       if WGA.SetChatFilterLevel then WGA.SetChatFilterLevel(item.id) end
       editLevel = item.id
       paintChecks()
@@ -348,95 +344,34 @@ function WGA.MountChatFilterSettings(page)
     x = x + 80
   end
 
-  dedupLabel = Widgets:Text(filterPage, "small", "", "muted")
-  dedupLabel:SetPoint("TOPLEFT", 0, -146)
-  dedupLabel:SetPoint("TOPRIGHT", 0, -146)
-  dedupLabel:SetJustifyH("LEFT")
-  if dedupLabel.SetWordWrap then dedupLabel:SetWordWrap(true) end
-
-  addCheck(filterPage, "dedup", "隐藏短时间内的重复发言", 0, -186)
-  addCheck(filterPage, "keywords_on", "按关键词隐藏", 0, -216)
-  addCheck(filterPage, "mute_on", "隐藏已屏蔽玩家的频道发言", 0, -246)
-  addCheck(filterPage, "say", "同时过滤「说」", 0, -276)
-  addCheck(filterPage, "yell", "同时过滤「喊」", 0, -306)
-
-  channelTitle = Widgets:Text(filterPage, "small", "监控频道", "muted")
-  channelTitle:SetPoint("TOPLEFT", 0, -344)
-  local names = WGA.ChatFilterChannels and WGA.ChatFilterChannels() or {}
-  for i = 1, #names do
-    local name = names[i]
-    local row = Widgets:Check(filterPage, name)
-    row:SetPoint("TOPLEFT", 0, -364 - (i - 1) * 28)
-    row:SetOnClick(function(self)
-      if not masterOn then
-        paintChecks()
-        return
-      end
-      if WGA.SetChatFilterChannel then
-        WGA.SetChatFilterChannel(name, self:GetChecked() and true or false)
-      end
-      paintChecks()
-      paintRules()
-    end)
-    channelChecks[name] = row
-  end
-
-  rulesHost = Widgets:ScrollArea(pages.rules, 400, 400)
-  rulesHost:SetAllPoints(pages.rules)
-  rulesHost:SetContentHeight(420)
-  local rulesPage = rulesHost.child
-
-  ruleHint = Widgets:Text(rulesPage, "small", "", "muted")
-  ruleHint:SetPoint("TOPLEFT", 4, -4)
-  ruleHint:SetPoint("TOPRIGHT", -4, -4)
+  ruleHint = Widgets:Text(filterPage, "small", "", "muted")
+  ruleHint:SetPoint("TOPLEFT", 0, -146)
+  ruleHint:SetPoint("TOPRIGHT", 0, -146)
   ruleHint:SetJustifyH("LEFT")
   if ruleHint.SetWordWrap then ruleHint:SetWordWrap(true) end
 
-  local ruleLevels = WGA.ChatFilterLevels and WGA.ChatFilterLevels() or {
-    { id = "light", label = "轻度" },
-    { id = "normal", label = "标准" },
-    { id = "strict", label = "严格" },
-  }
-  local rx = 4
-  for i = 1, #ruleLevels do
-    local item = ruleLevels[i]
-    local btn = Widgets:Button(rulesPage, item.label, 72, 26)
-    btn.levelId = item.id
-    btn:SetPoint("TOPLEFT", rx, -40)
-    btn:SetScript("OnClick", function()
-      for _, box in pairs(ruleBoxes) do
-        if box and box.ClearFocus then box:ClearFocus() end
-      end
-      applyRuleEdits()
-      editLevel = item.id
-      paintRules()
-    end)
-    ruleLevelButtons[#ruleLevelButtons + 1] = btn
-    rx = rx + 80
-  end
-
   local function addRuleCheck(key, label, y)
-    local row = Widgets:Check(rulesPage, label)
-    row:SetPoint("TOPLEFT", 4, y)
+    local row = Widgets:Check(filterPage, label)
+    row:SetPoint("TOPLEFT", 0, y)
     row:SetOnClick(function()
       applyRuleEdits()
     end)
     ruleChecks[key] = row
   end
-  addRuleCheck("compact", "去掉标点后再比较", -78)
-  addRuleCheck("spam", "判定刷屏广告并严格屏蔽", -108)
+  addRuleCheck("compact", "去掉标点后再比较", -176)
+  addRuleCheck("spam", "判定刷屏广告并严格屏蔽", -206)
 
   local function addRuleBox(key, label, y)
-    local lab = Widgets:Text(rulesPage, "small", label, "text")
-    lab:SetPoint("TOPLEFT", 4, y)
-    local box = Widgets:Input(rulesPage, 72, 22)
+    local lab = Widgets:Text(filterPage, "small", label, "text")
+    lab:SetPoint("TOPLEFT", 0, y)
+    local box = Widgets:Input(filterPage, 72, 22)
     box:SetPoint("TOPLEFT", 280, y + 4)
     box:SetNumeric(true)
     box:SetMaxLetters(3)
     if box._paper then
-      box._paper:SetFrameLevel((rulesPage:GetFrameLevel() or 1) + 8)
+      box._paper:SetFrameLevel((filterPage:GetFrameLevel() or 1) + 8)
     end
-    box:SetFrameLevel((rulesPage:GetFrameLevel() or 1) + 9)
+    box:SetFrameLevel((filterPage:GetFrameLevel() or 1) + 9)
     if box.HookScript then
       box:HookScript("OnMouseDown", function(self)
         self:SetFocus()
@@ -451,22 +386,22 @@ function WGA.MountChatFilterSettings(page)
     end)
     ruleBoxes[key] = box
   end
-  addRuleBox("dedup_sec", "同一范围重复窗口（秒）", -142)
-  addRuleBox("author_sec", "同一人重复窗口（秒，0 为关）", -174)
-  addRuleBox("spam_same", "同一句广告重复次数（0 为关）", -206)
-  addRuleBox("spam_window", "同一句广告判定窗口（秒，0 为关）", -238)
-  addRuleBox("spam_burst", "连发条数（0 为关）", -270)
-  addRuleBox("spam_burst_sec", "连发判定窗口（秒，0 为关）", -302)
+  addRuleBox("dedup_sec", "同一范围重复窗口（秒）", -240)
+  addRuleBox("author_sec", "同一人重复窗口（秒，0 为关）", -272)
+  addRuleBox("spam_same", "同一句广告重复次数（0 为关）", -304)
+  addRuleBox("spam_window", "同一句广告判定窗口（秒，0 为关）", -336)
+  addRuleBox("spam_burst", "连发条数（0 为关）", -368)
+  addRuleBox("spam_burst_sec", "连发判定窗口（秒，0 为关）", -400)
 
-  saveRuleBtn = Widgets:Button(rulesPage, "保存本档", 88, 26)
-  saveRuleBtn:SetPoint("TOPLEFT", 4, -340)
+  saveRuleBtn = Widgets:Button(filterPage, "保存本档", 88, 26)
+  saveRuleBtn:SetPoint("TOPLEFT", 0, -438)
   saveRuleBtn:SetScript("OnClick", function()
     for _, box in pairs(ruleBoxes) do
       if box and box.ClearFocus then box:ClearFocus() end
     end
     applyRuleEdits()
   end)
-  resetRuleBtn = Widgets:Button(rulesPage, "恢复本档默认", 120, 26)
+  resetRuleBtn = Widgets:Button(filterPage, "恢复本档默认", 120, 26)
   resetRuleBtn:SetPoint("LEFT", saveRuleBtn, "RIGHT", 8, 0)
   resetRuleBtn:SetScript("OnClick", function()
     ruleSaveGen = ruleSaveGen + 1
@@ -478,11 +413,40 @@ function WGA.MountChatFilterSettings(page)
     paintRules()
   end)
 
-  rulesText = Widgets:Text(rulesPage, "small", "", "muted")
-  rulesText:SetPoint("TOPLEFT", 4, -378)
-  rulesText:SetPoint("TOPRIGHT", -4, -378)
+  addCheck(filterPage, "dedup", "隐藏短时间内的重复发言", 0, -482)
+  addCheck(filterPage, "keywords_on", "按关键词隐藏", 0, -512)
+  addCheck(filterPage, "mute_on", "隐藏已屏蔽玩家的频道发言", 0, -542)
+  addCheck(filterPage, "say", "同时过滤「说」", 0, -572)
+  addCheck(filterPage, "yell", "同时过滤「喊」", 0, -602)
+
+  channelTitle = Widgets:Text(filterPage, "small", "监控频道", "muted")
+  channelTitle:SetPoint("TOPLEFT", 0, -640)
+  local names = WGA.ChatFilterChannels and WGA.ChatFilterChannels() or {}
+  for i = 1, #names do
+    local name = names[i]
+    local row = Widgets:Check(filterPage, name)
+    row:SetPoint("TOPLEFT", 0, -660 - (i - 1) * 28)
+    row:SetOnClick(function(self)
+      if not masterOn then
+        paintChecks()
+        return
+      end
+      if WGA.SetChatFilterChannel then
+        WGA.SetChatFilterChannel(name, self:GetChecked() and true or false)
+      end
+      paintChecks()
+      paintRules()
+    end)
+    channelChecks[name] = row
+  end
+
+  local statusY = -660 - #names * 28 - 8
+  rulesText = Widgets:Text(filterPage, "small", "", "muted")
+  rulesText:SetPoint("TOPLEFT", 0, statusY)
+  rulesText:SetPoint("TOPRIGHT", 0, statusY)
   rulesText:SetJustifyH("LEFT")
   if rulesText.SetWordWrap then rulesText:SetWordWrap(true) end
+  filterScroll:SetContentHeight(-statusY + 48)
 
   local kwPage = pages.keywords
   local kwHint = Widgets:Text(kwPage, "small", "输入要隐藏的词，回车添加。点选一个词后可删除。列表默认为空。", "muted")

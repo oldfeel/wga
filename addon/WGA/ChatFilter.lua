@@ -61,37 +61,50 @@ local speakerN = 0
 local SAME_DELIVERY = 0.2
 local installed = false
 local filterFn
+local otherFilterAt = 0
+local otherFilterCached = false
+local lastFilterKey = ""
+local lastFilterAt = 0
+local lastFilterHide = false
+local dbCache
+local cachedLevel
+local cachedLevelId = ""
+local cachedLevelRow
+local selfLower
+local selfCompact
+
+local secretCheck = issecretvalue
+local accessCheck = canaccessvalue
 
 local function isSecret(v)
   if v == nil then return false end
-  if type(issecretvalue) == "function" then
-    local ok, sec = pcall(issecretvalue, v)
-    if ok and sec then return true end
-  end
-  if type(canaccessvalue) == "function" then
-    local ok, yes = pcall(canaccessvalue, v)
-    if ok and not yes then return true end
-  end
+  if secretCheck and secretCheck(v) then return true end
+  if accessCheck and not accessCheck(v) then return true end
   return false
 end
 
 local function plain(v)
   if v == nil or isSecret(v) then return nil end
-  local ok, s = pcall(tostring, v)
-  if not ok or type(s) ~= "string" or s == "" or isSecret(s) then return nil end
+  if type(v) == "string" then
+    if v == "" then return nil end
+    return v
+  end
+  local s = tostring(v)
+  if type(s) ~= "string" or s == "" or isSecret(s) then return nil end
   return s
 end
 
 local function now()
-  if type(GetTime) == "function" then
-    local ok, t = pcall(GetTime)
-    if ok and type(t) == "number" then return t end
+  if GetTime then
+    local t = GetTime()
+    if type(t) == "number" then return t end
   end
   return 0
 end
 
 local function db()
   WGADB = WGADB or {}
+  if dbCache and WGADB.chat_filter == dbCache then return dbCache end
   if type(WGADB.chat_filter) ~= "table" then WGADB.chat_filter = {} end
   local st = WGADB.chat_filter
   if st.enabled == nil then st.enabled = true end
@@ -131,6 +144,7 @@ local function db()
     if tonumber(row.spam_burst) == nil then row.spam_burst = def.spam_burst end
     if tonumber(row.spam_burst_sec) == nil then row.spam_burst_sec = def.spam_burst_sec end
   end
+  dbCache = st
   return st
 end
 
@@ -163,7 +177,22 @@ end
 local function levelOf(st)
   local id = st.level
   if not LEVELS[id] then id = "normal" end
-  return levelConfig(st, id)
+  local row = st.levels and st.levels[id]
+  if cachedLevel and cachedLevelId == id and cachedLevelRow == row and type(row) == "table"
+    and cachedLevel.compact == (row.compact and true or false)
+    and cachedLevel.spam == (row.spam and true or false)
+    and cachedLevel.dedup_sec == clampNum(row.dedup_sec, 5, 600, LEVELS[id].dedup_sec)
+    and cachedLevel.author_sec == clampNum(row.author_sec, 0, 600, LEVELS[id].author_sec)
+    and cachedLevel.spam_same == clampNum(row.spam_same, 0, 20, LEVELS[id].spam_same)
+    and cachedLevel.spam_window == clampNum(row.spam_window, 0, 600, LEVELS[id].spam_window)
+    and cachedLevel.spam_burst == clampNum(row.spam_burst, 0, 30, LEVELS[id].spam_burst)
+    and cachedLevel.spam_burst_sec == clampNum(row.spam_burst_sec, 0, 300, LEVELS[id].spam_burst_sec) then
+    return cachedLevel
+  end
+  cachedLevel = levelConfig(st, id)
+  cachedLevelId = id
+  cachedLevelRow = row
+  return cachedLevel
 end
 
 local function bareName(name)
@@ -194,14 +223,24 @@ local function playerBare()
   return bareName(first)
 end
 
+local function rememberSelf()
+  local selfWho = playerBare()
+  if not selfWho then
+    selfLower = nil
+    selfCompact = nil
+    return
+  end
+  selfLower = selfWho:lower()
+  selfCompact = selfWho:gsub("%s+", ""):lower()
+end
+
 local function isSelf(author)
-  local me = playerBare()
+  if not selfLower then rememberSelf() end
   local who = bareName(author)
-  if not me or not who then return false end
-  if me:lower() == who:lower() then return true end
-  local compactMe = me:gsub("%s+", "")
-  local compactWho = who:gsub("%s+", "")
-  return compactMe:lower() == compactWho:lower()
+  if not selfLower or not who then return false end
+  local lower = who:lower()
+  if selfLower == lower then return true end
+  return selfCompact == who:gsub("%s+", ""):lower()
 end
 
 local function stripMarkup(text)
@@ -215,13 +254,16 @@ local function stripMarkup(text)
 end
 
 local function fold(text)
-  text = stripMarkup(text)
-  text = text:gsub("[A-Z]", function(ch) return ch:lower() end)
+  if text:find("|", 1, true) then
+    text = stripMarkup(text)
+  end
+  if text:find("%u") then
+    text = text:lower()
+  end
   return text
 end
 
-local function compactText(text)
-  text = fold(text)
+local function compactFolded(text)
   text = text:gsub("{.-}", "")
   text = text:gsub("[~!@#$%^&%*%(%)%-%_=%+|,%.%?/:;\"'%[%]<>]+", "")
   text = text:gsub("。", ""):gsub("，", ""):gsub("、", ""):gsub("！", ""):gsub("？", "")
@@ -230,8 +272,11 @@ local function compactText(text)
   return text
 end
 
-local function adLikely(text)
-  local folded = fold(text)
+local function compactText(text)
+  return compactFolded(fold(text))
+end
+
+local function adLikely(folded)
   if folded == "" or #folded < 10 then return false end
   if folded:find("附魔", 1, true) or folded:find("fm", 1, true) then return true end
   if folded:find("十字军", 1, true) or folded:find("灼热", 1, true) then return true end
@@ -254,32 +299,51 @@ local function channelTitle(raw)
   return raw
 end
 
-local function watchedChannel(...)
-  local st = db()
+local function matchWatched(raw, channels)
+  local title = channelTitle(raw)
+  if not title then return nil end
   local best
-  for i = 1, select("#", ...) do
-    local title = channelTitle(select(i, ...))
-    if title then
-      for name, on in pairs(st.channels) do
-        if on and type(name) == "string" and name ~= "" then
-          if title == name or title:find(name, 1, true) then
-            if not best or #name > #best then best = name end
-          end
-        end
-      end
+  for i = 1, #CHANNEL_NAMES do
+    local name = CHANNEL_NAMES[i]
+    if channels[name] and (title == name or title:find(name, 1, true)) then
+      if not best or #name > #best then best = name end
     end
   end
   return best
 end
 
+local function watchedChannel(...)
+  local st = db()
+  local channels = st.channels
+  local best = matchWatched(select(7, ...), channels) or matchWatched(select(2, ...), channels)
+  if best then return best end
+  for i = 1, select("#", ...) do
+    local hit = matchWatched(select(i, ...), channels)
+    if hit and (not best or #hit > #best) then best = hit end
+  end
+  return best
+end
+
 local function otherFilterOn()
+  local t = now()
+  if otherFilterAt > 0 and (t - otherFilterAt) < 2 then
+    return otherFilterCached
+  end
+  otherFilterAt = t
+  otherFilterCached = false
   if C_AddOns and C_AddOns.IsAddOnLoaded then
     local ok, loaded = pcall(C_AddOns.IsAddOnLoaded, "AizelasJH")
-    if ok and loaded then return true end
+    if ok and loaded then
+      otherFilterCached = true
+      return true
+    end
   end
   if IsAddOnLoaded then
     local ok, loaded = pcall(IsAddOnLoaded, "AizelasJH")
-    if ok and loaded then return true end
+    if ok and loaded then
+      otherFilterCached = true
+      return true
+    end
   end
   return false
 end
@@ -419,18 +483,20 @@ local function decide(event, msg, author, ...)
     return true
   end
 
-  if st.keywords_on ~= false and keywordHit(text, st.keywords) then
+  if st.keywords_on ~= false and type(st.keywords) == "table" and #st.keywords > 0 and keywordHit(text, st.keywords) then
     return true
   end
 
   local lv = levelOf(st)
-  local keyText = lv.compact and compactText(text) or fold(text)
+  local folded = fold(text)
+  local keyText = lv.compact and compactFolded(folded) or folded
   local t = now()
-  local ad = adLikely(text)
 
-  if who and keyText ~= "" then
-    local judged = noteSpeaker(who, compactText(text), ad, t, lv)
-    if judged and st.mute_on ~= false then
+  -- 刷屏判定只在开启屏蔽时才会藏消息；屏蔽关着时不必给每个发言人记账
+  if st.mute_on ~= false and lv.spam and who and keyText ~= "" then
+    local skel = lv.compact and keyText or compactFolded(folded)
+    local judged = noteSpeaker(who, skel, adLikely(folded), t, lv)
+    if judged then
       st.auto_mute[who] = true
       return true
     end
@@ -454,10 +520,33 @@ local function decide(event, msg, author, ...)
   return false
 end
 
-local function onFilter(_, event, msg, author, ...)
+local function runFilter(event, msg, author, ...)
+  local text = plain(msg) or ""
+  local who = plain(author) or ""
+  local channel = ""
+  if event == "CHAT_MSG_CHANNEL" then
+    channel = plain(select(9, ...)) or plain(select(4, ...)) or ""
+  end
+  local key = tostring(event or "") .. "\1" .. who .. "\1" .. channel .. "\1" .. text
+  local t = now()
+  if key == lastFilterKey and (t - lastFilterAt) <= SAME_DELIVERY then
+    return lastFilterHide
+  end
   local ok, hide = pcall(decide, event, msg, author, ...)
   if not ok then return false end
-  return hide and true or false
+  lastFilterKey = key
+  lastFilterAt = t
+  lastFilterHide = hide and true or false
+  return lastFilterHide
+end
+
+local function onFilter(_, event, msg, author, ...)
+  return runFilter(event, msg, author, ...)
+end
+
+-- 分组入库和聊天框过滤共用同一次判定，避免同一条消息算两遍
+function WGA.ChatFilterHidesChannel(text, author, ...)
+  return runFilter("CHAT_MSG_CHANNEL", text, author, ...)
 end
 
 function WGA.ChatFilterDB()
@@ -687,6 +776,7 @@ end
 
 function WGA.InitChatFilter()
   db()
+  rememberSelf()
   if installed then return end
   if type(ChatFrame_AddMessageEventFilter) ~= "function" then return end
   filterFn = onFilter

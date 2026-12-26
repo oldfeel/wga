@@ -14,6 +14,8 @@ local VALID_POINTS = {
 }
 
 local button
+local watchFrame
+local armWatch
 local hooksReady = false
 local pending, elapsed, bindingsPending = false, 0, false
 local requested = {}
@@ -324,7 +326,10 @@ local function createButton()
     if not inCombat() and mouseButton == "LeftButton" then WGA.RefreshComprehend() end
   end)
   button:SetScript("PostClick", function(_, mouseButton)
-    if not inCombat() and mouseButton == "LeftButton" then pending = true end
+    if not inCombat() and mouseButton == "LeftButton" then
+      pending = true
+      armWatch()
+    end
   end)
   button:SetScript("OnDragStart", function(self)
     if not inCombat() then self:StartMoving() end
@@ -354,6 +359,27 @@ local function createButton()
   WGA.RefreshComprehend()
 end
 
+local function onWatchUpdate(_, delta)
+  if not pending or inCombat() then
+    if watchFrame then watchFrame:SetScript("OnUpdate", nil) end
+    return
+  end
+  elapsed = elapsed + delta
+  if elapsed < 0.12 then return end
+  if not button and playerIsMage() then createButton() end
+  WGA.RefreshComprehend()
+  if not pending and watchFrame then
+    watchFrame:SetScript("OnUpdate", nil)
+  end
+end
+
+armWatch = function()
+  if not watchFrame or not pending or inCombat() then return end
+  if watchFrame:GetScript("OnUpdate") then return end
+  elapsed = 0
+  watchFrame:SetScript("OnUpdate", onWatchUpdate)
+end
+
 function WGA.InitComprehend()
   ensureDB()
   if hooksReady then
@@ -363,6 +389,7 @@ function WGA.InitComprehend()
   end
   hooksReady = true
   local frame = CreateFrame("Frame")
+  watchFrame = frame
   frame:RegisterEvent("PLAYER_ENTERING_WORLD")
   frame:RegisterEvent("BAG_UPDATE_DELAYED")
   frame:RegisterEvent("SPELLS_CHANGED")
@@ -381,11 +408,13 @@ function WGA.InitComprehend()
         setLabel("解读 (战斗中)")
         button:SetAlpha(0.45)
       end
+      if watchFrame then watchFrame:SetScript("OnUpdate", nil) end
       return
     end
     if event == "PLAYER_REGEN_ENABLED" then
       if not button and playerIsMage() then createButton() end
       pending = true
+      armWatch()
       return
     end
     if event == "UPDATE_BINDINGS" then
@@ -395,14 +424,13 @@ function WGA.InitComprehend()
     if event == "UNIT_SPELLCAST_STOP" or event == "UNIT_SPELLCAST_SUCCEEDED" then
       if secret(unit) or unit ~= "player" then return end
     end
+    if not playerIsMage() or not WGA.ComprehendOn() then return end
+    if event == "GET_ITEM_INFO_RECEIVED" then
+      local itemID = plain(unit, "number") and unit or nil
+      if not itemID or (not requested[itemID] and not SCROLLS[itemID]) then return end
+    end
     pending = true
-  end)
-  frame:SetScript("OnUpdate", function(_, delta)
-    if not pending or inCombat() then return end
-    elapsed = elapsed + delta
-    if elapsed < 0.12 then return end
-    if not button and playerIsMage() then createButton() end
-    WGA.RefreshComprehend()
+    armWatch()
   end)
   if playerIsMage() then createButton() end
 end

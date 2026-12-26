@@ -356,7 +356,6 @@ function WGA.RefreshChatTabBadge()
     label = "聊天"
   end
   if label == lastChatBadgeKey then
-    if syncMainTabs then syncMainTabs() end
     return
   end
   lastChatBadgeKey = label

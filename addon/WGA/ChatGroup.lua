@@ -10,6 +10,7 @@ local GROUPS = {
   { id = "dungeon", name = "地下城", defaults = { "地下城", "副本" } },
   { id = "raid", name = "团本", defaults = { "团本", "团队" } },
   { id = "battleground", name = "战场", defaults = { "战场" } },
+  { id = "other", name = "其他", defaults = {}, catchAll = true },
 }
 local CHANNELS = {
   "大脚世界频道",
@@ -26,38 +27,57 @@ local recentAt = 0
 local listeners = {}
 local zoneState = {
   cache = {},
+  info = {},
+  miss = {},
+  queried = {},
   guid = {},
   queue = {},
   queued = {},
   pending = nil,
   pendingAt = 0,
   whoBusy = false,
+  nextWhoAt = 0,
+  pumpScheduled = false,
+  paintRev = 0,
 }
+local lookState = {
+  at = 0,
+  visible = {},
+  guild = {},
+  friends = {},
+}
+local emitPending = false
+local skipPrunedAt = 0
+local bucketCache
+local bucketKey
+local foldedWords = {}
+local previewCache = {}
+
+local secretCheck = issecretvalue
+local accessCheck = canaccessvalue
 
 local function isSecret(v)
   if v == nil then return false end
-  if type(issecretvalue) == "function" then
-    local ok, sec = pcall(issecretvalue, v)
-    if ok and sec then return true end
-  end
-  if type(canaccessvalue) == "function" then
-    local ok, yes = pcall(canaccessvalue, v)
-    if ok and not yes then return true end
-  end
+  if secretCheck and secretCheck(v) then return true end
+  if accessCheck and not accessCheck(v) then return true end
   return false
 end
 
 local function plain(v)
   if v == nil or isSecret(v) then return nil end
-  local ok, s = pcall(tostring, v)
-  if not ok or type(s) ~= "string" or s == "" or isSecret(s) then return nil end
+  if type(v) == "string" then
+    if v == "" then return nil end
+    return v
+  end
+  local s = tostring(v)
+  if type(s) ~= "string" or s == "" or isSecret(s) then return nil end
   return s
 end
 
 local function now()
-  if type(GetTime) == "function" then
-    local ok, t = pcall(GetTime)
-    if ok and type(t) == "number" then return t end
+  if GetTime then
+    local t = GetTime()
+    if type(t) == "number" then return t end
   end
   return 0
 end
@@ -73,6 +93,9 @@ end
 local function bucket()
   WGA.ChatEnsureDefaults()
   local key = charKey()
+  if bucketCache and bucketKey == key and WGADB.chat[key] and WGADB.chat[key].groups == bucketCache then
+    return bucketCache
+  end
   local b = WGADB.chat[key]
   if type(b) ~= "table" then
     b = { convs = {}, order = {}, listening = {}, left_order = {} }
@@ -85,6 +108,7 @@ local function bucket()
   if type(g.unread) ~= "table" then g.unread = {} end
   if type(g.rev) ~= "table" then g.rev = {} end
   if type(g.skipped) ~= "table" then g.skipped = {} end
+  if type(g.followed) ~= "table" then g.followed = {} end
   for i = 1, #GROUPS do
     local id = GROUPS[i].id
     if type(g.rules[id]) ~= "table" then
@@ -96,6 +120,8 @@ local function bucket()
     if g.unread[id] == nil then g.unread[id] = 0 end
     if g.rev[id] == nil then g.rev[id] = 0 end
   end
+  bucketCache = g
+  bucketKey = key
   return g
 end
 
@@ -107,56 +133,168 @@ local function groupDef(id)
 end
 
 local function fold(text)
-  text = text:gsub("|c%x%x%x%x%x%x%x%x", "")
-  text = text:gsub("|H.-|h%[(.-)%]|h", "%1")
-  text = text:gsub("|r", "")
-  text = text:gsub("|T.-|t", "")
-  text = text:gsub("[A-Z]", function(ch) return ch:lower() end)
+  if text:find("|", 1, true) then
+    text = text:gsub("|c%x%x%x%x%x%x%x%x", "")
+    text = text:gsub("|H.-|h%[(.-)%]|h", "%1")
+    text = text:gsub("|r", "")
+    text = text:gsub("|T.-|t", "")
+  end
+  if text:find("%u") then
+    text = text:lower()
+  end
   return text
 end
 
-local function channelTitle(...)
+local function foldedWord(word)
+  local hit = foldedWords[word]
+  if hit ~= nil then return hit end
+  hit = fold(word)
+  foldedWords[word] = hit
+  return hit
+end
+
+local function forgetFoldedWords()
+  foldedWords = {}
+end
+
+local function matchChannel(raw)
+  raw = plain(raw)
+  if not raw then return nil end
+  raw = raw:gsub("^%d+%.%s*", ""):gsub("%s+$", "")
   local best
-  for i = 1, select("#", ...) do
-    local raw = plain(select(i, ...))
-    if raw then
-      raw = raw:gsub("^%d+%.%s*", ""):gsub("%s+$", "")
-      for c = 1, #CHANNELS do
-        local name = CHANNELS[c]
-        if raw == name or raw:find(name, 1, true) then
-          if not best or #name > #best then best = name end
-        end
-      end
+  for c = 1, #CHANNELS do
+    local name = CHANNELS[c]
+    if raw == name or raw:find(name, 1, true) then
+      if not best or #name > #best then best = name end
     end
   end
   return best
 end
 
-local function emit()
+local function channelTitle(...)
+  local best = matchChannel(select(7, ...)) or matchChannel(select(2, ...))
+  if best then return best end
+  for i = 1, select("#", ...) do
+    local hit = matchChannel(select(i, ...))
+    if hit and (not best or #hit > #best) then best = hit end
+  end
+  return best
+end
+
+local function emitNow()
+  emitPending = false
+  zoneState.paintRev = (zoneState.paintRev or 0) + 1
   for i = 1, #listeners do
     pcall(listeners[i])
+  end
+  -- 聊天页没打开时，分组消息只记账，不重绘界面
+  if WGA.ChatHubShown and not WGA.ChatHubShown() then
+    return
   end
   if WGA.RefreshChatHub then
     pcall(WGA.RefreshChatHub)
   end
 end
 
+local function emit()
+  if emitPending then return end
+  emitPending = true
+  if C_Timer and C_Timer.After then
+    C_Timer.After(0.4, emitNow)
+  else
+    emitNow()
+  end
+end
+
+function WGA.ChatGroupPaintRev()
+  return tonumber(zoneState.paintRev) or 0
+end
+
+local function bumpAction()
+  zoneState.actionRev = (zoneState.actionRev or 0) + 1
+end
+
+function WGA.ChatGroupActionRev()
+  return tonumber(zoneState.actionRev) or 0
+end
+
 local function bareAuthor(name)
   name = plain(name)
   if not name then return nil end
-  name = name:match("^([^%-]+)") or name
-  name = name:gsub("%s+", " ")
+  -- 无限服名字是「名 姓」。聊天里用空格，少数接口用连字符，两段都要留下。
+  local first, second = name:match("^([^%-]+)%-(.+)$")
+  if first and second and second ~= "" then
+    name = first .. " " .. second
+  end
+  name = name:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
   if name == "" then return nil end
   return name
 end
 
-local function rememberZone(name, zone)
+local function joinPlayerName(first, second)
+  first = plain(first)
+  second = plain(second)
+  if first and second and second ~= "" and not first:find(second, 1, true) then
+    return bareAuthor(first .. " " .. second)
+  end
+  return bareAuthor(first)
+end
+
+local function unitFullName(unit)
+  if type(unit) ~= "string" or unit == "" or type(UnitName) ~= "function" then return nil end
+  local ok, first, second = pcall(UnitName, unit)
+  if not ok then return nil end
+  return joinPlayerName(first, second)
+end
+
+local function plainNumber(v)
+  if v == nil or isSecret(v) then return nil end
+  if type(v) ~= "number" and type(v) ~= "string" then return nil end
+  local ok, n = pcall(tonumber, v)
+  if not ok or type(n) ~= "number" or n ~= n or n <= 0 then return nil end
+  return math.floor(n)
+end
+
+local function rememberWho(name, zone, className, classFile, level)
   name = bareAuthor(name)
+  if not name then return false end
+  local row = zoneState.info[name]
+  if type(row) ~= "table" then
+    row = {}
+    zoneState.info[name] = row
+  end
+  local changed = false
   zone = plain(zone)
-  if not name or not zone then return false end
-  local old = zoneState.cache[name]
-  zoneState.cache[name] = zone
-  return old ~= zone
+  className = plain(className)
+  classFile = plain(classFile)
+  level = plainNumber(level)
+  if zone and row.zone ~= zone then
+    row.zone = zone
+    changed = true
+  end
+  if className and row.class ~= className then
+    row.class = className
+    changed = true
+  end
+  if classFile and row.classFile ~= classFile then
+    row.classFile = classFile
+    changed = true
+  end
+  if level and row.level ~= level then
+    row.level = level
+    changed = true
+  end
+  if zone then
+    local old = zoneState.cache[name]
+    zoneState.cache[name] = zone
+    if old ~= zone then changed = true end
+    zoneState.miss[name] = nil
+  end
+  return changed
+end
+
+local function rememberZone(name, zone)
+  return rememberWho(name, zone)
 end
 
 local function zoneFromUnit(unit)
@@ -178,81 +316,153 @@ local function zoneFromUnit(unit)
   return nil
 end
 
-local function zoneFromVisible(name, guid)
-  name = bareAuthor(name)
-  guid = plain(guid)
-  if guid and type(UnitTokenFromGUID) == "function" then
-    local ok, token = pcall(UnitTokenFromGUID, guid)
-    token = ok and plain(token) or nil
-    local zone = token and zoneFromUnit(token)
-    if zone then return zone end
+local function rememberUnit(name, unit)
+  local zone = zoneFromUnit(unit)
+  local className, classFile, level
+  if type(UnitClass) == "function" then
+    local ok, loc, file = pcall(UnitClass, unit)
+    if ok then
+      className = loc
+      classFile = file
+    end
   end
-  local units = { "target", "mouseover", "focus" }
-  for i = 1, 4 do units[#units + 1] = "party" .. i end
-  for i = 1, 40 do units[#units + 1] = "raid" .. i end
+  if type(UnitLevel) == "function" then
+    local ok, lv = pcall(UnitLevel, unit)
+    if ok then level = lv end
+  end
+  rememberWho(name, zone, className, classFile, level)
+  return plain(zone)
+end
+
+local function noteVisible(unit)
+  if type(unit) ~= "string" or unit == "" or type(UnitName) ~= "function" then return end
+  local name = unitFullName(unit)
+  if not name or lookState.visible[name] then return end
+  local zone = zoneFromUnit(unit)
+  local className, classFile, level
+  if type(UnitClass) == "function" then
+    local okClass, loc, file = pcall(UnitClass, unit)
+    if okClass then
+      className = plain(loc)
+      classFile = plain(file)
+    end
+  end
+  if type(UnitLevel) == "function" then
+    local okLevel, lv = pcall(UnitLevel, unit)
+    if okLevel then level = plainNumber(lv) end
+  end
+  lookState.visible[name] = {
+    zone = zone,
+    class = className,
+    classFile = classFile,
+    level = level,
+  }
+end
+
+local function refreshLookups()
+  local t = now()
+  if lookState.at > 0 and (t - lookState.at) < 2 then return end
+  lookState.at = t
+  lookState.visible = {}
+  lookState.guild = {}
+  lookState.friends = {}
+
+  noteVisible("target")
+  noteVisible("mouseover")
+  noteVisible("focus")
+  for i = 1, 4 do noteVisible("party" .. i) end
+  for i = 1, 40 do noteVisible("raid" .. i) end
   if C_NamePlate and type(C_NamePlate.GetNamePlates) == "function" then
     local ok, plates = pcall(C_NamePlate.GetNamePlates)
     if ok and type(plates) == "table" then
       for i = 1, #plates do
         local plate = plates[i]
         local token = plate and (plate.namePlateUnitToken or (plate.UnitFrame and plate.UnitFrame.unit))
-        if type(token) == "string" then units[#units + 1] = token end
+        if type(token) == "string" then noteVisible(token) end
       end
     end
   end
-  for i = 1, #units do
-    local unit = units[i]
-    if type(UnitName) == "function" then
-      local ok, unitName = pcall(UnitName, unit)
-      if ok and bareAuthor(unitName) == name then
-        local zone = zoneFromUnit(unit)
-        if zone then return zone end
+
+  if type(GetNumGuildMembers) == "function" and type(GetGuildRosterInfo) == "function" then
+    local ok, n = pcall(GetNumGuildMembers)
+    n = ok and tonumber(n) or 0
+    for i = 1, n do
+      local okRow, fullName, _, _, level, className, zone, _, _, _, _, classFile = pcall(GetGuildRosterInfo, i)
+      local name = okRow and bareAuthor(fullName) or nil
+      if name then
+        lookState.guild[name] = {
+          zone = plain(zone),
+          class = plain(className),
+          classFile = plain(classFile),
+          level = plainNumber(level),
+        }
       end
     end
   end
-  return nil
-end
 
-local function zoneFromGuild(name)
-  name = bareAuthor(name)
-  if not name or type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then
-    return nil
-  end
-  local ok, n = pcall(GetNumGuildMembers)
-  n = ok and tonumber(n) or 0
-  for i = 1, n do
-    local okRow, fullName, _, _, _, _, zone = pcall(GetGuildRosterInfo, i)
-    if okRow and bareAuthor(fullName) == name then
-      return plain(zone)
-    end
-  end
-  return nil
-end
-
-local function zoneFromFriends(name)
-  name = bareAuthor(name)
-  if not name then return nil end
   if C_FriendList and type(C_FriendList.GetNumFriends) == "function" and type(C_FriendList.GetFriendInfoByIndex) == "function" then
     local ok, n = pcall(C_FriendList.GetNumFriends)
     n = ok and tonumber(n) or 0
     for i = 1, n do
       local okInfo, info = pcall(C_FriendList.GetFriendInfoByIndex, i)
-      if okInfo and type(info) == "table" and bareAuthor(info.name) == name then
-        return plain(info.area or info.zone)
+      local name = okInfo and type(info) == "table" and bareAuthor(info.name) or nil
+      if name then
+        lookState.friends[name] = {
+          zone = plain(info.area or info.zone),
+          class = plain(info.className or info.class),
+          classFile = plain(info.classFilename or info.classFile),
+          level = plainNumber(info.level),
+        }
       end
     end
-  end
-  if type(GetNumFriends) == "function" and type(GetFriendInfo) == "function" then
+  elseif type(GetNumFriends) == "function" and type(GetFriendInfo) == "function" then
     local ok, n = pcall(GetNumFriends)
     n = ok and tonumber(n) or 0
     for i = 1, n do
-      local okInfo, friendName, _, _, area = pcall(GetFriendInfo, i)
-      if okInfo and bareAuthor(friendName) == name then
-        return plain(area)
+      local okInfo, friendName, level, className, area = pcall(GetFriendInfo, i)
+      local name = okInfo and bareAuthor(friendName) or nil
+      if name then
+        lookState.friends[name] = {
+          zone = plain(area),
+          class = plain(className),
+          level = plainNumber(level),
+        }
       end
     end
   end
-  return nil
+end
+
+local function applyLookup(name, row)
+  if type(row) ~= "table" then return nil end
+  rememberWho(name, row.zone, row.class, row.classFile, row.level)
+  return row.zone
+end
+
+local function zoneFromVisible(name, guid)
+  name = bareAuthor(name)
+  guid = plain(guid)
+  if guid and type(UnitTokenFromGUID) == "function" then
+    local ok, token = pcall(UnitTokenFromGUID, guid)
+    token = ok and plain(token) or nil
+    local zone = token and rememberUnit(name, token)
+    if zone then return zone end
+  end
+  refreshLookups()
+  return applyLookup(name, lookState.visible[name])
+end
+
+local function zoneFromGuild(name)
+  name = bareAuthor(name)
+  if not name then return nil end
+  refreshLookups()
+  return applyLookup(name, lookState.guild[name])
+end
+
+local function zoneFromFriends(name)
+  name = bareAuthor(name)
+  if not name then return nil end
+  refreshLookups()
+  return applyLookup(name, lookState.friends[name])
 end
 
 local function whoCount()
@@ -271,19 +481,104 @@ local function whoInfo(index)
   if C_FriendList and type(C_FriendList.GetWhoInfo) == "function" then
     local ok, info = pcall(C_FriendList.GetWhoInfo, index)
     if ok and type(info) == "table" then
-      return plain(info.fullName or info.name), plain(info.area)
+      local fullName = joinPlayerName(info.fullName or info.name, info.surname or info.lastName)
+      return fullName, plain(info.area), plain(info.classStr or info.className), plain(info.filename or info.classFile), plainNumber(info.level)
     end
   end
   if type(GetWhoInfo) == "function" then
-    local ok, fullName, _, _, _, _, area = pcall(GetWhoInfo, index)
-    if ok then return plain(fullName), plain(area) end
+    local ok, fullName, _, level, _, className, area, classFile = pcall(GetWhoInfo, index)
+    if ok then return joinPlayerName(fullName), plain(area), plain(className), plain(classFile), plainNumber(level) end
   end
-  return nil, nil
+  return nil, nil, nil, nil, nil
+end
+
+local whoHostsHeld = {}
+local whoHostHooked = {}
+
+local function setWhoToUi(on)
+  if C_FriendList and type(C_FriendList.SetWhoToUi) == "function" then
+    pcall(C_FriendList.SetWhoToUi, on and true or false)
+    return
+  end
+  if type(SetWhoToUI) == "function" then
+    pcall(SetWhoToUI, on and 1 or 0)
+  end
+end
+
+local function whoListVisible()
+  if LFGWhoListFrame and LFGWhoListFrame.IsVisible and LFGWhoListFrame:IsVisible() then
+    return true
+  end
+  if WhoFrame and WhoFrame.IsVisible and WhoFrame:IsVisible() then
+    return true
+  end
+  return false
+end
+
+local function releaseWhoHost(frame)
+  if not frame or not whoHostsHeld[frame] then return end
+  whoHostsHeld[frame] = nil
+  if frame.RegisterEvent then
+    pcall(frame.RegisterEvent, frame, "WHO_LIST_UPDATE")
+  end
+end
+
+local function holdWhoHost(frame)
+  if not frame or not frame.UnregisterEvent then return end
+  if whoListVisible() then return end
+  if not whoHostHooked[frame] then
+    whoHostHooked[frame] = true
+    if frame.HookScript then
+      pcall(frame.HookScript, frame, "OnShow", function(self)
+        releaseWhoHost(self)
+      end)
+    end
+    if type(hooksecurefunc) == "function" then
+      pcall(hooksecurefunc, frame, "RegisterEvent", function(self, event)
+        if event == "WHO_LIST_UPDATE" and zoneState.whoBusy and not whoListVisible() then
+          pcall(self.UnregisterEvent, self, "WHO_LIST_UPDATE")
+          whoHostsHeld[self] = true
+        end
+      end)
+    end
+  end
+  local listening = true
+  if frame.IsEventRegistered then
+    local ok, yes = pcall(frame.IsEventRegistered, frame, "WHO_LIST_UPDATE")
+    listening = ok and yes and true or false
+  end
+  if listening then
+    pcall(frame.UnregisterEvent, frame, "WHO_LIST_UPDATE")
+    whoHostsHeld[frame] = true
+  end
+end
+
+local function holdWhoHosts()
+  holdWhoHost(LFGWhoListFrame)
+  holdWhoHost(FriendsFrame)
+end
+
+local function releaseWhoHosts()
+  local held = {}
+  for frame in pairs(whoHostsHeld) do
+    held[#held + 1] = frame
+  end
+  for i = 1, #held do
+    releaseWhoHost(held[i])
+  end
+  if not whoListVisible() then
+    setWhoToUi(false)
+  end
 end
 
 local function sendWho(name)
   name = bareAuthor(name)
   if not name then return false end
+  -- 结果少于 4 条时，默认可能只进系统消息，不触发 WHO_LIST_UPDATE
+  -- Forever 的查询结果由寻求组队的查询页接收，收到后会打开该窗口
+  -- SendWho 只能在点击当下调用，计时器里再发会被客户端拦截
+  setWhoToUi(true)
+  holdWhoHosts()
   local filter = 'n-"' .. name .. '"'
   if C_FriendList and type(C_FriendList.SendWho) == "function" then
     local ok = pcall(C_FriendList.SendWho, filter)
@@ -296,75 +591,240 @@ local function sendWho(name)
   return false
 end
 
-local function pumpWho()
-  if zoneState.pending then
-    if (now() - (zoneState.pendingAt or 0)) < 8 then return end
-    zoneState.pending = nil
-  end
-  if zoneState.whoBusy then return end
-  local name = table.remove(zoneState.queue, 1)
-  if not name then return end
-  zoneState.queued[name] = nil
-  if zoneState.cache[name] then
+local WHO_COOLDOWN = 6
+
+local pumpWho
+
+local function scheduleWho(delay)
+  if not (C_Timer and C_Timer.After) then
     pumpWho()
     return
   end
-  if type(SetWhoToUI) == "function" then pcall(SetWhoToUI, 1) end
+  zoneState.pumpGen = (zoneState.pumpGen or 0) + 1
+  local gen = zoneState.pumpGen
+  C_Timer.After(delay or 0, function()
+    if gen ~= zoneState.pumpGen then return end
+    pumpWho()
+  end)
+end
+
+local onWhoList
+
+local function whoResultHas(name)
+  name = bareAuthor(name)
+  if not name then return false end
+  local n = whoCount()
+  for i = 1, n do
+    local fullName = whoInfo(i)
+    if bareAuthor(fullName) == name then return true end
+  end
+  return false
+end
+
+local function finishWhoWait()
+  if not zoneState.pending and not zoneState.whoBusy then
+    if #zoneState.queue == 0 then releaseWhoHosts() end
+    return
+  end
+  onWhoList()
+end
+
+pumpWho = function()
+  if zoneState.pending then
+    local elapsed = now() - (zoneState.pendingAt or 0)
+    if elapsed < 8 then
+      if elapsed >= 1 and whoResultHas(zoneState.pending) then
+        finishWhoWait()
+        return
+      end
+      scheduleWho(math.max(0.2, 8 - elapsed))
+      return
+    end
+    local missed = zoneState.pending
+    zoneState.pending = nil
+    zoneState.whoBusy = false
+    if missed and not zoneState.cache[missed] then
+      local row = zoneState.info[missed]
+      if not (row and (row.class or row.level)) then
+        zoneState.miss[missed] = true
+      end
+    end
+    bumpAction()
+    emitNow()
+    releaseWhoHosts()
+  end
+  local wait = (zoneState.nextWhoAt or 0) - now()
+  if wait > 0 then
+    scheduleWho(wait)
+    return
+  end
+  if zoneState.coolPaint then
+    zoneState.coolPaint = nil
+    bumpAction()
+    emitNow()
+  end
+end
+
+local function beginWho(name)
+  name = bareAuthor(name)
+  if not name then return false end
+  if zoneState.pending or zoneState.whoBusy then return false end
+  local wait = (zoneState.nextWhoAt or 0) - now()
+  if wait > 0 then return false end
+  if zoneState.cache[name] then return true end
+  zoneState.queued[name] = nil
   if sendWho(name) then
     zoneState.pending = name
     zoneState.pendingAt = now()
     zoneState.whoBusy = true
-  elseif C_Timer and C_Timer.After then
-    zoneState.queue[#zoneState.queue + 1] = name
-    zoneState.queued[name] = true
-    C_Timer.After(6, pumpWho)
+    zoneState.whoTries = 0
+    -- 计时从发出查询开始，结果回来后也继续走完这段冷却
+    zoneState.nextWhoAt = now() + WHO_COOLDOWN
+    zoneState.coolPaint = true
+    scheduleWho(1)
+    return true
   end
+  releaseWhoHosts()
+  return false
 end
 
-local function requestZone(name, guid)
+local function fillKnownWho(name, guid)
+  guid = plain(guid) or zoneState.guid[name]
+  local zone = zoneState.cache[name]
+  if zone then return zone end
+  zone = zoneFromVisible(name, guid) or zoneFromGuild(name) or zoneFromFriends(name)
+  if zone then rememberZone(name, zone) end
+  return zone
+end
+
+function WGA.ChatPlayerInfo(name, guid)
   name = bareAuthor(name)
-  if not name or zoneState.cache[name] or zoneState.queued[name] or zoneState.pending == name then return end
-  if guid then zoneState.guid[name] = guid end
-  zoneState.queue[#zoneState.queue + 1] = name
-  zoneState.queued[name] = true
-  pumpWho()
+  if not name then return nil end
+  if zoneState.pending and (now() - (zoneState.pendingAt or 0)) >= 8 then
+    pumpWho()
+  end
+  fillKnownWho(name, guid)
+  local row = zoneState.info[name] or {}
+  local state = "unknown"
+  local wait = (zoneState.nextWhoAt or 0) - now()
+  local cooling = wait > 0 or zoneState.pending ~= nil
+  if zoneState.pending == name then
+    state = "pending"
+  elseif cooling then
+    state = "cool"
+  elseif zoneState.cache[name] then
+    state = "ready"
+  elseif zoneState.miss[name] then
+    state = "miss"
+  end
+  local lock = cooling
+  return {
+    zone = zoneState.cache[name] or row.zone,
+    class = row.class,
+    classFile = row.classFile,
+    level = row.level,
+    state = state,
+    lock = lock,
+  }
 end
 
 function WGA.ChatPlayerZone(name, guid)
-  name = bareAuthor(name)
-  if not name then return nil end
-  if zoneState.cache[name] then return zoneState.cache[name] end
-  guid = plain(guid) or zoneState.guid[name]
-  local zone = zoneFromVisible(name, guid) or zoneFromGuild(name) or zoneFromFriends(name)
-  if zone then
-    rememberZone(name, zone)
-    return zone
-  end
-  requestZone(name, guid)
-  return nil
+  local info = WGA.ChatPlayerInfo(name, guid)
+  return info and info.zone or nil
 end
 
-local function onWhoList()
+local function followKey(name)
+  name = bareAuthor(name)
+  if not name then return nil end
+  return name:lower()
+end
+
+local function followStore()
+  local g = bucket()
+  if type(g.followed) ~= "table" then g.followed = {} end
+  return g.followed
+end
+
+function WGA.ChatGroupIsFollowed(name)
+  local key = followKey(name)
+  if not key then return false end
+  return followStore()[key] ~= nil
+end
+
+function WGA.ChatGroupToggleFollow(name)
+  local key = followKey(name)
+  if not key then return false end
+  local store = followStore()
+  if store[key] then
+    store[key] = nil
+  else
+    store[key] = {
+      name = bareAuthor(name) or name,
+      at = (type(time) == "function" and time()) or 0,
+    }
+  end
+  zoneState.paintRev = (zoneState.paintRev or 0) + 1
+  bumpAction()
+  return store[key] ~= nil
+end
+
+function WGA.ChatQueryPlayer(name, guid)
+  name = bareAuthor(name)
+  if not name then return false end
+  zoneState.queried[name] = now()
+  zoneState.paintRev = (zoneState.paintRev or 0) + 1
+  bumpAction()
+  if zoneState.cache[name] then
+    emitNow()
+    return true
+  end
+  if zoneState.pending == name then
+    pumpWho()
+    emitNow()
+    return true
+  end
+  local wait = (zoneState.nextWhoAt or 0) - now()
+  if zoneState.pending or wait > 0 then
+    emitNow()
+    return true
+  end
+  guid = plain(guid)
+  if guid then zoneState.guid[name] = guid end
+  lookState.at = 0
+  if fillKnownWho(name, guid) then
+    emitNow()
+    return true
+  end
+  zoneState.miss[name] = nil
+  beginWho(name)
+  emitNow()
+  return true
+end
+
+onWhoList = function()
   local want = zoneState.pending
   zoneState.whoBusy = false
   zoneState.pending = nil
-  local changed = false
   local n = whoCount()
   for i = 1, n do
-    local fullName, area = whoInfo(i)
-    if fullName and area and rememberZone(fullName, area) then
-      changed = true
+    local fullName, area, className, classFile, level = whoInfo(i)
+    if fullName then
+      rememberWho(fullName, area, className, classFile, level)
     end
   end
   if want and not zoneState.cache[want] then
-    -- 这次没查到，稍后再试，避免一直占着队列
+    local row = zoneState.info[want]
+    if not (row and (row.class or row.level)) then
+      zoneState.miss[want] = true
+    end
   end
-  if changed then emit() end
-  if C_Timer and C_Timer.After then
-    C_Timer.After(6, pumpWho)
-  else
-    pumpWho()
+  bumpAction()
+  emitNow()
+  if not zoneState.whoBusy then
+    releaseWhoHosts()
   end
+  local wait = (zoneState.nextWhoAt or 0) - now()
+  if wait > 0 then scheduleWho(wait) end
 end
 
 local function clampSkipHours(v)
@@ -390,6 +850,11 @@ end
 local function skipStore()
   local g = bucket()
   if type(g.skipped) ~= "table" then g.skipped = {} end
+  local t = now()
+  if skipPrunedAt > 0 and (t - skipPrunedAt) < 1 then
+    return g.skipped
+  end
+  skipPrunedAt = t
   local nowEpoch = (type(time) == "function" and time()) or 0
   for key, v in pairs(g.skipped) do
     local exp = type(v) == "table" and tonumber(v.expire) or tonumber(v)
@@ -424,6 +889,8 @@ function WGA.ChatGroupSkipPlayer(name)
     name = bareAuthor(name) or name,
     expire = nowEpoch + skipHours() * 3600,
   }
+  zoneState.paintRev = (zoneState.paintRev or 0) + 1
+  bumpAction()
   return true
 end
 
@@ -440,7 +907,15 @@ local function push(id, author, channel, text, guid, lineID)
     lineID = lineID,
   }
   list[#list + 1] = entry
-  while #list > MAX_MSGS do table.remove(list, 1) end
+  if #list > MAX_MSGS + 32 then
+    local drop = #list - MAX_MSGS
+    for i = 1, MAX_MSGS do
+      list[i] = list[i + drop]
+    end
+    for i = MAX_MSGS + 1, #list do
+      list[i] = nil
+    end
+  end
   g.rev[id] = (tonumber(g.rev[id]) or 0) + 1
   local viewing = WGA.ChatGetActiveKey and WGA.ChatGetActiveKey()
   if viewing ~= ("group:" .. id) then
@@ -470,6 +945,11 @@ local function onChannel(_, _, text, author, ...)
   recentKey = key
   recentAt = t
 
+  -- 聊天框已经藏掉的重复/屏蔽消息，分组也不再入库和刷新
+  if WGA.ChatFilterHidesChannel and WGA.ChatFilterHidesChannel(text, author, ...) then
+    return
+  end
+
   local folded = fold(text)
   if folded == "" then return end
   local guid = chatGuid(...)
@@ -478,20 +958,30 @@ local function onChannel(_, _, text, author, ...)
   if guid then zoneState.guid[bareAuthor(author) or author] = guid end
   local g = bucket()
   local hit = false
+  local otherId
   for i = 1, #GROUPS do
-    local id = GROUPS[i].id
-    local words = g.rules[id]
-    for j = 1, #words do
-      local word = words[j]
-      if type(word) == "string" and word ~= "" then
-        local needle = fold(word)
-        if needle ~= "" and folded:find(needle, 1, true) then
-          push(id, author, channel, text, guid, lineID)
-          hit = true
-          break
+    local def = GROUPS[i]
+    local id = def.id
+    if def.catchAll then
+      otherId = id
+    else
+      local words = g.rules[id]
+      for j = 1, #words do
+        local word = words[j]
+        if type(word) == "string" and word ~= "" then
+          local needle = foldedWord(word)
+          if needle ~= "" and folded:find(needle, 1, true) then
+            push(id, author, channel, text, guid, lineID)
+            hit = true
+            break
+          end
         end
       end
     end
+  end
+  if not hit and otherId then
+    push(otherId, author, channel, text, guid, lineID)
+    hit = true
   end
   if hit then emit() end
 end
@@ -518,9 +1008,16 @@ function WGA.ChatGroupList()
   for i = 1, #GROUPS do
     local def = GROUPS[i]
     local msgs = g.msgs[def.id]
+    local rev = tonumber(g.rev[def.id]) or 0
     local preview = ""
-    if #msgs > 0 then
+    local cached = previewCache[def.id]
+    if cached and cached.rev == rev and cached.n == #msgs then
+      preview = cached.preview
+    elseif #msgs > 0 then
       preview = WGA.ChatReadableText and WGA.ChatReadableText(msgs[#msgs].text) or tostring(msgs[#msgs].text or "")
+      previewCache[def.id] = { rev = rev, n = #msgs, preview = preview }
+    else
+      previewCache[def.id] = { rev = rev, n = 0, preview = "" }
     end
     out[#out + 1] = {
       key = "group:" .. def.id,
@@ -617,17 +1114,44 @@ function WGA.ChatGroupPlayers(id, limit)
       text = m.text,
       guid = m.guid,
       lineID = m.lineID,
-      zone = WGA.ChatPlayerZone and WGA.ChatPlayerZone(order[i], m.guid) or nil,
+      zone = nil,
     }
+    local bare = bareAuthor(order[i]) or order[i]
+    out[#out].followed = WGA.ChatGroupIsFollowed(order[i]) and true or false
+    out[#out].queriedAt = bare and zoneState.queried[bare] or nil
+    out[#out].queried = out[#out].queriedAt ~= nil
   end
   table.sort(out, function(a, b)
+    local function pin(row)
+      if row.followed then return 2 end
+      if row.queried then return 1 end
+      return 0
+    end
+    local pa, pb = pin(a), pin(b)
+    if pa ~= pb then return pa > pb end
+    if pa == 1 then
+      local qa, qb = tonumber(a.queriedAt) or 0, tonumber(b.queriedAt) or 0
+      if qa ~= qb then return qa > qb end
+    end
     return (tonumber(a.t) or 0) > (tonumber(b.t) or 0)
   end)
   limit = tonumber(limit)
   if limit and limit > 0 and #out > limit then
     local cut = {}
     for i = 1, limit do cut[i] = out[i] end
-    return cut
+    out = cut
+  end
+  -- 只给即将显示的玩家查区域，避免每次刷新扫完整份名单
+  for i = 1, #out do
+    local info = WGA.ChatPlayerInfo and WGA.ChatPlayerInfo(out[i].author, out[i].guid)
+    if info then
+      out[i].zone = info.zone
+      out[i].class = info.class
+      out[i].classFile = info.classFile
+      out[i].level = info.level
+      out[i].whoState = info.state
+      out[i].whoLock = info.lock and true or false
+    end
   end
   return out
 end
@@ -679,6 +1203,7 @@ function WGA.ChatGroupAddKeyword(id, word)
     if type(list[i]) == "string" and fold(list[i]) == folded then return false end
   end
   list[#list + 1] = word
+  forgetFoldedWords()
   return true
 end
 
@@ -688,11 +1213,13 @@ function WGA.ChatGroupRemoveKeyword(id, word)
   for i = #list, 1, -1 do
     if list[i] == word then table.remove(list, i) end
   end
+  forgetFoldedWords()
 end
 
 function WGA.ChatGroupClearKeywords(id)
   if not groupDef(id) then return end
   bucket().rules[id] = {}
+  forgetFoldedWords()
 end
 
 function WGA.ChatGroupResetKeywords(id)
@@ -701,6 +1228,7 @@ function WGA.ChatGroupResetKeywords(id)
   local copy = {}
   for i = 1, #def.defaults do copy[i] = def.defaults[i] end
   bucket().rules[id] = copy
+  forgetFoldedWords()
 end
 
 function WGA.ChatGroupRegisterListener(fn)
@@ -713,11 +1241,17 @@ function WGA.InitChatGroup()
   eventFrame = CreateFrame("Frame")
   eventFrame:RegisterEvent("CHAT_MSG_CHANNEL")
   eventFrame:RegisterEvent("WHO_LIST_UPDATE")
+  eventFrame:RegisterEvent("ADDON_LOADED")
   eventFrame:SetScript("OnEvent", function(_, event, ...)
     if event == "CHAT_MSG_CHANNEL" then
       pcall(onChannel, nil, event, ...)
     elseif event == "WHO_LIST_UPDATE" then
       pcall(onWhoList)
+    elseif event == "ADDON_LOADED" then
+      local addon = ...
+      if zoneState.whoBusy and (addon == "Blizzard_GroupFinder_VanillaStyle" or addon == "Blizzard_FriendsFrame" or addon == "Blizzard_SocialUI") then
+        holdWhoHosts()
+      end
     end
   end)
 end

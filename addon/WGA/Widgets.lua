@@ -181,6 +181,17 @@ function Widgets:Row(parent, width, height)
         row:SetBackdropBorderColor(border[1], border[2], border[3], 1)
       end
       row.leftBar:Hide()
+    elseif row.pin == "follow" or row.pin == "query" then
+      local bg = Theme:Color(row.pin == "follow" and "rowFollowed" or "rowPinned")
+      local bar = Theme:Color(row.pin == "follow" and "accent" or "warning")
+      if row.SetBackdropColor then
+        row:SetBackdropColor(bg[1], bg[2], bg[3], 1)
+        row:SetBackdropBorderColor(bar[1], bar[2], bar[3], 1)
+      end
+      if row.leftBar then
+        setTex(row.leftBar, bar)
+        row.leftBar:Show()
+      end
     elseif row.hovered then
       local bg = Theme:Color("rowHover")
       if row.SetBackdropColor then
@@ -205,6 +216,15 @@ function Widgets:Row(parent, width, height)
 
   function row:SetWhispered(on)
     self.whispered = on and true or false
+    paint()
+  end
+
+  function row:SetPin(kind)
+    if kind == "follow" or kind == "query" then
+      self.pin = kind
+    else
+      self.pin = nil
+    end
     paint()
   end
 

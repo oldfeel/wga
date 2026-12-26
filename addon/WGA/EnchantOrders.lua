@@ -638,6 +638,7 @@ end
 local function processChat(text, author, isTest, source, public)
   if WGA.BgLive and not WGA.BgLive("orders") then return end
   local body = plainString(text)
+  if public and (not body or not WGA.EnchantIsOrderText(body)) then return end
   local who = plainString(author)
   if not body or not who then
     if WGA.EnchantUiLog then WGA.EnchantUiLog("chat-drop", "reason=secret") end
