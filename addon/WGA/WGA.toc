@@ -4,10 +4,12 @@
 ## Notes: Local snapshots, guild activities, and Forever group-finder browser. No network.
 ## Notes-zhCN: 本地角色快照、本会活动队列与寻求组队浏览，供自托管公会助手使用（无网络请求）。
 ## Author: 宜阳县树皮软件开发工作室
-## Version: 1.1.37
+## Version: 1.1.39
+## IconTexture: Interface\AddOns\WGA\Media\logo
 ## SavedVariables: WGADB
 ## OptionalDeps: WGA_Bridge
 ## DefaultState: enabled
+## Category: WGA
 
 Libs\LibStub\LibStub.lua
 Libs\CallbackHandler-1.0\CallbackHandler-1.0.lua
@@ -15,39 +17,12 @@ Libs\LibDataBroker-1.1\LibDataBroker-1.1.lua
 Libs\LibDBIcon-1.0\LibDBIcon-1.0.lua
 
 WGA.lua
+Modules.lua
 Snapshot.lua
 GuildScope.lua
-Activity.lua
-ActivityChannel.lua
-ChatStore.lua
-ChatGroup.lua
-ChatTrade.lua
-ChatFilter.lua
 Theme.lua
 Widgets.lua
-ChatFilterUI.lua
 ArmoryUI.lua
-EnchantData.lua
-EnchantOrders.lua
-EnchantUI.lua
-EnchantCharUI.lua
-EnchantPrices.lua
 TalentUI.lua
-ChatHubUI.lua
-MemberPaint.lua
-LfgUI.lua
-Charity.lua
-CharityUI.lua
-UpgradeData.lua
-UpgradeDungeonData.lua
-Upgrade.lua
-UpgradeRules.lua
-UpgradeUI.lua
-UpgradeAHNative.lua
-UpgradeAHTab.lua
-BagUpgrade.lua
-Merchant.lua
-Comprehend.lua
-Tooltip.lua
 ActivityUI.lua
 UI.lua

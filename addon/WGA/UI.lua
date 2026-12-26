@@ -141,17 +141,20 @@ end
 
 local function ensureMinimapMenu()
   if minimapMenu or not Widgets or not Theme then return minimapMenu end
-  local items = {
-    { label = "寻求组队", run = function()
+  local items = {}
+  if not WGA.ModuleOn or WGA.ModuleOn("lfg") then
+    items[#items + 1] = { label = "寻求组队", run = function()
       if WGA.OpenLfgCompactWindow then WGA.OpenLfgCompactWindow() end
-    end },
-    { label = "公益设置", run = function()
+    end }
+  end
+  if not WGA.ModuleOn or WGA.ModuleOn("charity") then
+    items[#items + 1] = { label = "公益设置", run = function()
       if WGA.OpenCharitySettings then WGA.OpenCharitySettings() end
-    end },
-    { label = "角色", run = function()
-      if WGA.OpenCharsPage then WGA.OpenCharsPage() end
-    end },
-  }
+    end }
+  end
+  items[#items + 1] = { label = "角色", run = function()
+    if WGA.OpenCharsPage then WGA.OpenCharsPage() end
+  end }
   local rowH = 26
   local menuW = 108
   local menu = Widgets:Panel(UIParent)
@@ -383,6 +386,11 @@ local function refreshConfig()
   if p.comprehendCheck and WGA.ComprehendOn then
     p.comprehendCheck:SetChecked(WGA.ComprehendOn() and true or false)
   end
+  if p.shoutCheck then
+    local on = true
+    if WGA.BattleShoutOn then on = WGA.BattleShoutOn() and true or false end
+    p.shoutCheck:SetChecked(on)
+  end
   if WGA.RefreshUpgradeRuleSettings then WGA.RefreshUpgradeRuleSettings() end
   if p.skinButtons then
     local cur = Theme and Theme.skin or "dark"
@@ -549,6 +557,7 @@ local SETTINGS_GROUPS = {
 --- 设置页（主窗「设置」页签内：左侧分组菜单 + 右侧内容）
 function WGA.MountSettingsPanel(parent)
   if settingsPanel then return settingsPanel end
+  if WGA.EnsureSettingsModules then WGA.EnsureSettingsModules() end
   if not Widgets or not Theme or not parent then
     print("|cffff6666WGA|r 主题未加载")
     return nil
@@ -613,8 +622,15 @@ function WGA.MountSettingsPanel(parent)
     return page
   end
 
+  local visibleGroups = {}
   for i = 1, #SETTINGS_GROUPS do
     local g = SETTINGS_GROUPS[i]
+    if not WGA.SettingsGroupEnabled or WGA.SettingsGroupEnabled(g.id) then
+      visibleGroups[#visibleGroups + 1] = g
+    end
+  end
+  for i = 1, #visibleGroups do
+    local g = visibleGroups[i]
     local btn = Widgets:Button(menu, g.label, 134, 36)
     btn:SetPoint("TOPLEFT", 8, -8 - (i - 1) * 44)
     btn:SetScript("OnClick", function() selectGroup(g.id) end)
@@ -767,10 +783,16 @@ function WGA.MountSettingsPanel(parent)
   pageTitle(generalHost, "通用")
   local generalTabs = {
     { id = "base", label = "通用" },
-    { id = "merchant", label = "商人" },
-    { id = "bag", label = "背包" },
-    { id = "tip", label = "鼠标提示" },
   }
+  if not WGA.ModuleOn or WGA.ModuleOn("merchant") then
+    generalTabs[#generalTabs + 1] = { id = "merchant", label = "商人" }
+  end
+  if not WGA.ModuleOn or WGA.ModuleOn("upgrade") then
+    generalTabs[#generalTabs + 1] = { id = "bag", label = "背包" }
+  end
+  if not WGA.ModuleOn or WGA.ModuleOn("tooltip") then
+    generalTabs[#generalTabs + 1] = { id = "tip", label = "鼠标提示" }
+  end
   local generalBar = Widgets:TabBar(generalHost, generalTabs)
   generalBar:SetPoint("TOPLEFT", 0, -32)
   generalBar:SetHeight(40)
@@ -786,9 +808,14 @@ function WGA.MountSettingsPanel(parent)
   generalScroll:SetAllPoints(generalFrames.base)
   generalScroll:SetContentHeight(1280)
   local generalPage = generalScroll.child
-  local merchantPage = generalFrames.merchant
-  local bagPage = generalFrames.bag
-  local tipPage = generalFrames.tip
+  local function hiddenGeneralPage()
+    local frame = CreateFrame("Frame", nil, generalHost)
+    frame:Hide()
+    return frame
+  end
+  local merchantPage = generalFrames.merchant or hiddenGeneralPage()
+  local bagPage = generalFrames.bag or hiddenGeneralPage()
+  local tipPage = generalFrames.tip or hiddenGeneralPage()
   local function showGeneralTab(id)
     if not generalFrames[id] then id = "base" end
     p.generalTabId = id
@@ -892,16 +919,23 @@ function WGA.MountSettingsPanel(parent)
       row.box:HookScript("OnLeave", hideTip)
     end
   end
+  local bgShown = 0
   for i = 1, #bgRows do
     local spec = bgRows[i]
+    local need = ({ upgrade = "upgrade", orders = "orders", whisper = "chat", activity = "guild" })[spec[1]]
+    if need and WGA.ModuleOn and not WGA.ModuleOn(need) then
+      -- 模块关掉后，对应后台开关不再显示
+    else
+    bgShown = bgShown + 1
     local row = Widgets:Check(generalPage, spec[2])
-    row:SetPoint("TOPLEFT", 0, -208 - (i - 1) * 28)
+    row:SetPoint("TOPLEFT", 0, -208 - (bgShown - 1) * 28)
     row:SetOnClick(function(self)
       if WGA.SetBg then WGA.SetBg(spec[1], self:GetChecked() and true or false) end
       refreshConfig()
     end)
     bindCheckTip(row, spec[2], spec[3])
     p.bgChecks[spec[1]] = row
+    end
   end
 
   local merchantHint = Widgets:Text(merchantPage, "small",
@@ -1122,6 +1156,17 @@ function WGA.MountSettingsPanel(parent)
     comprehendRow:SetChecked(WGA.ComprehendOn() and true or false)
   end
   p.comprehendCheck = comprehendRow
+  local shoutRow = Widgets:Check(classPage, "战斗怒吼监控")
+  shoutRow:SetPoint("TOPLEFT", 0, -84)
+  shoutRow:SetOnClick(function(self)
+    if WGA.EnsureModule then WGA.EnsureModule("class") end
+    if WGA.SetBattleShout then WGA.SetBattleShout(self:GetChecked() and true or false) end
+    refreshConfig()
+  end)
+  bindCheckTip(shoutRow, "战斗怒吼监控",
+    "默认开启。只对战士生效，在个人头像下方显示战斗怒吼剩余时间。按住图标可以拖到别处，位置会记住。组队时如果能读到增益，会标出缺少战斗怒吼的人数。战斗中以自己的施法重新计时。关掉后不再显示。")
+  shoutRow:Hide()
+  p.shoutCheck = shoutRow
   local function showClassPlugin(id)
     local known = false
     for i = 1, #classTabs do
@@ -1130,11 +1175,15 @@ function WGA.MountSettingsPanel(parent)
     if not known then id = "WARRIOR" end
     p.classPluginId = id
     classBar:SetSelected(id)
+    comprehendRow:Hide()
+    shoutRow:Hide()
     if id == "MAGE" then
       comprehendRow:Show()
       classEmpty:Hide()
+    elseif id == "WARRIOR" then
+      shoutRow:Show()
+      classEmpty:Hide()
     else
-      comprehendRow:Hide()
       classEmpty:Show()
     end
   end
@@ -1558,7 +1607,15 @@ local function buildSnapTabs(snap, summary)
   local tabs = {}
   local worn = (snap and snap.equipment) or (summary and summary.equipment) or {}
   local sets = (snap and snap.equipment_sets) or {}
-  if type(sets) == "table" and #sets > 0 then
+  -- 当前穿戴单独成页。方案可能只存了部分栏位，也不能代替正在穿的装备。
+  tabs[#tabs + 1] = {
+    key = "equip:current",
+    kind = "equip",
+    label = "当前装备",
+    wearing = true,
+    items = worn,
+  }
+  if type(sets) == "table" then
     for _, s in ipairs(sets) do
       local raw = (s.items and #s.items > 0) and s.items or {}
       tabs[#tabs + 1] = {
@@ -1569,14 +1626,6 @@ local function buildSnapTabs(snap, summary)
         items = enrichEquipSetItems(raw, worn, s.is_equipped),
       }
     end
-  else
-    tabs[#tabs + 1] = {
-      key = "equip:current",
-      kind = "equip",
-      label = "当前装备",
-      wearing = true,
-      items = worn,
-    }
   end
   local groups = (snap and snap.talents and snap.talents.groups) or (summary and summary.talents and summary.talents.groups) or {}
   if type(groups) == "table" and #groups > 0 then
@@ -1587,6 +1636,8 @@ local function buildSnapTabs(snap, summary)
         label = (idx == 1) and "主天赋" or "次天赋"
       elseif label == "副天赋" then
         label = "次天赋"
+      elseif #groups == 1 then
+        label = "天赋"
       end
       tabs[#tabs + 1] = {
         key = "talent:" .. tostring(g.index or g.name or i),
@@ -1609,6 +1660,9 @@ local function buildSnapTabs(snap, summary)
 end
 
 local function defaultSnapTabKey(tabs)
+  for _, t in ipairs(tabs or {}) do
+    if t.key == "equip:current" then return t.key end
+  end
   for _, t in ipairs(tabs or {}) do
     if t.kind == "equip" and t.wearing then return t.key end
   end
@@ -1642,7 +1696,18 @@ selectSnapTab = function(key)
     if p.doll then p.doll:Hide() end
     if p.talentPanel then
       p.talentPanel:Show()
-      p.talentPanel:SetGroup(hit.group)
+      local group = hit.group
+      if hit.label == "天赋" and type(group) == "table" and group.name == "主天赋" then
+        group = {
+          name = "天赋",
+          active = group.active,
+          config_name = group.config_name,
+          tabs = group.tabs,
+          nodes = group.nodes,
+          trees = group.trees,
+        }
+      end
+      p.talentPanel:SetGroup(group)
     end
   else
     if p.talentPanel then
@@ -1789,6 +1854,9 @@ selectChar = function(summary)
   local realm = c.realm or (summary and summary.realm) or ""
   local class = c.class or (summary and summary.class) or "?"
   local spec = c.spec or (summary and summary.spec) or ""
+  if spec == "" and WGA.SpecNameFromTalents then
+    spec = WGA.SpecNameFromTalents(snap or summary) or ""
+  end
   local race = c.race or ""
   local level = c.level or (summary and summary.level) or "?"
   local ilvl = c.item_level or (summary and summary.item_level) or "?"
@@ -1894,7 +1962,11 @@ selectChar = function(summary)
   end
   syncRulesetLabel(region)
   if p.upgradeBtn then
-    if isSelfSummary(summary) then p.upgradeBtn:Show() else p.upgradeBtn:Hide() end
+    if isSelfSummary(summary) and (not WGA.ModuleOn or WGA.ModuleOn("upgrade")) then
+      p.upgradeBtn:Show()
+    else
+      p.upgradeBtn:Hide()
+    end
   end
   if p.refreshBtn then p.refreshBtn:Show() end
   if WGA.LayoutCharsDetailHeader then WGA.LayoutCharsDetailHeader(p) end
@@ -2332,6 +2404,7 @@ function WGA.MountCharsPanel(parent)
   p.upgradeBtn:SetPoint("TOPRIGHT", -12, -8)
   if p.upgradeBtn.SetContained then p.upgradeBtn:SetContained(true) end
   p.upgradeBtn:SetScript("OnClick", function()
+    if WGA.EnsureModule then WGA.EnsureModule("upgrade") end
     if WGA.ShowUpgradePanel then WGA.ShowUpgradePanel() end
   end)
   p.upgradeBtn:Hide()

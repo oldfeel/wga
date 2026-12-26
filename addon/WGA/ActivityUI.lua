@@ -119,12 +119,19 @@ local function loadLastMainTab()
       WGADB.ui = type(WGADB.ui) == "table" and WGADB.ui or {}
       WGADB.ui.guild_inner_tab = "activity"
     end
+    if WGA.MainTabEnabled and not WGA.MainTabEnabled("guild") then
+      return WGA.FirstMainTab and WGA.FirstMainTab() or "chars"
+    end
     return "guild"
   end
   if t == "lfg" or t == "charity" or t == "orders" or t == "chat" or t == "chars" or t == "guild" or t == "settings" then
+    if WGA.MainTabEnabled and not WGA.MainTabEnabled(t) then
+      return WGA.FirstMainTab and WGA.FirstMainTab() or "chars"
+    end
     return t
   end
-  return "lfg"
+  if WGA.FirstMainTab then return WGA.FirstMainTab() end
+  return "chars"
 end
 
 local function rememberMainTab(tabId)
@@ -5016,7 +5023,10 @@ function WGA.SetMainTab(tabId)
     tabId = "guild"
   end
   if tabId ~= "lfg" and tabId ~= "charity" and tabId ~= "orders" and tabId ~= "chat" and tabId ~= "chars" and tabId ~= "guild" and tabId ~= "settings" then
-    tabId = "lfg"
+    tabId = WGA.FirstMainTab and WGA.FirstMainTab() or "chars"
+  end
+  if WGA.MainTabEnabled and not WGA.MainTabEnabled(tabId) then
+    tabId = WGA.FirstMainTab and WGA.FirstMainTab() or "chars"
   end
   -- 订单/角色/公益/公会只在大窗存在：小窗下先切回大窗，再进页签
   if compactWindow and (tabId == "orders" or tabId == "chars" or tabId == "charity" or tabId == "guild") then
@@ -5037,6 +5047,7 @@ function WGA.SetMainTab(tabId)
     f:Show()
     return
   end
+  if WGA.EnsureMainTab then WGA.EnsureMainTab(tabId) end
 
   if tabId == "guild" and WGA.GetGuildInnerTab and WGA.GetGuildInnerTab() == "activity" then
     if WGA.CurrentGuildName and WGA.CurrentGuildName() then
@@ -5078,6 +5089,9 @@ function WGA.SetMainTab(tabId)
     end
     if charsPanel then
       charsPanel:Show()
+      if WGA.RefreshSelfSnapshotIfTalentsChanged then
+        pcall(WGA.RefreshSelfSnapshotIfTalentsChanged)
+      end
       if WGA.RefreshCharsPanel then WGA.RefreshCharsPanel() end
     end
   elseif tabId == "guild" then
@@ -5242,6 +5256,7 @@ function WGA.OpenActivitySettings()
 end
 
 function WGA.OpenLfgCompactWindow()
+  if WGA.ModuleOn and not WGA.ModuleOn("lfg") then return end
   local f = createFrame()
   if not f then return end
   if not compactWindow then
@@ -5429,6 +5444,9 @@ createFrame = function()
     return nil
   end
   compactWindow = loadCompactWindow()
+  if WGA.ModuleOn and not WGA.ModuleOn("lfg") then
+    compactWindow = false
+  end
 
   local f = Widgets:Shell("WGAActivityFrame", UIParent)
   f.title:SetText("WGA")
@@ -5459,7 +5477,8 @@ createFrame = function()
   f.compactLabel:Hide()
 
   -- 顶栏 MUI Tabs（连续条 + 底指示线，非独立按钮）
-  mainTabBar = Widgets:TabBar(f.header, C.MAIN_TABS)
+  local visibleTabs = (WGA.VisibleMainTabs and WGA.VisibleMainTabs(C.MAIN_TABS)) or C.MAIN_TABS
+  mainTabBar = Widgets:TabBar(f.header, visibleTabs)
   mainTabBar:SetFrameLevel((f.header:GetFrameLevel() or 1) + 6)
   mainTabBar:OnChange(function(id)
     hideActivityMenus()
@@ -5468,7 +5487,7 @@ createFrame = function()
     WGA._charsFocusRealm = nil
     WGA.SetMainTab(id)
   end)
-  for _, opt in ipairs(C.MAIN_TABS) do
+  for _, opt in ipairs(visibleTabs) do
     mainTabButtons[opt.id] = mainTabBar:GetTab(opt.id)
   end
   -- 须在 frame 全局赋值前用本地 f 布局，否则 Tab 不锚点
@@ -5484,6 +5503,9 @@ createFrame = function()
   -- 关闭按钮左侧：小窗 / 大窗切换（文案随当前模式变化，宽度容纳「完整窗口」「寻求组队」）
   windowToggleBtn = Widgets:Button(f.header, compactWindow and "完整窗口" or "寻求组队", 88, 24)
   windowToggleBtn:SetPoint("RIGHT", f.close, "LEFT", -8, 0)
+  if WGA.ModuleOn and not WGA.ModuleOn("lfg") then
+    windowToggleBtn:Hide()
+  end
   windowToggleBtn:SetFrameLevel((f.header:GetFrameLevel() or 1) + 7)
   windowToggleBtn:HookScript("OnEnter", function(self)
     if not GameTooltip then return end

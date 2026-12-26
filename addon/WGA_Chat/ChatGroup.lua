@@ -48,6 +48,7 @@ local lookState = {
 }
 local emitPending = false
 local skipPrunedAt = 0
+local pausedGroups = {}
 local bucketCache
 local bucketKey
 local foldedWords = {}
@@ -971,7 +972,10 @@ local function onChannel(_, _, text, author, ...)
         if type(word) == "string" and word ~= "" then
           local needle = foldedWord(word)
           if needle ~= "" and folded:find(needle, 1, true) then
-            push(id, author, channel, text, guid, lineID)
+            -- 暂停的分组不再收录，也不改投到「其他」
+            if not pausedGroups[id] then
+              push(id, author, channel, text, guid, lineID)
+            end
             hit = true
             break
           end
@@ -980,10 +984,26 @@ local function onChannel(_, _, text, author, ...)
     end
   end
   if not hit and otherId then
-    push(otherId, author, channel, text, guid, lineID)
+    if not pausedGroups[otherId] then
+      push(otherId, author, channel, text, guid, lineID)
+    end
     hit = true
   end
   if hit then emit() end
+end
+
+--- 暂停某个分组后，只有该组不再收录新消息。
+function WGA.ChatGroupSetPaused(id, on)
+  if type(id) ~= "string" or not groupDef(id) then return end
+  if on then
+    pausedGroups[id] = true
+  else
+    pausedGroups[id] = nil
+  end
+end
+
+function WGA.ChatGroupIsPaused(id)
+  return type(id) == "string" and pausedGroups[id] and true or false
 end
 
 function WGA.ChatGroupDefs()

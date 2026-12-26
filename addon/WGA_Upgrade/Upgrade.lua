@@ -507,61 +507,91 @@ local function statsFor(link, id, slotId)
   return stats, false
 end
 
+local function plainSpecText(v)
+  if v == nil then return nil end
+  if type(issecretvalue) == "function" and issecretvalue(v) then return nil end
+  if type(v) ~= "string" or v == "" then return nil end
+  return v
+end
+
+local function plainSpecNumber(v)
+  if v == nil then return nil end
+  if type(issecretvalue) == "function" and issecretvalue(v) then return nil end
+  return tonumber(v)
+end
+
+local function traitSpecName()
+  if not (C_ClassTalents and C_ClassTalents.GetActiveConfigID and C_Traits and C_Traits.GetConfigInfo) then
+    return ""
+  end
+  local ok, configID = pcall(C_ClassTalents.GetActiveConfigID)
+  configID = ok and plainSpecNumber(configID) or nil
+  if not configID then return "" end
+  local okc, info = pcall(C_Traits.GetConfigInfo, configID)
+  local treeID = okc and type(info) == "table" and info.treeIDs and info.treeIDs[1]
+  treeID = plainSpecNumber(treeID)
+  if not treeID or not C_Traits.GetGroupDisplayInfoByTreeID or not C_Traits.GetGroupCurrencyInfo then
+    return ""
+  end
+  local okg, groups = pcall(C_Traits.GetGroupDisplayInfoByTreeID, treeID)
+  if not okg or type(groups) ~= "table" then return "" end
+  local gids, names = {}, {}
+  for _, g in ipairs(groups) do
+    if type(g) == "table" then
+      local gid = plainSpecNumber(g.groupID or g.ID or g.traitNodeGroupID)
+      if gid then
+        gids[#gids + 1] = gid
+        names[gid] = plainSpecText(g.displayName) or plainSpecText(g.name) or ""
+      end
+    end
+  end
+  if #gids == 0 then return "" end
+  local okp, infos = pcall(C_Traits.GetGroupCurrencyInfo, configID, gids)
+  if not okp or type(infos) ~= "table" then return "" end
+  local best, bestPts = "", -1
+  for _, row in ipairs(infos) do
+    if type(row) == "table" then
+      local gid = plainSpecNumber(row.traitNodeGroupID or row.groupID)
+      local spent = 0
+      for _, c in ipairs(row.currencyInfos or {}) do
+        if type(c) == "table" then
+          spent = spent + (plainSpecNumber(c.spent) or 0)
+        end
+      end
+      if gid and spent > bestPts then
+        bestPts = spent
+        best = names[gid] or best
+      end
+    end
+  end
+  if bestPts > 0 then return best end
+  return ""
+end
+
 local function activeSpecName()
   if GetSpecialization and GetSpecializationInfo then
     local idx = GetSpecialization()
+    idx = plainSpecNumber(idx)
     if idx then
-      local name = select(2, GetSpecializationInfo(idx))
-      if type(name) == "string" and name ~= "" then return name end
+      local name = plainSpecText(select(2, GetSpecializationInfo(idx)))
+      if name then return name end
     end
   end
+  -- Forever 专精接口经常是空的，天赋点数以特质树为准，避免洗点后仍读到旧的经典天赋页
+  local traitName = traitSpecName()
+  if traitName ~= "" then return traitName end
   if GetNumTalentTabs and GetTalentTabInfo then
     local best, bestPts = "", -1
-    local n = tonumber(GetNumTalentTabs()) or 0
+    local n = plainSpecNumber(GetNumTalentTabs()) or 0
     for i = 1, n do
       local name, _, pts = GetTalentTabInfo(i)
-      pts = tonumber(pts) or 0
-      if type(name) == "string" and pts > bestPts then
+      name = plainSpecText(name)
+      pts = plainSpecNumber(pts) or 0
+      if name and pts > bestPts then
         best, bestPts = name, pts
       end
     end
     if bestPts > 0 then return best end
-  end
-  if C_ClassTalents and C_ClassTalents.GetActiveConfigID and C_Traits and C_Traits.GetConfigInfo then
-    local ok, configID = pcall(C_ClassTalents.GetActiveConfigID)
-    if ok and configID then
-      local okc, info = pcall(C_Traits.GetConfigInfo, configID)
-      local treeID = okc and type(info) == "table" and info.treeIDs and info.treeIDs[1]
-      if treeID and C_Traits.GetGroupDisplayInfoByTreeID and C_Traits.GetGroupCurrencyInfo then
-        local okg, groups = pcall(C_Traits.GetGroupDisplayInfoByTreeID, treeID)
-        if okg and type(groups) == "table" then
-          local gids, names = {}, {}
-          for _, g in ipairs(groups) do
-            local gid = g.groupID or g.ID or g.traitNodeGroupID
-            if gid then
-              gids[#gids + 1] = gid
-              names[gid] = g.displayName or g.name or ""
-            end
-          end
-          local okp, infos = pcall(C_Traits.GetGroupCurrencyInfo, configID, gids)
-          if okp and type(infos) == "table" then
-            local best, bestPts = "", -1
-            for _, row in ipairs(infos) do
-              local gid = row.traitNodeGroupID or row.groupID
-              local spent = 0
-              for _, c in ipairs(row.currencyInfos or {}) do
-                spent = spent + (tonumber(c.spent) or 0)
-              end
-              if spent > bestPts then
-                bestPts = spent
-                best = names[gid] or best
-              end
-            end
-            if bestPts > 0 then return best end
-          end
-        end
-      end
-    end
   end
   return ""
 end

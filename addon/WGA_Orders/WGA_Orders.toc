@@ -1,0 +1,20 @@
+## Interface: 16001, 11507
+## Title: WGA Orders
+## Title-zhCN: WGA 订单
+## Notes: Enchant orders for WGA.
+## Notes-zhCN: WGA 订单模块：附魔订单。可在插件列表中单独关闭。
+## Author: 宜阳县树皮软件开发工作室
+## Version: 1.1.39
+## IconTexture: Interface\AddOns\WGA\Media\logo
+## Dependencies: WGA
+## Category: WGA
+## Group: WGA
+## DefaultState: enabled
+## LoadOnDemand: 1
+
+Boot.lua
+EnchantData.lua
+EnchantOrders.lua
+EnchantUI.lua
+EnchantCharUI.lua
+EnchantPrices.lua

@@ -6,7 +6,7 @@
 
 local ADDON_NAME = ...
 WGA = WGA or {}
-WGA.VERSION = "1.1.37"
+WGA.VERSION = "1.1.39"
 
 local DEFAULT_AUTO_MINUTES = 2
 local MIN_AUTO_MINUTES = 1
@@ -475,6 +475,10 @@ end
 
 --- 对应页面正显示，或该后台开关已打开
 function WGA.BgLive(key)
+  if key == "upgrade" and not (WGA.ModuleOn and WGA.ModuleOn("upgrade")) then return false end
+  if key == "orders" and not (WGA.ModuleOn and WGA.ModuleOn("orders")) then return false end
+  if key == "whisper" and not (WGA.ModuleOn and WGA.ModuleOn("chat")) then return false end
+  if key == "activity" and not (WGA.ModuleOn and WGA.ModuleOn("guild")) then return false end
   if WGA.BgOn(key) then return true end
   if key == "upgrade" then
     if WGA.IsUpgradePanelVisible and WGA.IsUpgradePanelVisible() then return true end
@@ -510,6 +514,12 @@ function WGA.SetBg(key, on)
     return
   end
   WGADB.bg[key] = on
+  if on and WGA.EnsureModule then
+    if key == "orders" then WGA.EnsureModule("orders") end
+    if key == "activity" then WGA.EnsureModule("guild") end
+    if key == "upgrade" then WGA.EnsureModule("upgrade") end
+    if key == "whisper" then WGA.EnsureModule("chat") end
+  end
   WGA.ApplyBgListeners()
 end
 
@@ -517,6 +527,11 @@ local DIRTY_EVENTS = {
   "PLAYER_EQUIPMENT_CHANGED",
   "PLAYER_AVG_ITEM_LEVEL_UPDATE",
   "PLAYER_SPECIALIZATION_CHANGED",
+  "ACTIVE_TALENT_GROUP_CHANGED",
+  "PLAYER_TALENT_UPDATE",
+  "CHARACTER_POINTS_CHANGED",
+  "TRAIT_CONFIG_UPDATED",
+  "TRAIT_CONFIG_CREATED",
   "QUEST_LOG_UPDATE",
   "UNIT_QUEST_LOG_CHANGED",
   "UPDATE_INSTANCE_INFO",
@@ -539,23 +554,10 @@ end
 frame:SetScript("OnEvent", function(_, event, arg1)
   if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
     defaults()
-    if WGA.InitChatStore then pcall(WGA.InitChatStore) end
   elseif event == "PLAYER_LOGIN" then
     defaults()
     if WGA.InitGuildScope then pcall(WGA.InitGuildScope) end
-    if WGA.InitActivity then pcall(WGA.InitActivity) end
-    if WGA.InitChatStore then pcall(WGA.InitChatStore) end
-    if WGA.InitChatGroup then pcall(WGA.InitChatGroup) end
-    if WGA.InitChatTrade then pcall(WGA.InitChatTrade) end
-    if WGA.InitChatFilter then pcall(WGA.InitChatFilter) end
-    if WGA.InitEnchantOrders then pcall(WGA.InitEnchantOrders) end
-    if WGA.InitCharity then pcall(WGA.InitCharity) end
-    if WGA.InitUpgrade then pcall(WGA.InitUpgrade) end
-    if WGA.InitBagUpgrade then pcall(WGA.InitBagUpgrade) end
-    if WGA.InitMerchant then pcall(WGA.InitMerchant) end
-    if WGA.InitComprehend then pcall(WGA.InitComprehend) end
-    if WGA.InitTooltip then pcall(WGA.InitTooltip) end
-    if WGA.InitLfgUI then pcall(WGA.InitLfgUI) end
+    if WGA.LoadStartupModules then pcall(WGA.LoadStartupModules) end
     if WGA.InitActivityUI then pcall(WGA.InitActivityUI) end
     if WGA.ApplyBgListeners then pcall(WGA.ApplyBgListeners) end
     markDirty("login")
@@ -637,6 +639,7 @@ SlashCmdList["WGA"] = function(msg)
     return
   end
   if msg == "upgrade" or msg:match("^upgrade%s") then
+    if WGA.EnsureModule then WGA.EnsureModule("upgrade") end
     local arg = msg:match("^upgrade%s*(.*)$") or ""
     arg = arg:match("^%s*(.-)%s*$") or ""
     if arg == "dungeon" or arg:match("^dungeon%s") then
@@ -659,7 +662,9 @@ SlashCmdList["WGA"] = function(msg)
     return
   end
   if msg == "chat" or msg == "whisper" or msg == "msg" then
-    if WGA.SetMainTab then
+    if WGA.ModuleOn and not WGA.ModuleOn("chat") then
+      print("|cffff6666WGA|r 聊天模块未启用")
+    elseif WGA.SetMainTab then
       WGA.SetMainTab("chat")
     else
       print("|cffff6666WGA|r 聊天界面未加载")
@@ -667,7 +672,9 @@ SlashCmdList["WGA"] = function(msg)
     return
   end
   if msg == "orders" then
-    if WGA.SetMainTab then
+    if WGA.ModuleOn and not WGA.ModuleOn("orders") then
+      print("|cffff6666WGA|r 订单模块未启用")
+    elseif WGA.SetMainTab then
       WGA.SetMainTab("orders")
     else
       print("|cffff6666WGA|r 订单界面未加载")
@@ -675,6 +682,7 @@ SlashCmdList["WGA"] = function(msg)
     return
   end
   if msg == "enchant" or msg:match("^enchant%s") then
+    if WGA.EnsureModule then WGA.EnsureModule("orders") end
     if WGA.EnchantCommand then
       WGA.EnchantCommand(msg:match("^enchant%s*(.*)$"))
     else
@@ -694,7 +702,11 @@ SlashCmdList["WGA"] = function(msg)
     return
   end
   if msg == "activity" or msg == "activities" or msg == "act" or msg == "raid" then
-    if WGA.ToggleActivityUI then
+    if WGA.ModuleOn and not WGA.ModuleOn("guild") then
+      print("|cffff6666WGA|r 公会模块未启用")
+    elseif WGA.ShowActivityList then
+      WGA.ShowActivityList()
+    elseif WGA.ToggleActivityUI then
       WGA.ToggleActivityUI()
     else
       print("|cffff6666WGA|r 活动界面未加载")

@@ -1366,6 +1366,8 @@ local function createPickerRow(display, kind, enhanceId, slotKey, y, priceText, 
     end
     GameTooltip:AddLine(favorite and "点击取消收藏，回到普通列表" or "点击置顶到「已收藏」区", 0.6, 0.66, 0.72, true)
     GameTooltip:AddLine("收藏状态按角色保存，不影响已有订单", 0.6, 0.66, 0.72)
+    GameTooltip:AddLine("聊天里常喊的附魔会先默认收藏，可随时取消", 0.6, 0.66, 0.72, true)
+    GameTooltip:AddLine("护甲片只默认收藏最高一档", 0.6, 0.66, 0.72, true)
     GameTooltip:Show()
   end)
   favBtn:HookScript("OnLeave", function()

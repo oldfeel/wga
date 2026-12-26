@@ -1,0 +1,23 @@
+## Interface: 16001, 11507
+## Title: WGA Upgrade
+## Title-zhCN: WGA 装备提升
+## Notes: Gear upgrade scoring for WGA.
+## Notes-zhCN: WGA 装备提升模块：提升计算、背包标记和拍卖行页。可在插件列表中单独关闭。
+## Author: 宜阳县树皮软件开发工作室
+## Version: 1.1.39
+## IconTexture: Interface\AddOns\WGA\Media\logo
+## Dependencies: WGA
+## Category: WGA
+## Group: WGA
+## DefaultState: enabled
+## LoadOnDemand: 1
+
+Boot.lua
+UpgradeData.lua
+UpgradeDungeonData.lua
+Upgrade.lua
+UpgradeRules.lua
+UpgradeUI.lua
+UpgradeAHNative.lua
+UpgradeAHTab.lua
+BagUpgrade.lua

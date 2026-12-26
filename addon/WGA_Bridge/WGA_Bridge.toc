@@ -5,6 +5,7 @@
 ## Notes-zhCN: 桌面端回写的本会活动缓存与队列确认；游戏内勿改。
 ## Author: 宜阳县树皮软件开发工作室
 ## Version: 0.1.41
+## IconTexture: Interface\AddOns\WGA\Media\logo
 ## SavedVariables: WGABridgeDB
 ## DefaultState: enabled
 ## LoadOnDemand: 0

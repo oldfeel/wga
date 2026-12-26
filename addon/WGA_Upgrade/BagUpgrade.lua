@@ -338,4 +338,10 @@ function WGA.InitBagUpgrade()
     end
   end)
   marks.frame = frame
+  -- 按需载入发生在登录之后时，补一次登录时才会做的背包标记
+  if IsLoggedIn and IsLoggedIn() then
+    registerBaganator()
+    if marks.hookQuestUi then marks.hookQuestUi() end
+    WGA.RefreshBagUpgradeMarks()
+  end
 end

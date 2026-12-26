@@ -182,6 +182,35 @@ local function ensureCharsStore()
   end
 end
 
+local function specNameFromTalents(talents)
+  local groups = talents and talents.groups
+  if type(groups) ~= "table" then return "" end
+  local function bestIn(onlyActive)
+    local best, bestPts = "", -1
+    for _, g in ipairs(groups) do
+      if type(g) == "table" and (not onlyActive or g.active ~= false) then
+        for _, tab in ipairs(g.tabs or {}) do
+          local pts = tonumber(tab and tab.points_spent) or 0
+          if pts > bestPts and type(tab.name) == "string" and tab.name ~= "" then
+            best, bestPts = tab.name, pts
+          end
+        end
+      end
+    end
+    if bestPts > 0 then return best end
+    return ""
+  end
+  local name = bestIn(true)
+  if name == "" then name = bestIn(false) end
+  return name
+end
+
+function WGA.SpecNameFromTalents(snap)
+  if type(snap) ~= "table" then return "" end
+  local talents = snap.talents or snap
+  return specNameFromTalents(talents)
+end
+
 function WGA.ListAltSummaries(sameFlavorOnly)
   ensureCharsStore()
   local curFlavor = detectFlavor()
@@ -194,6 +223,8 @@ function WGA.ListAltSummaries(sameFlavorOnly)
       local g = snap.guild or {}
       local flavor = g.flavor or "forever"
       if (not sameFlavorOnly) or flavor == curFlavor then
+        local spec = c.spec
+        if (not spec or spec == "") then spec = specNameFromTalents(snap.talents) end
         list[#list + 1] = {
           key = key,
           flavor = flavor,
@@ -201,7 +232,7 @@ function WGA.ListAltSummaries(sameFlavorOnly)
           realm = c.realm or g.realm_name or "",
           name = c.name or "?",
           class = c.class,
-          spec = c.spec,
+          spec = spec,
           level = c.level,
           item_level = c.item_level,
           guild_name = g.name,
@@ -223,9 +254,11 @@ end
 
 local function getSpecName()
   local specIndex = GetSpecialization and GetSpecialization()
-  if not specIndex then return "" end
-  local _, name = GetSpecializationInfo(specIndex)
-  return name or ""
+  if specIndex and GetSpecializationInfo then
+    local _, name = GetSpecializationInfo(specIndex)
+    if type(name) == "string" and name ~= "" then return name end
+  end
+  return ""
 end
 
 local function getItemLevel()
@@ -744,8 +777,16 @@ local function collectEquipmentSets()
     if type(itemIDs) == "table" then
       for invSlot, itemId in pairs(itemIDs) do
         local slotName = slotMap[invSlot]
-        if slotName and type(itemId) == "number" and itemId > 0 then
-          local brief = itemBriefById(itemId) or { item_id = itemId }
+        local id = itemId
+        if type(issecretvalue) == "function" then
+          local okSecret, secret = pcall(issecretvalue, id)
+          if okSecret and secret then id = nil end
+        end
+        if type(id) == "string" then
+          id = tonumber(id:match("item:(%d+)"))
+        end
+        if slotName and type(id) == "number" and id > 0 then
+          local brief = itemBriefById(id) or { item_id = id }
           brief.slot = slotName
           items[#items + 1] = brief
         end
@@ -1133,7 +1174,10 @@ local function collectTalentGroups()
 
   for i = 1, num do
     -- Forever/双天赋：固定主/次，不取专精名（常会变成职业名重复两遍）
-    local label = (i == 1) and "主天赋" or "次天赋"
+    local label = "天赋"
+    if num >= 2 then
+      label = (i == 1) and "主天赋" or "次天赋"
+    end
     local isActive = (i == active)
     local g = {
       index = i,
@@ -1883,6 +1927,10 @@ function WGA.CaptureSnapshot(announceOrOpts)
   local race = UnitRace("player")
   local level = UnitLevel("player")
 
+  local talents = collectTalents()
+  local spec = getSpecName()
+  if spec == "" then spec = specNameFromTalents(talents) end
+
   local content = {
     schema_version = 1,
     addon_version = WGA.VERSION,
@@ -1892,14 +1940,14 @@ function WGA.CaptureSnapshot(announceOrOpts)
       realm = realm,
       race = race,
       class = classLocale or classFile,
-      spec = getSpecName(),
+      spec = spec,
       level = level,
       item_level = getItemLevel(),
     },
     guild = collectGuild(realm),
     equipment = collectEquipment(),
     equipment_sets = collectEquipmentSets(),
-    talents = collectTalents(),
+    talents = talents,
     lockouts = collectLockouts(),
     professions = collectProfessions(),
     quests = collectQuests(),
@@ -1968,4 +2016,108 @@ function WGA.CaptureSnapshot(announceOrOpts)
     ))
   end
   return snap
+end
+
+-- 打开角色页时，若洗点或切换天赋后快照还停在旧专精，先重采当前角色
+function WGA.RefreshSelfSnapshotIfTalentsChanged()
+  if InCombatLockdown and InCombatLockdown() then return end
+  if UnitAffectingCombat and UnitAffectingCombat("player") then return end
+  if not WGA.CaptureSnapshot or type(WGADB) ~= "table" then return end
+
+  local function liveGroupCount()
+    local num = 1
+    if C_SpecializationInfo and C_SpecializationInfo.GetNumSpecGroups then
+      local ok, n = pcall(C_SpecializationInfo.GetNumSpecGroups)
+      if ok and type(n) == "number" and n > 0 then num = n end
+    elseif type(GetNumSpecGroups) == "function" then
+      local ok, n = pcall(GetNumSpecGroups)
+      if ok and type(n) == "number" and n > 0 then num = n end
+    end
+    if num > 2 then num = 2 end
+    local active = 1
+    if C_SpecializationInfo and C_SpecializationInfo.GetActiveSpecGroup then
+      local ok, a = pcall(C_SpecializationInfo.GetActiveSpecGroup)
+      if ok and type(a) == "number" and a > 0 then active = a end
+    elseif type(GetActiveSpecGroup) == "function" then
+      local ok, a = pcall(GetActiveSpecGroup)
+      if ok and type(a) == "number" and a > 0 then active = a end
+    end
+    return num, active
+  end
+
+  local function liveSpecName()
+    if not (C_ClassTalents and C_ClassTalents.GetActiveConfigID and C_Traits and C_Traits.GetConfigInfo) then
+      return ""
+    end
+    local ok, configID = pcall(C_ClassTalents.GetActiveConfigID)
+    if not ok or type(configID) ~= "number" or configID <= 0 then return "" end
+    local okc, info = pcall(C_Traits.GetConfigInfo, configID)
+    local treeID = okc and type(info) == "table" and info.treeIDs and info.treeIDs[1]
+    if not treeID or not C_Traits.GetGroupDisplayInfoByTreeID or not C_Traits.GetGroupCurrencyInfo then
+      return ""
+    end
+    local okg, groups = pcall(C_Traits.GetGroupDisplayInfoByTreeID, treeID)
+    if not okg or type(groups) ~= "table" then return "" end
+    local gids, names = {}, {}
+    for _, g in ipairs(groups) do
+      if type(g) == "table" then
+        local gid = g.groupID or g.ID or g.traitNodeGroupID
+        if type(gid) == "number" then
+          gids[#gids + 1] = gid
+          names[gid] = g.displayName or g.name or ""
+        end
+      end
+    end
+    if #gids == 0 then return "" end
+    local okp, infos = pcall(C_Traits.GetGroupCurrencyInfo, configID, gids)
+    if not okp or type(infos) ~= "table" then return "" end
+    local best, bestPts = "", -1
+    for _, row in ipairs(infos) do
+      if type(row) == "table" then
+        local gid = row.traitNodeGroupID or row.groupID
+        local spent = 0
+        for _, c in ipairs(row.currencyInfos or {}) do
+          if type(c) == "table" then spent = spent + (tonumber(c.spent) or 0) end
+        end
+        if type(gid) == "number" and spent > bestPts then
+          bestPts = spent
+          best = names[gid] or best
+        end
+      end
+    end
+    if bestPts > 0 then return best end
+    return ""
+  end
+
+  local key = WGADB.last_char_key
+  local snap = key and WGADB.chars and WGADB.chars[key]
+  local unitName = UnitName and UnitName("player")
+  local savedNameChar = snap and snap.character and snap.character.name
+  if type(unitName) == "string" and unitName ~= "" and savedNameChar ~= unitName then
+    pcall(WGA.CaptureSnapshot, {
+      announce = false,
+      force = true,
+      skip_unchanged = false,
+    })
+    return
+  end
+  local savedTalents = snap and snap.talents
+  local savedGroups = savedTalents and savedTalents.groups
+  local savedNum = type(savedGroups) == "table" and #savedGroups or 0
+  local savedActive = 1
+  if type(savedGroups) == "table" then
+    for i, g in ipairs(savedGroups) do
+      if type(g) == "table" and g.active then savedActive = g.index or i end
+    end
+  end
+  local liveNum, liveActive = liveGroupCount()
+  local liveName = liveSpecName()
+  local savedName = specNameFromTalents(savedTalents)
+  if liveName == "" then return end
+  if liveName == savedName and liveNum == savedNum and liveActive == savedActive then return end
+  pcall(WGA.CaptureSnapshot, {
+    announce = false,
+    force = true,
+    skip_unchanged = false,
+  })
 end

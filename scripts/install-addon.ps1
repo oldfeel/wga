@@ -64,6 +64,30 @@ if (Test-Path $Dest) {
 
 Copy-Item -Path $Source -Destination $Dest -Recurse -Force
 
+$ModuleNames = @(
+    "WGA_Chat",
+    "WGA_Orders",
+    "WGA_Upgrade",
+    "WGA_Lfg",
+    "WGA_Charity",
+    "WGA_Guild",
+    "WGA_Tooltip",
+    "WGA_Merchant",
+    "WGA_Class"
+)
+foreach ($moduleName in $ModuleNames) {
+    $moduleSource = Join-Path $RepoRoot "addon\$moduleName"
+    $moduleDest = Join-Path $DestAddOns $moduleName
+    if (-not (Test-Path $moduleSource)) {
+        Write-Error "模块目录不存在: $moduleSource"
+    }
+    if (Test-Path $moduleDest) {
+        Remove-Item -Recurse -Force $moduleDest
+    }
+    Copy-Item -Path $moduleSource -Destination $moduleDest -Recurse -Force
+    Write-Host "已安装模块: $moduleDest"
+}
+
 if (-not $SkipBridge) {
     $BridgeSource = Join-Path $RepoRoot "addon\WGA_Bridge"
     $BridgeDest = Join-Path $DestAddOns "WGA_Bridge"
@@ -76,5 +100,5 @@ if (-not $SkipBridge) {
     }
 }
 
-Write-Host "完成。请在游戏内确认插件列表已启用 $AddonName（及 WGA_Bridge），必要时 /reload。"
+Write-Host "完成。请在游戏内确认插件列表已启用 $AddonName、各功能模块（及 WGA_Bridge），必要时 /reload。"
 Write-Host "SavedVariables 预计路径: $(Join-Path $WowRoot 'WTF\Account\<账号>\SavedVariables')\$AddonName.lua"

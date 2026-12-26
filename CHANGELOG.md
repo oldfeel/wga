@@ -1,3 +1,14 @@
+1.1.39
+
+- Chat: pausing a group stops that group from collecting new messages, the same way mute hides a player. Other groups keep collecting. Hovering the pause button explains this. Switching groups leaves the paused group paused.
+
+1.1.38
+
+- Modules: chat, orders, gear upgrades, group finder, charity, guild activities, tooltips, merchant helpers, and class helpers are separate addons. Each can be turned off in the addon list, and most load only when needed.
+- Characters: after a talent change, the spec name is read from talent points when the game leaves it empty. A single talent group is labeled 天赋.
+- Enchant orders: recipes often shouted in chat are favorited once per character. Armor kits keep only the highest tier: 毛皮护甲片, 秘法毛皮护甲片, and 力效毛皮护甲片.
+- Class: warriors get a Battle Shout monitor under the player portrait. It shows the remaining time, can be dragged, and in the last 30 seconds or with no buff the icon grows and flashes gold or red. The switch is under Settings → Class → Warrior and defaults on.
+
 1.1.37
 
 - Merchant: Settings → General can turn on auto repair, guild repair first, and selling gray junk. All three default off. Opening a merchant repairs gear or sells gray non-quest junk the vendor will buy, then chat lists the summary.

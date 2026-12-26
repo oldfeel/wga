@@ -1494,6 +1494,101 @@ end
 
 local function hiddenStore(create) return recipeStore("hidden", create) end
 
+-- 聊天附魔喊话里反复出现的配方。每个角色只预填一次，之后以手动收藏/取消为准。
+local DEFAULT_FAVORITES = {
+  { "enchant", 1900 }, -- 十字军
+  { "enchant", 803 },  -- 烈焰 / 灼热
+  { "enchant", 8217 }, -- 启示
+  { "enchant", 8721 }, -- 恢复
+  { "enchant", 8216 }, -- 洞察
+  { "enchant", 1894 }, -- 寒冰
+  { "enchant", 8212 }, -- 双手 100 治疗
+  { "enchant", 8211 }, -- 双手 55 法伤
+  { "enchant", 7662 }, -- 双手 65 法伤
+  { "enchant", 2646 }, -- 双手 25 敏捷
+  { "enchant", 2564 }, -- 15 敏捷
+  { "enchant", 2563 }, -- 15 力量
+  { "enchant", 856 },  -- 项链 / 护腕 力量
+  { "enchant", 904 },  -- 项链 / 护腕 / 鞋 敏捷
+  { "enchant", 925 },  -- 项链 / 护腕 防御
+  { "enchant", 8218 }, -- 项链 法术强度
+  { "enchant", 8219 }, -- 项链 治疗
+  { "enchant", 1891 }, -- 胸 全属性+4
+  { "enchant", 928 },  -- 胸 全属性+3
+  { "enchant", 1892 }, -- 胸 耐力+10
+  { "enchant", 1893 }, -- 胸 智力+10
+  { "enchant", 7665 }, -- 护腕 法术强度+16
+  { "enchant", 2566 }, -- 护腕 治疗
+  { "enchant", 1885 }, -- 护腕 力量+9
+  { "enchant", 7656 }, -- 护腕 敏捷+9
+  { "enchant", 1886 }, -- 护腕 / 盾 耐力+9
+  { "enchant", 1901 }, -- 护腕 智力+9
+  { "enchant", 8214 }, -- 护腕 防御+9
+  { "enchant", 8206 }, -- 手套 敏捷+10
+  { "enchant", 8207 }, -- 手套 力量+10
+  { "enchant", 8210 }, -- 手套 剥皮
+  { "enchant", 909 },  -- 手套 采药
+  { "enchant", 930 },  -- 手套 骑乘
+  { "enchant", 931 },  -- 手套 加速
+  { "enchant", 7647 }, -- 手套 奥术
+  { "enchant", 7646 }, -- 手套 神圣
+  { "enchant", 8737 }, -- 鞋 移动速度+8%
+  { "enchant", 929 },  -- 鞋 耐力+7
+  { "enchant", 1887 }, -- 鞋 敏捷+7
+  { "enchant", 911 },  -- 鞋 移动速度+4%
+  { "enchant", 7667 }, -- 披风 敏捷+5
+  { "enchant", 1888 }, -- 披风 全抗性+5
+  { "enchant", 1889 }, -- 披风 护甲+70
+  { "enchant", 7663 }, -- 盾 耐力+12
+  { "enchant", 7661 }, -- 副手 智力+6 精神+5
+  { "item", 11645 },
+  { "item", 11646 },
+  { "item", 11647 },
+  { "item", 11648 },
+  { "item", 11649 },
+  { "item", 11642 },
+  { "item", 11622 },
+  -- 最高一档护甲片：毛皮护甲片，以及同档的秘法 / 力效毛皮护甲片
+  { "item", 15564 },
+  { "item", 252487 },
+  { "item", 252488 },
+}
+
+-- 已经预填过的角色，只补最高一档护甲片
+local ARMOR_KIT_FAVORITES = { 15564, 252487, 252488 }
+
+-- 上一版默认收藏过的低档护甲片，改成只留最高档时取消
+local LOWER_ARMOR_KITS = {
+  2304, 2313, 4265, 8173,
+  252436, 252437, 252452, 252453, 252462, 252463,
+}
+
+local function ensureDefaultFavorites()
+  local db = getDB()
+  if not db then return end
+  local key = playerKey()
+  if not key then return end
+  if type(db.favorite_seeded) ~= "table" then db.favorite_seeded = {} end
+  local seeded = db.favorite_seeded[key]
+  if seeded == 3 then return end
+  local store = recipeStore("favorite", true)
+  if not store then return end
+  if not seeded then
+    for i = 1, #DEFAULT_FAVORITES do
+      local row = DEFAULT_FAVORITES[i]
+      store[WGA.EnchantRecipeKey(row[1], row[2])] = true
+    end
+  else
+    for i = 1, #ARMOR_KIT_FAVORITES do
+      store[WGA.EnchantRecipeKey("item", ARMOR_KIT_FAVORITES[i])] = true
+    end
+    for i = 1, #LOWER_ARMOR_KITS do
+      store[WGA.EnchantRecipeKey("item", LOWER_ARMOR_KITS[i])] = nil
+    end
+  end
+  db.favorite_seeded[key] = 3
+end
+
 --- 切换集合里的配方，返回切换后的布尔值（true = 已在集合里）
 local function toggleRecipe(field, kind, id)
   local store = recipeStore(field, true)
@@ -1532,17 +1627,20 @@ end
 
 --- 该角色是否收藏了这条配方
 function WGA.EnchantIsFavorite(kind, id)
+  ensureDefaultFavorites()
   local store = recipeStore("favorite", false)
   return store ~= nil and store[WGA.EnchantRecipeKey(kind, id)] == true
 end
 
 --- 切换收藏状态，返回切换后的布尔值（true = 已收藏）
 function WGA.EnchantToggleFavorite(kind, id)
+  ensureDefaultFavorites()
   return toggleRecipe("favorite", kind, id)
 end
 
 --- 当前角色收藏的配方数量
 function WGA.EnchantFavoriteCount()
+  ensureDefaultFavorites()
   return countRecipes("favorite")
 end
 

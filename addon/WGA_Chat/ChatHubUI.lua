@@ -9,10 +9,7 @@ local chatPanel
 local activeKey
 local groupPane = "content"
 local groupKeyword
-local groupPaused = false
-local groupPausedId
-local groupPausedPlayers
-local groupPausedActionRev = 0
+local groupPaused = {}
 local LEFT_W = 220
 local PAINT_MSG_CAP = 80 -- 渲染窗口：200 条全量重建/重排会明显卡顿，只渲染最近 N 条
 local channelListenerBound = false
@@ -28,6 +25,10 @@ local function setButtonLabel(btn, text)
   elseif btn.SetLabel then
     btn:SetLabel(text or "")
   end
+end
+
+local function groupIsPaused(groupId)
+  return groupId and groupPaused[groupId] ~= nil
 end
 
 local function refreshChatTabBadge()
@@ -119,13 +120,14 @@ local function messagesForActive()
   if not activeKey then return {} end
   local groupId = activeGroupId()
   if groupId then
-    if groupPaused and groupPausedId == groupId then
+    local paused = groupPaused[groupId]
+    if paused then
       local actionRev = (WGA.ChatGroupActionRev and WGA.ChatGroupActionRev()) or 0
-      if type(groupPausedPlayers) ~= "table" or actionRev ~= groupPausedActionRev then
-        groupPausedPlayers = (WGA.ChatGroupPlayers and WGA.ChatGroupPlayers(groupId, PAINT_MSG_CAP)) or {}
-        groupPausedActionRev = actionRev
+      if type(paused.players) ~= "table" or actionRev ~= paused.actionRev then
+        paused.players = (WGA.ChatGroupPlayers and WGA.ChatGroupPlayers(groupId, PAINT_MSG_CAP)) or {}
+        paused.actionRev = actionRev
       end
-      return groupPausedPlayers
+      return paused.players
     end
     return (WGA.ChatGroupPlayers and WGA.ChatGroupPlayers(groupId, PAINT_MSG_CAP)) or {}
   end
@@ -167,8 +169,9 @@ local function updateChannelToolbar(p)
     if groupId then p.pauseBtn:Show() else p.pauseBtn:Hide() end
     p.pauseBtn:ClearAllPoints()
     p.pauseBtn:SetPoint("TOPRIGHT", -10, -6)
-    setButtonLabel(p.pauseBtn, groupPaused and "继续" or "暂停")
-    if p.pauseBtn.SetSelected then p.pauseBtn:SetSelected(groupPaused and true or false) end
+    local paused = groupIsPaused(groupId)
+    setButtonLabel(p.pauseBtn, paused and "继续" or "暂停")
+    if p.pauseBtn.SetSelected then p.pauseBtn:SetSelected(paused) end
   end
   if p.chatInput then
     if groupId then
@@ -306,11 +309,14 @@ local function showGroupTip(row)
     elseif info.state == "pending" then
       GameTooltip:AddLine("正在查询职业、等级和区域", 0.75, 0.78, 0.82, true)
     elseif info.state == "miss" then
-      GameTooltip:AddLine("这次没查到，可再点查询", 0.75, 0.78, 0.82, true)
+      GameTooltip:AddLine("这次没查到，可再点「查询区域」", 0.75, 0.78, 0.82, true)
     else
-      GameTooltip:AddLine("区域未知，点「查询」可查职业、等级和区域", 0.75, 0.78, 0.82, true)
+      GameTooltip:AddLine("点「查询区域」可查职业、等级和区域", 0.75, 0.78, 0.82, true)
     end
   end
+  GameTooltip:AddLine(" ")
+  GameTooltip:AddLine("────────", 0.45, 0.5, 0.56, true)
+  GameTooltip:AddLine("近期聊天记录", 1, 0.82, 0.35, true)
   if #msgs == 0 then
     GameTooltip:AddLine("还没有消息", 0.75, 0.78, 0.82, true)
   else
@@ -321,13 +327,15 @@ local function showGroupTip(row)
         local readable = WGA.ChatReadableText(text)
         if readable ~= "" then text = readable end
       end
-      local prefix = ""
-      if m and m.channel and m.channel ~= "" then
-        prefix = tostring(m.channel) .. "："
+      local channel = (m and m.channel and m.channel ~= "") and tostring(m.channel) or ""
+      if channel ~= "" then
+        GameTooltip:AddLine(channel, 0.55, 0.68, 0.82, true)
       end
-      GameTooltip:AddLine(prefix .. text, 0.9, 0.92, 0.95, true)
+      GameTooltip:AddLine(text, 0.9, 0.92, 0.95, true)
     end
   end
+  GameTooltip:AddLine(" ")
+  GameTooltip:AddLine("────────", 0.45, 0.5, 0.56, true)
   local hours = (WGA.ChatGroupSkipHours and WGA.ChatGroupSkipHours()) or 4
   if WGA.ChatGroupIsFollowed and WGA.ChatGroupIsFollowed(author) then
     GameTooltip:AddLine("已关注，排在列表前面", 0.88, 0.69, 0.35, true)
@@ -358,9 +366,9 @@ local function skipGroupPlayer(name)
   end
   local hours = (WGA.ChatGroupSkipHours and WGA.ChatGroupSkipHours()) or 4
   print("|cff33ff99WGA|r 已跳过 " .. tostring(name) .. "，" .. tostring(hours) .. " 小时内不再显示")
-  if groupPaused then
-    local groupId = activeGroupId()
-    groupPausedPlayers = (groupId and WGA.ChatGroupPlayers and WGA.ChatGroupPlayers(groupId, PAINT_MSG_CAP)) or {}
+  local pausedId = activeGroupId()
+  if pausedId and groupPaused[pausedId] then
+    groupPaused[pausedId].players = (WGA.ChatGroupPlayers and WGA.ChatGroupPlayers(pausedId, PAINT_MSG_CAP)) or {}
   end
   if chatPanel then
     chatPanel.msgPaintSig = nil
@@ -411,7 +419,7 @@ local function bindGroupRowActions(row)
   row.reportBtn:SetScript("OnClick", function(self)
     reportGroupPlayer(self:GetParent())
   end)
-  row.queryBtn = Widgets:Button(row, "查询", 48, 22)
+  row.queryBtn = Widgets:Button(row, "查询区域", 72, 22)
   row.queryBtn:SetPoint("RIGHT", row.reportBtn, "LEFT", -4, 0)
   row.queryBtn:SetScript("OnClick", function(self)
     if self.IsEnabled and not self:IsEnabled() then return end
@@ -482,7 +490,7 @@ local function paintGroupPlayers(p)
     tostring(paintRev),
     tostring(actionRev),
     tostring(listW),
-    groupPaused and "1" or "0",
+    groupIsPaused(groupId) and "1" or "0",
     tostring(groupPane or ""),
   }, "\1")
   if p.groupPaintSig == sig then return end
@@ -527,7 +535,12 @@ local function paintGroupPlayers(p)
     end
     local channel = (m.channel and m.channel ~= "") and tostring(m.channel) or ""
     local zoneKnown = m.zone and m.zone ~= ""
-    local zone = zoneKnown and tostring(m.zone) or ((m.whoState == "miss") and "未找到" or "区域未知")
+    local zone = ""
+    if zoneKnown then
+      zone = tostring(m.zone)
+    elseif m.whoState == "miss" then
+      zone = "未找到"
+    end
     if zoneKnown and (m.level or (m.class and m.class ~= "")) then
       local bits = {}
       if m.level then bits[#bits + 1] = tostring(m.level) .. "级" end
@@ -610,8 +623,8 @@ local function paintGroupPlayers(p)
       if showQuery then
         row.queryBtn:Show()
         local cooling = m.whoState == "cool" or m.whoState == "pending" or m.whoLock
-        local queryLabel = cooling and "冷却中" or "查询"
-        local queryW = cooling and 56 or 48
+        local queryLabel = cooling and "冷却中" or "查询区域"
+        local queryW = cooling and 56 or 72
         setButtonLabel(row.queryBtn, queryLabel)
         row.queryBtn:SetWidth(queryW)
         if cooling then
@@ -634,7 +647,7 @@ local function paintGroupPlayers(p)
     local followReserve = (m.followed and 56 or 48) + 8
     local queryReserve = 0
     if showQuery then
-      local queryW = 48
+      local queryW = 72
       if m.whoState == "cool" or m.whoState == "pending" or m.whoLock then
         queryW = 56
       end
@@ -1056,17 +1069,6 @@ local function paintConvList(p)
             rememberActiveKey()
             groupPane = "content"
             groupKeyword = nil
-            if groupPaused then
-              local switched = activeGroupId()
-              if switched then
-                groupPausedId = switched
-                groupPausedPlayers = (WGA.ChatGroupPlayers and WGA.ChatGroupPlayers(switched, PAINT_MSG_CAP)) or {}
-              else
-                groupPaused = false
-                groupPausedId = nil
-                groupPausedPlayers = nil
-              end
-            end
             local groupId = activeGroupId()
             if groupId and WGA.ChatGroupMarkRead then
               WGA.ChatGroupMarkRead(groupId)
@@ -1366,19 +1368,37 @@ function WGA.MountChatHubPanel(parent)
   p.pauseBtn:SetScript("OnClick", function()
     local groupId = activeGroupId()
     if not groupId then return end
-    if groupPaused then
-      groupPaused = false
-      groupPausedId = nil
-      groupPausedPlayers = nil
+    if groupPaused[groupId] then
+      groupPaused[groupId] = nil
+      if WGA.ChatGroupSetPaused then WGA.ChatGroupSetPaused(groupId, false) end
     else
-      groupPaused = true
-      groupPausedId = groupId
-      groupPausedPlayers = (WGA.ChatGroupPlayers and WGA.ChatGroupPlayers(groupId, PAINT_MSG_CAP)) or {}
-      groupPausedActionRev = (WGA.ChatGroupActionRev and WGA.ChatGroupActionRev()) or 0
+      groupPaused[groupId] = {
+        players = (WGA.ChatGroupPlayers and WGA.ChatGroupPlayers(groupId, PAINT_MSG_CAP)) or {},
+        actionRev = (WGA.ChatGroupActionRev and WGA.ChatGroupActionRev()) or 0,
+      }
+      if WGA.ChatGroupSetPaused then WGA.ChatGroupSetPaused(groupId, true) end
     end
     p.msgPaintSig = nil
     p.groupPaintSig = nil
     refreshChatHub()
+  end)
+  p.pauseBtn:HookScript("OnEnter", function(self)
+    if not GameTooltip then return end
+    local groupId = activeGroupId()
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:ClearLines()
+    if groupIsPaused(groupId) then
+      GameTooltip:SetText("继续收录", 1, 1, 1)
+      GameTooltip:AddLine("只恢复当前分组。点继续后，这个分组重新收录之后的消息。", 0.75, 0.78, 0.82, true)
+    else
+      GameTooltip:SetText("暂停收录", 1, 1, 1)
+      GameTooltip:AddLine("只对当前分组有效，效果类似设置里的屏蔽。", 0.75, 0.78, 0.82, true)
+      GameTooltip:AddLine("暂停后这个分组不再收录新消息，其他分组继续收录。", 0.75, 0.78, 0.82, true)
+    end
+    GameTooltip:Show()
+  end)
+  p.pauseBtn:HookScript("OnLeave", function()
+    if GameTooltip then GameTooltip:Hide() end
   end)
 
   p.groupSettings = CreateFrame("Frame", nil, right)

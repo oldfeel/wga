@@ -1,0 +1,16 @@
+## Interface: 16001, 11507
+## Title: WGA Tooltip
+## Title-zhCN: WGA 鼠标提示
+## Notes: Unit tooltips for WGA.
+## Notes-zhCN: WGA 鼠标提示模块。可在插件列表中单独关闭。
+## Author: 宜阳县树皮软件开发工作室
+## Version: 1.1.39
+## IconTexture: Interface\AddOns\WGA\Media\logo
+## Dependencies: WGA
+## Category: WGA
+## Group: WGA
+## DefaultState: enabled
+## LoadOnDemand: 1
+
+Boot.lua
+Tooltip.lua
