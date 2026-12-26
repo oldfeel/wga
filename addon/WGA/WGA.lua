@@ -565,6 +565,7 @@ frame:SetScript("OnEvent", function(_, event, arg1)
     if WGA.InitUI then
       pcall(WGA.InitUI)
     end
+    if WGA.InitInstanceLock then pcall(WGA.InitInstanceLock) end
     if WGA.RefreshChatTabBadge then pcall(WGA.RefreshChatTabBadge) end
     if WGADB.auto_save then
       print(string.format(

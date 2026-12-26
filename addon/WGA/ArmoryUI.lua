@@ -414,6 +414,10 @@ end
 function WGA.BuildArmoryDoll(parent)
   local doll = CreateFrame("Frame", nil, parent)
   doll.slots = {}
+  local parentW = parent and parent.GetWidth and parent:GetWidth() or 0
+  if parentW and parentW > 420 then
+    doll:SetWidth(parentW)
+  end
 
   local leftCol = CreateFrame("Frame", nil, doll)
   leftCol:SetWidth(210)
@@ -442,9 +446,9 @@ function WGA.BuildArmoryDoll(parent)
   rightCol:SetHeight(math.abs(y))
 
   local center = CreateFrame("Frame", nil, doll)
-  center:SetPoint("TOPLEFT", leftCol, "TOPRIGHT", 8, -24)
-  center:SetPoint("TOPRIGHT", rightCol, "TOPLEFT", -8, -24)
-  center:SetHeight(110)
+  center:SetPoint("TOPLEFT", leftCol, "TOPRIGHT", 8, -8)
+  center:SetPoint("TOPRIGHT", rightCol, "TOPLEFT", -8, -8)
+  center:SetHeight(math.max(110, (leftCol:GetHeight() or 336) - 8))
 
   doll.centerName = center:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
   doll.centerName:SetPoint("TOP", 0, 0)
@@ -460,6 +464,7 @@ function WGA.BuildArmoryDoll(parent)
   doll.centerLv:SetPoint("TOP", doll.centerSub, "BOTTOM", 0, -8)
   doll.centerLv:SetJustifyH("CENTER")
   Theme:ApplyText(doll.centerLv, "text")
+  if WGA.AttachCharPreview then WGA.AttachCharPreview(doll, center) end
 
   local weaponRow = CreateFrame("Frame", nil, doll)
   weaponRow:SetPoint("TOPLEFT", leftCol, "BOTTOMLEFT", 0, -8)
@@ -526,6 +531,9 @@ function WGA.BuildArmoryDoll(parent)
     -- 附魔标记：仅在查看本角色时由附魔模块贴上（见 EnchantCharUI.lua）
     if WGA.UpdateEnchantMarkers then
       pcall(WGA.UpdateEnchantMarkers, self, c)
+    end
+    if WGA.RefreshCharPreview then
+      pcall(WGA.RefreshCharPreview, self, equipment, c)
     end
     return n
   end

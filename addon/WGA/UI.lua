@@ -1716,6 +1716,7 @@ selectSnapTab = function(key)
     end
     if p.doll then
       p.doll:Show()
+      if charInfo then charInfo.wearing = hit.key == "equip:current" end
       if p.doll.SetEquipment then
         p.doll:SetEquipment(hit.items or {}, charInfo)
       end
@@ -1857,7 +1858,9 @@ selectChar = function(summary)
   if spec == "" and WGA.SpecNameFromTalents then
     spec = WGA.SpecNameFromTalents(snap or summary) or ""
   end
-  local race = c.race or ""
+  local race = c.race or (summary and summary.race) or ""
+  local raceFile = c.race_file or (summary and summary.race_file) or ""
+  local sex = c.sex or (summary and summary.sex)
   local level = c.level or (summary and summary.level) or "?"
   local ilvl = c.item_level or (summary and summary.item_level) or "?"
   local guild = g.name or (summary and summary.guild_name) or "无公会"
@@ -1939,7 +1942,8 @@ selectChar = function(summary)
     ))
   end
   p._charInfo = {
-    name = name, realm = realm, race = race, class = class, spec = spec,
+    name = name, realm = realm, race = race, race_file = raceFile, sex = sex,
+    class = class, spec = spec,
     level = level, item_level = ilvl,
     is_self = isSelfSummary(summary),
   }

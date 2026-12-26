@@ -23,6 +23,8 @@ GuildScope.lua
 Theme.lua
 Widgets.lua
 ArmoryUI.lua
+CharPreview.lua
 TalentUI.lua
 ActivityUI.lua
+InstanceLock.lua
 UI.lua

@@ -358,10 +358,14 @@ local function collectSlotTransmog(slotId)
       local okV, _, _, appliedSourceID, appliedVisualID =
         pcall(C_Transmog.GetSlotVisualInfo, iloc)
       if okV then
-        local iid = tonumber(appliedVisualID) or tonumber(appliedSourceID) or 0
+        local iid = tonumber(appliedSourceID) or 0
+        if iid <= 0 then iid = tonumber(appliedVisualID) or 0 end
         if iid > 0 then
           tm.illusion_id = iid
           tm.illusion_name = illusionName(iid)
+          if not tm.illusion_name then
+            tm.illusion_name = illusionName(tonumber(appliedVisualID))
+          end
         end
       end
     end
@@ -1924,7 +1928,8 @@ function WGA.CaptureSnapshot(announceOrOpts)
   realm = realm or GetNormalizedRealmName and GetNormalizedRealmName() or GetRealmName() or ""
   local _, classFile = UnitClass("player")
   local classLocale = UnitClass("player")
-  local race = UnitRace("player")
+  local race, raceFile = UnitRace("player")
+  local sex = UnitSex and UnitSex("player") or nil
   local level = UnitLevel("player")
 
   local talents = collectTalents()
@@ -1939,6 +1944,8 @@ function WGA.CaptureSnapshot(announceOrOpts)
       name = name,
       realm = realm,
       race = race,
+      race_file = raceFile,
+      sex = sex,
       class = classLocale or classFile,
       spec = spec,
       level = level,
