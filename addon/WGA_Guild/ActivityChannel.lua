@@ -135,6 +135,7 @@ local function pushHistory(channel, author, text)
   end
   local entry = {
     t = (GetTime and GetTime()) or 0,
+    at = (type(time) == "function" and time()) or 0,
     author = safeAuthor,
     text = body,
     channel = channel,

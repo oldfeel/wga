@@ -228,7 +228,7 @@ local function bucket()
             if not seen[msgKey] then
               seen[msgKey] = true
               dest[#dest + 1] = {
-                t = m.t, dir = m.dir, author = m.author, channel = m.channel,
+                t = m.t, at = m.at, dir = m.dir, author = m.author, channel = m.channel,
                 text = m.text, guid = m.guid, lineID = m.lineID,
               }
             end
@@ -300,7 +300,7 @@ local function bucket()
               if not seen[msgKey] then
                 seen[msgKey] = true
                 dest[#dest + 1] = {
-                  t = m.t, dir = m.dir, author = m.author, channel = m.channel,
+                  t = m.t, at = m.at, dir = m.dir, author = m.author, channel = m.channel,
                   text = m.text, guid = m.guid, lineID = m.lineID,
                 }
               end
@@ -390,7 +390,7 @@ local function bucket()
               if not seen[msgKey] then
                 seen[msgKey] = true
                 dest[#dest + 1] = {
-                  t = m.t, dir = m.dir, author = m.author, channel = m.channel,
+                  t = m.t, at = m.at, dir = m.dir, author = m.author, channel = m.channel,
                   text = m.text, guid = m.guid, lineID = m.lineID,
                 }
               end
@@ -838,7 +838,7 @@ local function holdWhoHost(frame)
     end
     if type(hooksecurefunc) == "function" then
       pcall(hooksecurefunc, frame, "RegisterEvent", function(self, event)
-        if event == "WHO_LIST_UPDATE" and zoneState.whoBusy and not whoListVisible() then
+        if event == "WHO_LIST_UPDATE" and (zoneState.whoBusy or (WGA.CharityWhoBusy and WGA.CharityWhoBusy())) and not whoListVisible() then
           pcall(self.UnregisterEvent, self, "WHO_LIST_UPDATE")
           whoHostsHeld[self] = true
         end
@@ -968,9 +968,17 @@ pumpWho = function()
   end
 end
 
+function WGA.ChatWhoBusy()
+  return (zoneState.whoBusy or zoneState.pending) and true or false
+end
+
 local function beginWho(name)
   name = bareAuthor(name)
   if not name then return false end
+  if WGA.CharityWhoBusy and WGA.CharityWhoBusy() then
+    scheduleWho(1)
+    return false
+  end
   if zoneState.pending or zoneState.whoBusy then return false end
   local wait = (zoneState.nextWhoAt or 0) - now()
   if wait > 0 then return false end
@@ -1105,6 +1113,9 @@ function WGA.ChatQueryPlayer(name, guid)
 end
 
 onWhoList = function()
+  if WGA.CharityWhoBusy and WGA.CharityWhoBusy() then
+    return
+  end
   local want = zoneState.pending
   zoneState.whoBusy = false
   zoneState.pending = nil
@@ -1202,6 +1213,7 @@ local function push(id, author, channel, text, guid, lineID)
   local list = g.msgs[id]
   local entry = {
     t = now(),
+    at = (type(time) == "function" and time()) or 0,
     dir = "in",
     author = author,
     channel = channel,
@@ -1311,6 +1323,78 @@ end
 function WGA.ChatGroupIsPaused(id)
   bucket()
   return type(id) == "string" and pausedGroups[id] and true or false
+end
+
+--- 暂停分组后，对上该组关键字的消息从聊天框藏掉。自己的发言仍显示。
+--- catchAll 只用于公共频道：没进前面分组的频道消息会进「其他」。
+--- 说和喊不进分组，所以不按「其他」整组隐藏。
+--- 分组收录另走 ChatFilterHidesChannel，这里不拦截，避免别的未暂停分组漏收。
+local function pausedGroupHit(text, author, catchAll)
+  text = plain(text)
+  if not text then return false end
+  local who = bareAuthor(author)
+  if who and UnitName then
+    local ok, me, realm = pcall(UnitName, "player")
+    if ok then
+      local selfName = bareAuthor(me)
+      if selfName and who == selfName then return false end
+      if plain(realm) and realm ~= "" and who == (selfName .. " " .. realm) then return false end
+    end
+  end
+  local g = bucket()
+  local anyPaused = false
+  for id, on in pairs(pausedGroups) do
+    if on then
+      anyPaused = true
+      break
+    end
+  end
+  if not anyPaused then return false end
+  local folded = fold(text)
+  if folded == "" then return false end
+  local hit = false
+  local otherId
+  for i = 1, #GROUPS do
+    local def = GROUPS[i]
+    local id = def.id
+    if def.catchAll then
+      otherId = id
+    else
+      local words = g.rules[id]
+      local matched = false
+      if type(words) == "table" then
+        for j = 1, #words do
+          local word = words[j]
+          if type(word) == "string" and word ~= "" then
+            local needle = foldedWord(word)
+            if needle ~= "" and folded:find(needle, 1, true) then
+              matched = true
+              break
+            end
+          end
+        end
+      end
+      if matched then
+        hit = true
+        if pausedGroups[id] then return true end
+      end
+    end
+  end
+  if catchAll and not hit and otherId and pausedGroups[otherId] then return true end
+  return false
+end
+
+function WGA.ChatGroupHidesChannel(text, author, ...)
+  text = plain(text)
+  if not text then return false end
+  local channel = channelTitle(...)
+  if not channel then return false end
+  return pausedGroupHit(text, author, true)
+end
+
+--- 暂停分组后，说和喊里对上该组关键字的内容也藏掉。
+function WGA.ChatGroupHidesSpeech(text, author)
+  return pausedGroupHit(text, author, false)
 end
 
 function WGA.ChatGroupDefs()
@@ -1435,6 +1519,7 @@ function WGA.ChatGroupPlayers(id, limit)
     local m = last[order[i]]
     out[#out + 1] = {
       t = m.t,
+      at = m.at,
       dir = "in",
       author = order[i],
       channel = m.channel,

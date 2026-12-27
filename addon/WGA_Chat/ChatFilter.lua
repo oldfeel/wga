@@ -72,6 +72,11 @@ local cachedLevelId = ""
 local cachedLevelRow
 local selfLower
 local selfCompact
+local bubbleFrame
+local hiddenSpeech = {}
+local fadedBubbles = {}
+local bubbleScanUntil = 0
+local bubbleScanAt = 0
 
 local secretCheck = issecretvalue
 local accessCheck = canaccessvalue
@@ -248,6 +253,8 @@ local function stripMarkup(text)
   text = text:gsub("|H.-|h%[(.-)%]|h", "%1")
   text = text:gsub("|r", "")
   text = text:gsub("|T.-|t", "")
+  text = text:gsub("|A.-|a", "")
+  text = text:gsub("{rt%d+}", "")
   text = text:gsub("[ \t\r\n]+", " ")
   text = text:gsub("^%s+", ""):gsub("%s+$", "")
   return text
@@ -540,8 +547,241 @@ local function runFilter(event, msg, author, ...)
   return lastFilterHide
 end
 
+local function fontPlain(fs)
+  if not fs or type(fs.GetText) ~= "function" then return nil end
+  if type(fs.IsForbidden) == "function" then
+    local ok, forbidden = pcall(fs.IsForbidden, fs)
+    if ok and forbidden then return nil end
+  end
+  local ok, text = pcall(fs.GetText, fs)
+  if not ok then return nil end
+  return plain(text)
+end
+
+local function takeLonger(best, text)
+  if not text then return best end
+  if not best or #text > #best then return text end
+  return best
+end
+
+local function frameText(frame, depth)
+  if not frame or depth > 3 then return nil end
+  if type(frame.IsForbidden) == "function" then
+    local ok, forbidden = pcall(frame.IsForbidden, frame)
+    if ok and forbidden then return nil end
+  end
+  local best = fontPlain(frame.String)
+  if type(frame.GetRegions) == "function" then
+    local ok, n = pcall(frame.GetNumRegions, frame)
+    if ok and type(n) == "number" then
+      for i = 1, n do
+        local region = select(i, frame:GetRegions())
+        local okType, kind = false, nil
+        if region and region.GetObjectType then
+          okType, kind = pcall(region.GetObjectType, region)
+        end
+        if okType and kind == "FontString" then
+          best = takeLonger(best, fontPlain(region))
+        end
+      end
+    end
+  end
+  if type(frame.GetNumChildren) == "function" and type(frame.GetChildren) == "function" then
+    local ok, n = pcall(frame.GetNumChildren, frame)
+    if ok and type(n) == "number" then
+      for i = 1, n do
+        best = takeLonger(best, frameText(select(i, frame:GetChildren()), depth + 1))
+      end
+    end
+  end
+  return best
+end
+
+-- 气泡会把 {rt1} 画成图标，长句还会折行。比较前去掉图标和空白。
+local function speechKey(text)
+  text = plain(text)
+  if not text then return nil end
+  text = stripMarkup(text)
+  text = text:gsub("%s+", "")
+  if text:find("%u") then text = text:lower() end
+  if text == "" then return nil end
+  return text
+end
+
+local function speechHidden(bubbleText, t)
+  local rawExpire = hiddenSpeech[bubbleText]
+  if rawExpire and rawExpire > t then return true end
+  local folded = speechKey(bubbleText)
+  if not folded then return false end
+  for msg, expire in pairs(hiddenSpeech) do
+    if expire <= t then
+      hiddenSpeech[msg] = nil
+    elseif folded == msg then
+      return true
+    elseif #folded >= 12 and msg:sub(1, #folded) == folded then
+      return true
+    elseif #msg >= 12 and folded:sub(1, #msg) == msg then
+      return true
+    elseif #folded >= 12 and msg:find(folded, 1, true) then
+      return true
+    elseif #msg >= 12 and folded:find(msg, 1, true) then
+      return true
+    end
+  end
+  return false
+end
+
+-- Forever 的气泡文字在子框的 String 上。副本里的气泡是保护框，插件改不了。
+local function frameForbidden(frame)
+  if not frame or type(frame.IsForbidden) ~= "function" then return false end
+  local ok, forbidden = pcall(frame.IsForbidden, frame)
+  return ok and forbidden and true or false
+end
+
+local function bubbleHolder(bubble)
+  if not bubble or frameForbidden(bubble) then return nil end
+  if bubble.String then return bubble end
+  if type(bubble.GetNumChildren) == "function" and type(bubble.GetChildren) == "function" then
+    local ok, n = pcall(bubble.GetNumChildren, bubble)
+    if ok and type(n) == "number" then
+      for i = 1, n do
+        local child = select(i, bubble:GetChildren())
+        if child and child.String and not frameForbidden(child) then return child end
+      end
+    end
+  end
+  return bubble
+end
+
+local function fadeFrame(frame, alpha, depth)
+  if not frame or depth > 4 or frameForbidden(frame) then return end
+  if frame.SetAlpha then pcall(frame.SetAlpha, frame, alpha) end
+  if type(frame.GetNumChildren) ~= "function" or type(frame.GetChildren) ~= "function" then return end
+  local ok, n = pcall(frame.GetNumChildren, frame)
+  if not ok or type(n) ~= "number" then return end
+  for i = 1, n do
+    fadeFrame(select(i, frame:GetChildren()), alpha, depth + 1)
+  end
+end
+
+local function holderText(holder)
+  if not holder then return nil end
+  if holder.String then
+    local text = fontPlain(holder.String)
+    if text then return text end
+  end
+  return frameText(holder, 0)
+end
+
+local function bubbleShouldHide(text, t)
+  if not text then return false end
+  if speechHidden(text, t) then return true end
+  if WGA.ChatGroupHidesSpeech then
+    local ok, hide = pcall(WGA.ChatGroupHidesSpeech, text, nil)
+    if ok and hide then return true end
+  end
+  local st = db()
+  if st.enabled ~= false and st.keywords_on ~= false and type(st.keywords) == "table" and #st.keywords > 0 then
+    if keywordHit(text, st.keywords) then return true end
+  end
+  return false
+end
+
+local function eachBubble(fn)
+  if C_ChatBubbles and type(C_ChatBubbles.GetAllChatBubbles) == "function" then
+    local ok, bubbles = pcall(C_ChatBubbles.GetAllChatBubbles, false)
+    if ok and type(bubbles) == "table" then
+      local n = 0
+      for _, bubble in pairs(bubbles) do
+        n = n + 1
+        fn(bubble)
+      end
+      if n > 0 then return end
+    end
+  end
+  if not WorldFrame or type(WorldFrame.GetNumChildren) ~= "function" then return end
+  local ok, n = pcall(WorldFrame.GetNumChildren, WorldFrame)
+  if not ok or type(n) ~= "number" then return end
+  for i = 1, n do
+    local child = select(i, WorldFrame:GetChildren())
+    if child then
+      local holder = bubbleHolder(child)
+      if holder and (holder.String or child.String) then fn(child) end
+    end
+  end
+end
+
+local blindHideUntil = 0
+
+local function scanBubbles()
+  local t = now()
+  local blind = t < blindHideUntil
+  eachBubble(function(bubble)
+    local holder = bubbleHolder(bubble)
+    if not holder then return end
+    local text = holderText(holder)
+    local hide = bubbleShouldHide(text, t)
+    -- 读不到气泡文字时，说或喊刚被过滤的这一小段里先把气泡收起。
+    if not hide and not text and blind then hide = true end
+    if hide then
+      fadeFrame(bubble, 0, 0)
+      if holder ~= bubble then fadeFrame(holder, 0, 0) end
+      fadedBubbles[bubble] = true
+    elseif fadedBubbles[bubble] then
+      local keep = (not text) and blind
+      if not keep then
+        fadeFrame(bubble, 1, 0)
+        if holder ~= bubble then fadeFrame(holder, 1, 0) end
+        fadedBubbles[bubble] = nil
+      end
+    end
+  end)
+end
+
+local function noteHiddenSpeech(msg, blind)
+  local text = plain(msg)
+  if text then hiddenSpeech[text] = now() + 30 end
+  local folded = speechKey(msg)
+  if folded then hiddenSpeech[folded] = now() + 30 end
+  if blind then
+    blindHideUntil = now() + 1.2
+  end
+  bubbleScanUntil = now() + 30
+  if bubbleFrame then
+    bubbleFrame:Show()
+    pcall(scanBubbles)
+  end
+end
+
+local function onBubbleUpdate(_, elapsed)
+  bubbleScanAt = bubbleScanAt + (tonumber(elapsed) or 0)
+  if bubbleScanAt < 0.05 then return end
+  bubbleScanAt = 0
+  pcall(scanBubbles)
+end
+
+local function pauseHides(event, msg, author, ...)
+  if event == "CHAT_MSG_CHANNEL" and WGA.ChatGroupHidesChannel then
+    local ok, hide = pcall(WGA.ChatGroupHidesChannel, msg, author, ...)
+    return ok and hide and true or false
+  end
+  if (event == "CHAT_MSG_SAY" or event == "CHAT_MSG_YELL") and WGA.ChatGroupHidesSpeech then
+    local ok, hide = pcall(WGA.ChatGroupHidesSpeech, msg, author)
+    return ok and hide and true or false
+  end
+  return false
+end
+
 local function onFilter(_, event, msg, author, ...)
-  return runFilter(event, msg, author, ...)
+  -- 暂停分组只藏聊天框，不走收录判定，未暂停的分组仍能收到同时对上的消息
+  local hide = pauseHides(event, msg, author, ...)
+  if not hide then hide = runFilter(event, msg, author, ...) end
+  -- 频道消息本身通常不冒泡；同一句若被说或喊出来，气泡文字仍按这段原文对上。
+  if hide and (event == "CHAT_MSG_SAY" or event == "CHAT_MSG_YELL" or event == "CHAT_MSG_CHANNEL") then
+    local blind = event == "CHAT_MSG_SAY" or event == "CHAT_MSG_YELL"
+    pcall(noteHiddenSpeech, msg, blind)
+  end
+  return hide and true or false
 end
 
 -- 分组入库和聊天框过滤共用同一次判定，避免同一条消息算两遍
@@ -783,5 +1023,10 @@ function WGA.InitChatFilter()
   ChatFrame_AddMessageEventFilter("CHAT_MSG_CHANNEL", filterFn)
   ChatFrame_AddMessageEventFilter("CHAT_MSG_SAY", filterFn)
   ChatFrame_AddMessageEventFilter("CHAT_MSG_YELL", filterFn)
+  if not bubbleFrame and type(CreateFrame) == "function" then
+    bubbleFrame = CreateFrame("Frame")
+    bubbleFrame:SetScript("OnUpdate", onBubbleUpdate)
+    bubbleFrame:Show()
+  end
   installed = true
 end

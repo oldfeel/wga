@@ -205,6 +205,7 @@ local function appendMsg(convKey, displayName, kind, dir, text, author)
   local t = nowT()
   local entry = {
     t = t,
+    at = (type(time) == "function" and time()) or 0,
     dir = dir or "in",
     text = text,
     author = author and (plainString(author) or "?") or nil,

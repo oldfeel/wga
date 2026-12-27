@@ -12,23 +12,39 @@ import SiteFooter from "../components/SiteFooter";
 const FEATURES = [
   {
     title: "角色快照",
-    body: "游戏内执行 /wga snapshot，记录装备、天赋和专业。数据先留在本机，需要时再同步到网站。",
+    body: "游戏内执行 /wga snapshot，记录装备、幻化、天赋和专业。角色页可以预览当前装备。数据先留在本机，需要时再同步到网站。",
   },
   {
     title: "装备提升",
-    body: "按当前职业和专精，查看地下城掉落与拍卖行里能提升的装备，并给出预计提升数值。",
+    body: "按当前职业和专精，查看副本、团本掉落与拍卖行里能提升的装备。背包和任务奖励上也会标出可提升的装等和提升数值。",
   },
   {
-    title: "寻求组队与活动",
-    body: "浏览寻求组队名单，查看本会活动、报名和签到。活动以游戏内插件为主。",
+    title: "寻求组队",
+    body: "浏览寻求组队名单，按条件筛选，用密语模板联系队长。不合适的队长可以先跳过一段时间。",
+  },
+  {
+    title: "本会活动",
+    body: "在游戏里创建活动、报名和签到。网站用于查看已同步的公会活动和角色。",
   },
   {
     title: "附魔订单",
-    body: "在角色装备格旁选择附魔并生成订单，可发到公会和订单频道。",
+    body: "在角色装备格旁选择附魔并生成订单，可发到公会、交易和大脚等频道。聊天里常见的附魔配方会记成收藏。",
   },
   {
-    title: "聊天与公益",
-    body: "右键角色名字可以选中目标、交易或邀请入会。法师可放入整组水和面包，并按对方等级施放增益。",
+    title: "聊天分组",
+    body: "公共频道按附魔、任务、地下城、团本、战场和其他分组查看。分组可以暂停，关键词可以自己改。",
+  },
+  {
+    title: "公益",
+    body: "公开值班后，别人可以按 Buff、开门、传送、开箱子、切位面找到你。对方密语请求会进入队列，切位面由值班的人邀请。",
+  },
+  {
+    title: "聊天与职业协助",
+    body: "右键角色名字可以选中目标、交易或邀请入会。法师可放入整组水和面包，并施放增益或主城传送门。战士可在头像下查看战斗怒吼剩余时间。",
+  },
+  {
+    title: "商人、爆本与模块",
+    body: "商人处可自动修理、优先公会修理、出售灰色垃圾，这些默认关闭。头像旁可查看最近 24 小时的进本和爆本记录。聊天、订单、公益等模块可以在插件列表里单独关闭。",
   },
   {
     title: "意见反馈",
@@ -81,7 +97,7 @@ export default function IntroPage() {
             魔兽世界：无限 公会助手
           </Typography>
           <Typography variant="body1" color="text.secondary">
-            WGA 是游戏内插件。它帮你查看角色、装备提升、寻求组队和本会活动。插件本身不联网，快照保存在本地。
+            WGA 是游戏内插件。它帮你查看角色和装备提升，浏览寻求组队，处理附魔订单和聊天分组，并使用公益、本会活动。插件本身不联网，快照保存在本地。
           </Typography>
           <Stack direction="row" spacing={1.5} sx={{ flexWrap: "wrap", pt: 1 }}>
             <Button
@@ -127,17 +143,17 @@ export default function IntroPage() {
           </Typography>
           <Stack spacing={1}>
             <Typography variant="body2" color="text.secondary">
-              1. 从 CurseForge 安装 WGA，或把插件目录放到 Interface/AddOns。
+              1. 从 CurseForge 安装 WGA。完整安装需要主插件和聊天、订单、装备提升、寻求组队、公益等模块。
             </Typography>
             <Typography variant="body2" color="text.secondary">
-              2. 进入游戏后输入 /wga 打开插件。
+              2. 进入游戏后输入 /wga 打开插件。不需要的模块可以在插件列表里关闭。
             </Typography>
             <Typography variant="body2" color="text.secondary">
               3. 需要云端角色、公会和活动时，再登录本站。插件本地功能不依赖登录。
             </Typography>
           </Stack>
           <Typography variant="body2" sx={{ mt: 1.5 }}>
-            常用命令：/wga　/wga snapshot　/wga activity
+            常用命令：/wga　/wga snapshot　/wga activity　/wga chat
           </Typography>
         </Paper>
 

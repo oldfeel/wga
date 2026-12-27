@@ -12,6 +12,9 @@ local groupPaused = {}
 local LEFT_W = 220
 local PAINT_MSG_CAP = 80 -- 渲染窗口：200 条全量重建/重排会明显卡顿，只渲染最近 N 条
 local channelListenerBound = false
+local chatSearch = ""
+local chatSearchFrozen = nil
+local chatSearchSilent = false
 
 function WGA.ChatGetActiveKey()
   return activeKey
@@ -146,6 +149,7 @@ local function messagesForActive()
     for _, h in ipairs(hist) do
       out[#out + 1] = {
         t = h.t,
+        at = h.at,
         dir = "in",
         text = h.text,
         author = h.author or "?",
@@ -154,6 +158,80 @@ local function messagesForActive()
     return out
   end
   return store
+end
+
+local function chatClock(m)
+  local epoch = tonumber(m and m.at)
+  if not epoch or epoch < 1000000000 then
+    local t = tonumber(m and m.t)
+    local gt = (GetTime and GetTime()) or 0
+    if t and t > 0 and gt > 0 and t <= gt + 1 then
+      epoch = ((type(time) == "function" and time()) or 0) - (gt - t)
+    else
+      epoch = nil
+    end
+  end
+  if not epoch or epoch < 1000000000 or type(date) ~= "function" then return "" end
+  if date("%Y%m%d", epoch) ~= date("%Y%m%d") then
+    return date("%m-%d %H:%M", epoch) or ""
+  end
+  return date("%H:%M", epoch) or ""
+end
+
+local function copyPaintRows(src)
+  local out = {}
+  for i = 1, #(src or {}) do
+    local row = src[i]
+    local copy = {}
+    if type(row) == "table" then
+      for k, v in pairs(row) do copy[k] = v end
+    end
+    out[i] = copy
+  end
+  return out
+end
+
+local function chatRowMatches(row, needle)
+  if needle == "" then return true end
+  local q = string.lower(needle)
+  local function hit(value)
+    local text = string.lower(tostring(value or ""))
+    return text ~= "" and text:find(q, 1, true) ~= nil
+  end
+  if hit(row.author) or hit(row.text) or hit(row.channel) or hit(row.zone) or hit(row.class) then
+    return true
+  end
+  if WGA.ChatReadableText and hit(WGA.ChatReadableText(row.text)) then
+    return true
+  end
+  return false
+end
+
+local function messagesForPaint()
+  local src
+  if chatSearch ~= "" and chatSearchFrozen and chatSearchFrozen.key == (activeKey or "") then
+    src = chatSearchFrozen.rows
+  else
+    src = messagesForActive()
+  end
+  if chatSearch == "" then return src end
+  local out = {}
+  for i = 1, #src do
+    if chatRowMatches(src[i], chatSearch) then
+      out[#out + 1] = src[i]
+    end
+  end
+  return out
+end
+
+local function clearChatSearch()
+  chatSearch = ""
+  chatSearchFrozen = nil
+  if chatPanel and chatPanel.chatSearchBox then
+    chatSearchSilent = true
+    chatPanel.chatSearchBox:SetText("")
+    chatSearchSilent = false
+  end
 end
 
 local function updateChannelToolbar(p)
@@ -188,10 +266,15 @@ local function updateChannelToolbar(p)
   if p.sendBtn then
     if groupId then p.sendBtn:Hide() else p.sendBtn:Show() end
   end
+  local showSearch = activeKey and not showingSettings
+  if p.chatSearchBox then
+    local wrap = p.chatSearchBox._paper or p.chatSearchBox
+    if showSearch then wrap:Show() else wrap:Hide() end
+  end
   if p.msgList then
     if showingSettings then p.msgList:Hide() else p.msgList:Show() end
     p.msgList:ClearAllPoints()
-    p.msgList:SetPoint("TOPLEFT", 8, -36)
+    p.msgList:SetPoint("TOPLEFT", 8, showSearch and -66 or -36)
     if groupId then
       p.msgList:SetPoint("BOTTOMRIGHT", -8, 8)
     else
@@ -371,6 +454,16 @@ local function skipGroupPlayer(name)
   end
   local hours = (WGA.ChatGroupSkipHours and WGA.ChatGroupSkipHours()) or 4
   print("|cff33ff99WGA|r 已跳过 " .. tostring(name) .. "，" .. tostring(hours) .. " 小时内不再显示")
+  if chatSearchFrozen and type(chatSearchFrozen.rows) == "table" then
+    local keep = {}
+    local want = string.lower(tostring(name or ""):match("^([^%-]+)") or tostring(name or ""))
+    for i = 1, #chatSearchFrozen.rows do
+      local row = chatSearchFrozen.rows[i]
+      local author = string.lower(tostring(row and row.author or ""):match("^([^%-]+)") or "")
+      if author ~= want then keep[#keep + 1] = row end
+    end
+    chatSearchFrozen.rows = keep
+  end
   local pausedId = activeGroupId()
   if pausedId and groupIsPaused(pausedId) then
     if not groupPaused[pausedId] then groupPaused[pausedId] = {} end
@@ -498,15 +591,19 @@ local function paintGroupPlayers(p)
     tostring(listW),
     groupIsPaused(groupId) and "1" or "0",
     tostring(groupPane or ""),
+    chatSearch,
+    chatSearchFrozen and "1" or "0",
   }, "\1")
   if p.groupPaintSig == sig then return end
   p.groupPaintSig = sig
   for _, line in ipairs(p.msgLines or {}) do line:Hide() end
-  local players = messagesForActive()
+  local players = messagesForPaint()
   if #players == 0 then
     hideGroupRows(p)
     if p.msgEmpty then
-      if activeGroupId() == "other" then
+      if chatSearch ~= "" then
+        p.msgEmpty:SetText("没有对上「" .. chatSearch .. "」的玩家或内容\n清空搜索后恢复刷新")
+      elseif activeGroupId() == "other" then
         p.msgEmpty:SetText("这个分组还没有玩家\n没有进入其他分组的公共频道消息，会出现在这里")
       else
         p.msgEmpty:SetText("这个分组还没有玩家\n公共频道里出现对应关键字后，会列出玩家和最后一句话")
@@ -560,11 +657,13 @@ local function paintGroupPlayers(p)
       row._bodyText = (WGA.ChatReadableText and WGA.ChatReadableText(m.text)) or tostring(m.text or "")
     end
     local body = row._bodyText or ""
+    local clock = chatClock(m)
     local rowSig = table.concat({
       who,
       channel,
       zone,
       body,
+      clock,
       m.followed and "1" or "0",
       m.queried and "1" or "0",
       tostring(m.whoState or ""),
@@ -582,12 +681,15 @@ local function paintGroupPlayers(p)
       y = y + (row:GetHeight() or 56) + 4
     else
     if not row.nameFs then
+      row.timeFs = Widgets:Text(row, "small", "", "muted")
       row.nameFs = Widgets:Text(row, "body", "", "text")
       row.channelFs = Widgets:Text(row, "small", "", "secondary")
       row.zoneFs = Widgets:Text(row, "small", "", "warning")
+      row.timeFs:SetJustifyH("LEFT")
       row.nameFs:SetJustifyH("LEFT")
       row.channelFs:SetJustifyH("LEFT")
       row.zoneFs:SetJustifyH("LEFT")
+      if row.timeFs.SetWordWrap then row.timeFs:SetWordWrap(false) end
       if row.nameFs.SetWordWrap then row.nameFs:SetWordWrap(false) end
       if row.channelFs.SetWordWrap then row.channelFs:SetWordWrap(false) end
       if row.zoneFs.SetWordWrap then row.zoneFs:SetWordWrap(false) end
@@ -646,6 +748,7 @@ local function paintGroupPlayers(p)
         row.queryBtn:Hide()
       end
     end
+    local timeW = clock ~= "" and measureFsWidth(row.timeFs, clock) or 0
     local nameW = measureFsWidth(row.nameFs, who)
     local channelW = channel ~= "" and measureFsWidth(row.channelFs, channel) or 0
     local zoneW = measureFsWidth(row.zoneFs, zone)
@@ -661,6 +764,7 @@ local function paintGroupPlayers(p)
     end
     local avail = math.max(80, listW - 12 - 64 - followReserve - queryReserve)
     local used = nameW + zoneW + gap
+    if timeW > 0 then used = used + timeW + gap end
     if channelW > 0 then used = used + channelW + gap end
     if used > avail then
       local overflow = used - avail
@@ -686,7 +790,18 @@ local function paintGroupPlayers(p)
     row.nameFs:ClearAllPoints()
     row.channelFs:ClearAllPoints()
     row.zoneFs:ClearAllPoints()
-    row.nameFs:SetPoint("TOPLEFT", 12, -8)
+    if row.timeFs then row.timeFs:ClearAllPoints() end
+    if clock ~= "" and row.timeFs then
+      row.timeFs:SetText(clock)
+      row.timeFs:SetPoint("TOPLEFT", 12, -8)
+      row.timeFs:SetHeight(16)
+      row.timeFs:SetWidth(math.max(28, timeW))
+      row.timeFs:Show()
+      row.nameFs:SetPoint("LEFT", row.timeFs, "RIGHT", gap, 0)
+    else
+      if row.timeFs then row.timeFs:Hide() end
+      row.nameFs:SetPoint("TOPLEFT", 12, -8)
+    end
     row.nameFs:SetHeight(16)
     row.nameFs:SetWidth(math.max(36, nameW))
     row.channelFs:SetPoint("LEFT", row.nameFs, "RIGHT", gap, 0)
@@ -744,7 +859,7 @@ local function paintGroupPlayers(p)
     p.groupRows[i]._layoutSig = nil
   end
   p.msgList:SetContentHeight(math.max(40, y))
-  if p.groupScrollKey ~= activeKey then
+  if chatSearch == "" and p.groupScrollKey ~= activeKey then
     p.groupScrollKey = activeKey
     if p.msgList.scroll and p.msgList.scroll.SetVerticalScroll then
       p.msgList.scroll:SetVerticalScroll(0)
@@ -766,7 +881,7 @@ local function paintMessages(p)
   end
   hideGroupRows(p)
   p.msgLines = p.msgLines or {}
-  local all = messagesForActive()
+  local all = messagesForPaint()
   -- 用外框实际宽度，并同步 scroll child（避免按创建时的 400 窄宽换行）
   local listW = 400
   if p.msgList.SyncChildWidth then
@@ -783,7 +898,9 @@ local function paintMessages(p)
     for _, line in ipairs(p.msgLines) do line:Hide() end
     if p.msgEmpty then
       local tip
-      if not activeKey then
+      if chatSearch ~= "" then
+        tip = "没有对上「" .. chatSearch .. "」的内容\n清空搜索后恢复刷新"
+      elseif not activeKey then
         tip = "选择左侧分组或会话，或收到密语 / 加入活动频道后出现在此"
       elseif activeGroupId() then
         if activeGroupId() == "other" then
@@ -827,6 +944,8 @@ local function paintMessages(p)
     tostring(last and last.t or 0),
     tostring(last and last.text or ""),
     tostring(listW),
+    chatSearch,
+    chatSearchFrozen and "1" or "0",
   }, "\1")
   if p.msgPaintSig == sig then return end
   p.msgPaintSig = sig
@@ -859,6 +978,7 @@ local function paintMessages(p)
       and line._listW == listW
       and line._isChannel == isChannel
       and line._convName == convName
+      and line._clock == chatClock(m)
     local h
     if cacheHit then
       h = line._h or 18
@@ -880,6 +1000,10 @@ local function paintMessages(p)
       end
       local formatted = (WGA.FormatChatLine and WGA.FormatChatLine(who, m.text, m.class_file))
         or string.format("[%s]: %s", who, tostring(m.text or ""))
+      local clock = chatClock(m)
+      if clock ~= "" then
+        formatted = "|cff8a8f98[" .. clock .. "]|r " .. formatted
+      end
       line.msg:SetText(formatted)
       local bodyH = 14
       if line.msg.GetStringHeight then
@@ -891,6 +1015,7 @@ local function paintMessages(p)
       line._listW = listW
       line._isChannel = isChannel
       line._convName = convName
+      line._clock = chatClock(m)
       line._h = h
     end
     line:SetHeight(h)
@@ -903,7 +1028,7 @@ local function paintMessages(p)
     p.msgLines[i]:Hide()
   end
   p.msgList:SetContentHeight(math.max(40, y))
-  if p.msgList.scroll and p.msgList.scroll.SetVerticalScroll then
+  if chatSearch == "" and p.msgList.scroll and p.msgList.scroll.SetVerticalScroll then
     if groupId then
       p.msgList.scroll:SetVerticalScroll(0)
     else
@@ -1071,6 +1196,7 @@ local function paintConvList(p)
           line = Widgets:Row(p.convList.child, listW, 48)
           line:SetScript("OnClick", function(self)
             if not self._key then return end
+            if activeKey ~= self._key then clearChatSearch() end
             activeKey = self._key
             rememberActiveKey()
             groupPane = "content"
@@ -1379,6 +1505,44 @@ function WGA.MountChatHubPanel(parent)
     paintMessages(p)
   end)
 
+  p.chatSearchBox = Widgets:Input(right, 220, 22)
+  if p.chatSearchBox._paper then
+    p.chatSearchBox._paper:ClearAllPoints()
+    p.chatSearchBox._paper:SetPoint("TOPLEFT", 8, -34)
+    p.chatSearchBox._paper:SetPoint("TOPRIGHT", -8, -34)
+    p.chatSearchBox._paper:SetHeight(28)
+  else
+    p.chatSearchBox:SetPoint("TOPLEFT", 8, -34)
+  end
+  p.chatSearchHint = Widgets:Text(p.chatSearchBox._paper or right, "small", "搜索名字或内容，搜索时暂停刷新", "muted")
+  p.chatSearchHint:SetPoint("LEFT", 8, 0)
+  local function syncSearchHint()
+    if not p.chatSearchHint or not p.chatSearchBox then return end
+    local text = tostring(p.chatSearchBox:GetText() or "")
+    local focused = p.chatSearchBox.HasFocus and p.chatSearchBox:HasFocus()
+    if text == "" and not focused then p.chatSearchHint:Show() else p.chatSearchHint:Hide() end
+  end
+  p.chatSearchBox:SetScript("OnTextChanged", function(self)
+    if chatSearchSilent then
+      syncSearchHint()
+      return
+    end
+    local text = tostring(self:GetText() or ""):match("^%s*(.-)%s*$") or ""
+    if text ~= "" and chatSearch == "" then
+      chatSearchFrozen = { key = activeKey or "", rows = copyPaintRows(messagesForActive()) }
+    end
+    chatSearch = text
+    if text == "" then chatSearchFrozen = nil end
+    p.msgPaintSig = nil
+    p.groupPaintSig = nil
+    syncSearchHint()
+    paintMessages(p)
+  end)
+  p.chatSearchBox:SetScript("OnEditFocusGained", syncSearchHint)
+  p.chatSearchBox:SetScript("OnEditFocusLost", syncSearchHint)
+  p.chatSearchBox:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+  if p.chatSearchBox._paper then p.chatSearchBox._paper:Hide() end
+
   p.headTitle = Widgets:Text(right, "title", "会话", "text")
   p.headTitle:SetPoint("TOPLEFT", 10, -8)
   p.headTitle:SetPoint("TOPRIGHT", -10, -8)
@@ -1430,11 +1594,12 @@ function WGA.MountChatHubPanel(parent)
     GameTooltip:ClearLines()
     if groupIsPaused(groupId) then
       GameTooltip:SetText("继续收录", 1, 1, 1)
-      GameTooltip:AddLine("只恢复当前分组。点继续后，这个分组重新收录之后的消息。", 0.75, 0.78, 0.82, true)
+      GameTooltip:AddLine("只恢复当前分组。点继续后，这个分组重新收录，公共频道、说和喊里对应的消息也会再显示。", 0.75, 0.78, 0.82, true)
     else
       GameTooltip:SetText("暂停收录", 1, 1, 1)
       GameTooltip:AddLine("只对当前分组有效，效果类似设置里的屏蔽。", 0.75, 0.78, 0.82, true)
-      GameTooltip:AddLine("暂停后这个分组不再收录新消息，其他分组继续收录。", 0.75, 0.78, 0.82, true)
+      GameTooltip:AddLine("暂停后这个分组不再收录新消息，公共频道、说和喊里对上这一组的消息也会隐藏。", 0.75, 0.78, 0.82, true)
+      GameTooltip:AddLine("其他分组继续收录。", 0.75, 0.78, 0.82, true)
     end
     GameTooltip:Show()
   end)
@@ -1625,6 +1790,7 @@ function WGA.OpenChatWith(peerName)
   if WGA.SetMainTab then
     WGA.SetMainTab("chat")
   end
+  if activeKey ~= key then clearChatSearch() end
   activeKey = key
   rememberActiveKey()
   if WGA.ChatMarkRead then WGA.ChatMarkRead(key) end

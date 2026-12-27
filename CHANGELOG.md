@@ -1,3 +1,14 @@
+1.1.41
+
+- Characters: the character page can switch between a 2D portrait and a 3D model dressed from the current outfit or another character's snapshot. Drag to turn the model, and scroll to zoom.
+- Instance lock: a movable icon near the player portrait records dungeon and raid entries and lock messages for the last 24 hours. Click it to open the list.
+- Class: the warrior Battle Shout monitor shows only in combat. Remaining time is kept from the out-of-combat aura read.
+- Charity: the left side lists Buff, portal, teleport, lockbox, and layer switch. Duty settings can add a note that duty players can see.
+- Charity: the layer-switch page can query players in the current zone and whisper a custom invite request. The result list can be searched by subzone, name, or class, and 同一位置 fills the player's current subzone.
+- Chat: pausing a group also hides matching public channel messages, and matching say and yell, including their speech bubbles. Own messages stay visible.
+- Chat: the chat page can search names and message text. While the search box has text, refresh pauses. Clearing the search resumes refresh.
+- Chat: messages show the time. Today is HH:MM; other days are MM-DD HH:MM.
+
 1.1.40
 
 - Chat: group pause is saved per character and stays paused after reload.

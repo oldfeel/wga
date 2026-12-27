@@ -102,7 +102,7 @@ local function paintChecks()
     if WGA.ChatFilterOtherOn and WGA.ChatFilterOtherOn() then
       hintText:SetText("检测到艾泽拉斯净化器仍在加载。先关闭它并重载界面，WGA 才会接管频道过滤。关键词需要你自己添加，默认是空的。")
     else
-      hintText:SetText("只过滤公共频道、说和喊。小队、团队、公会、私聊照常显示。关键词默认为空。读不到的聊天内容会直接放行。")
+      hintText:SetText("只过滤公共频道、说和喊。被藏掉的说和喊，头顶气泡也会收起。小队、团队、公会、私聊照常显示。关键词默认为空。读不到的聊天内容会直接放行。")
     end
   end
 end
