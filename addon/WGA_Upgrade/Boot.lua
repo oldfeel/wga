@@ -6,13 +6,19 @@ else
   WGA._pendingModules.upgrade = true
 end
 
+local function bootCall(fn, where)
+  if type(fn) ~= "function" then return end
+  local ok, err = pcall(fn)
+  if not ok and WGA.ReportDebug then WGA.ReportDebug(err, where) end
+end
+
 local booted = false
 local function boot()
   if booted then return end
   booted = true
-  if WGA.InitUpgrade then pcall(WGA.InitUpgrade) end
-  if WGA.InitBagUpgrade then pcall(WGA.InitBagUpgrade) end
-  if WGA.ApplyBgListeners then pcall(WGA.ApplyBgListeners) end
+  bootCall(WGA.InitUpgrade, "InitUpgrade")
+  bootCall(WGA.InitBagUpgrade, "InitBagUpgrade")
+  bootCall(WGA.ApplyBgListeners, "ApplyBgListeners")
 end
 
 local frame = CreateFrame("Frame")

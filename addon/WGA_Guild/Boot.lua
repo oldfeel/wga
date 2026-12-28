@@ -6,12 +6,18 @@ else
   WGA._pendingModules.guild = true
 end
 
+local function bootCall(fn, where)
+  if type(fn) ~= "function" then return end
+  local ok, err = pcall(fn)
+  if not ok and WGA.ReportDebug then WGA.ReportDebug(err, where) end
+end
+
 local booted = false
 local function boot()
   if booted then return end
   booted = true
-  if WGA.InitActivity then pcall(WGA.InitActivity) end
-  if WGA.ApplyBgListeners then pcall(WGA.ApplyBgListeners) end
+  bootCall(WGA.InitActivity, "InitActivity")
+  bootCall(WGA.ApplyBgListeners, "ApplyBgListeners")
 end
 
 local frame = CreateFrame("Frame")

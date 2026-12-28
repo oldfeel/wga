@@ -4,7 +4,7 @@
 ## Notes: Local snapshots, guild activities, and Forever group-finder browser. No network.
 ## Notes-zhCN: 本地角色快照、本会活动队列与寻求组队浏览，供自托管公会助手使用（无网络请求）。
 ## Author: 宜阳县树皮软件开发工作室
-## Version: 1.1.41
+## Version: 1.1.43
 ## IconTexture: Interface\AddOns\WGA\Media\logo
 ## SavedVariables: WGADB
 ## OptionalDeps: WGA_Bridge
@@ -17,6 +17,7 @@ Libs\LibDataBroker-1.1\LibDataBroker-1.1.lua
 Libs\LibDBIcon-1.0\LibDBIcon-1.0.lua
 
 WGA.lua
+Debug.lua
 Modules.lua
 Snapshot.lua
 GuildScope.lua

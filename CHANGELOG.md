@@ -1,3 +1,11 @@
+1.1.43
+
+- Gear upgrades: saving the dungeon cache no longer errors when an equipped slot returns no item id. Unreadable or restricted slot ids are stored as 0.
+
+1.1.42
+
+- Characters: opening the 3D preview no longer hits a stack overflow while the model dresses. Dressing no longer re-enters itself when the model finishes loading.
+
 1.1.41
 
 - Characters: the character page can switch between a 2D portrait and a 3D model dressed from the current outfit or another character's snapshot. Drag to turn the model, and scroll to zoom.

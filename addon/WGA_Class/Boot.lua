@@ -6,17 +6,23 @@ else
   WGA._pendingModules.class = true
 end
 
+local function bootCall(fn, where)
+  if type(fn) ~= "function" then return end
+  local ok, err = pcall(fn)
+  if not ok and WGA.ReportDebug then WGA.ReportDebug(err, where) end
+end
+
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_LOGIN")
 frame:SetScript("OnEvent", function(_, event, name)
   if event == "ADDON_LOADED" and name == "WGA_Class" then
     if IsLoggedIn and IsLoggedIn() then
-      if WGA.InitComprehend then pcall(WGA.InitComprehend) end
-      if WGA.InitBattleShout then pcall(WGA.InitBattleShout) end
+      bootCall(WGA.InitComprehend, "InitComprehend")
+      bootCall(WGA.InitBattleShout, "InitBattleShout")
     end
   elseif event == "PLAYER_LOGIN" then
-    if WGA.InitComprehend then pcall(WGA.InitComprehend) end
-    if WGA.InitBattleShout then pcall(WGA.InitBattleShout) end
+    bootCall(WGA.InitComprehend, "InitComprehend")
+    bootCall(WGA.InitBattleShout, "InitBattleShout")
   end
 end)

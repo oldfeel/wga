@@ -61,7 +61,14 @@ local function loadAddon(name)
   if addonIsLoaded(name) then return true end
   local load = (C_AddOns and C_AddOns.LoadAddOn) or LoadAddOn
   if not load then return false end
-  pcall(load, name)
+  local ok, loaded, reason = pcall(load, name)
+  if not ok then
+    if WGA.ReportDebug then WGA.ReportDebug(loaded, "LoadAddOn " .. tostring(name)) end
+  elseif not loaded and not addonIsLoaded(name) then
+    if WGA.ReportDebug then
+      WGA.ReportDebug(reason or "load failed", "LoadAddOn " .. tostring(name))
+    end
+  end
   return addonIsLoaded(name)
 end
 

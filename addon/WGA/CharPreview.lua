@@ -293,38 +293,45 @@ end
 local function applyPendingDress(model)
   local pending = model and model.pendingDress
   if not pending or not model:IsShown() then return end
+  -- Dress / TryOn 会同步触发 OnModelLoaded，再进这里会把调用栈撑爆。
+  if model.dressing then return end
   if not model.loaded then
     model.needDress = true
     return
   end
   model.needDress = false
-  if pending.live and model.Dress then
-    pcall(model.Dress, model)
-    local dressed = false
-    if model.GetItemTransmogInfo then
-      for _, slotId in ipairs({ 5, 7, 20, 4 }) do
-        local ok, info = pcall(model.GetItemTransmogInfo, model, slotId)
-        if ok and type(info) == "table" and tonumber(info.appearanceID) and tonumber(info.appearanceID) ~= 0 then
-          dressed = true
-          break
+  model.dressing = true
+  local ok, err = pcall(function()
+    if pending.live and model.Dress then
+      pcall(model.Dress, model)
+      local dressed = false
+      if model.GetItemTransmogInfo then
+        for _, slotId in ipairs({ 5, 7, 20, 4 }) do
+          local infoOk, info = pcall(model.GetItemTransmogInfo, model, slotId)
+          if infoOk and type(info) == "table" and tonumber(info.appearanceID) and tonumber(info.appearanceID) ~= 0 then
+            dressed = true
+            break
+          end
         end
       end
-    end
-    if not dressed then
+      if not dressed then
+        dressItems(model, pending.equipment)
+      end
+    else
       dressItems(model, pending.equipment)
     end
-  else
-    dressItems(model, pending.equipment)
-  end
-  applyCamera(model)
-  model.dressTries = (model.dressTries or 0) + 1
-  if model.dressPending and model.dressTries < 8 and C_Timer and C_Timer.After then
-    C_Timer.After(0.2, function()
-      if model.pendingDress == pending and model:IsShown() then
-        applyPendingDress(model)
-      end
-    end)
-  end
+    applyCamera(model)
+    model.dressTries = (model.dressTries or 0) + 1
+    if model.dressPending and model.dressTries < 8 and C_Timer and C_Timer.After then
+      C_Timer.After(0.2, function()
+        if model.pendingDress == pending and model:IsShown() then
+          applyPendingDress(model)
+        end
+      end)
+    end
+  end)
+  model.dressing = false
+  if not ok then error(err) end
 end
 
 local function paintButtons(preview)
@@ -521,10 +528,11 @@ function WGA.AttachCharPreview(doll, center)
   end)
   pcall(model.SetScript, model, "OnModelLoaded", function(self)
     self.loaded = true
+    if self.dressing then return end
     applyPendingDress(self)
   end)
   model:SetScript("OnUpdate", function(self)
-    if self.needDress and self.loaded then
+    if self.needDress and self.loaded and not self.dressing then
       applyPendingDress(self)
     end
     if not self.dragging then return end

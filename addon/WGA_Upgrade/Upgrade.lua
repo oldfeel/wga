@@ -2644,7 +2644,9 @@ function dungeonScoreCache.fingerprint()
   for _, slot in ipairs(dungeonScoreCache.gearSlots) do
     local id = 0
     if GetInventoryItemID then
-      id = tonumber(GetInventoryItemID("player", slot)) or 0
+      -- 空槽或受限时可能不返回值；直接塞进 tonumber 会报 value expected。
+      local ok, got = pcall(GetInventoryItemID, "player", slot)
+      if ok then id = plainSpecNumber(got) or 0 end
     end
     parts[#parts + 1] = tostring(id)
   end

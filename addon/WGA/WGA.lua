@@ -6,7 +6,7 @@
 
 local ADDON_NAME = ...
 WGA = WGA or {}
-WGA.VERSION = "1.1.41"
+WGA.VERSION = "1.1.43"
 
 local DEFAULT_AUTO_MINUTES = 2
 local MIN_AUTO_MINUTES = 1
@@ -164,6 +164,7 @@ local function defaults()
   if WGADB.merchant.sell_gray == nil then WGADB.merchant.sell_gray = false end
   if WGADB.bag_upgrade == nil then WGADB.bag_upgrade = true end
   if WGADB.mouse_tip == nil then WGADB.mouse_tip = true end
+  if WGADB.debug == nil then WGADB.debug = false end
   if type(WGADB.comprehend) ~= "table" then WGADB.comprehend = {} end
   if WGADB.comprehend.enabled == nil then WGADB.comprehend.enabled = true end
   if type(WGADB.chat_filter) ~= "table" then WGADB.chat_filter = {} end
@@ -436,6 +437,7 @@ local function runAutoCapture()
 
   if not ok then
     print("|cffff6666WGA|r 自动快照失败: " .. tostring(snapOrErr))
+    if WGA.ReportDebug then WGA.ReportDebug(snapOrErr, "自动快照") end
     return
   end
   dirty = false
@@ -551,22 +553,26 @@ for _, ev in ipairs(DIRTY_EVENTS) do
   pcall(frame.RegisterEvent, frame, ev)
 end
 
+local function callReported(fn, where)
+  if type(fn) ~= "function" then return end
+  local ok, err = pcall(fn)
+  if not ok and WGA.ReportDebug then WGA.ReportDebug(err, where) end
+end
+
 frame:SetScript("OnEvent", function(_, event, arg1)
   if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
     defaults()
   elseif event == "PLAYER_LOGIN" then
     defaults()
-    if WGA.InitGuildScope then pcall(WGA.InitGuildScope) end
-    if WGA.LoadStartupModules then pcall(WGA.LoadStartupModules) end
-    if WGA.InitActivityUI then pcall(WGA.InitActivityUI) end
-    if WGA.ApplyBgListeners then pcall(WGA.ApplyBgListeners) end
+    callReported(WGA.InitGuildScope, "InitGuildScope")
+    callReported(WGA.LoadStartupModules, "LoadStartupModules")
+    callReported(WGA.InitActivityUI, "InitActivityUI")
+    callReported(WGA.ApplyBgListeners, "ApplyBgListeners")
     markDirty("login")
     startAuto()
-    if WGA.InitUI then
-      pcall(WGA.InitUI)
-    end
-    if WGA.InitInstanceLock then pcall(WGA.InitInstanceLock) end
-    if WGA.RefreshChatTabBadge then pcall(WGA.RefreshChatTabBadge) end
+    callReported(WGA.InitUI, "InitUI")
+    callReported(WGA.InitInstanceLock, "InitInstanceLock")
+    callReported(WGA.RefreshChatTabBadge, "RefreshChatTabBadge")
     if WGADB.auto_save then
       print(string.format(
         "|cff33ff99WGA|r 自动快照：有变化后约 %d 分钟写入。小地图按钮可配置（或 /wga）。本会活动：/wga activity · 聊天：/wga chat",
@@ -575,9 +581,7 @@ frame:SetScript("OnEvent", function(_, event, arg1)
     end
   elseif event == "PLAYER_ENTERING_WORLD" then
     -- 小地图可能晚于 LOGIN 才建好：注册是幂等的，这里再补一次（不强制摆位）
-    if WGA.InitUI then
-      pcall(WGA.InitUI)
-    end
+    callReported(WGA.InitUI, "InitUI")
   elseif event == "PLAYER_LOGOUT" then
     stopAuto()
     if WGA.SaveLfgPicks then pcall(WGA.SaveLfgPicks) end

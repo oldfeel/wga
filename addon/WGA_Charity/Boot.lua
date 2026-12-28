@@ -6,13 +6,19 @@ else
   WGA._pendingModules.charity = true
 end
 
+local function bootCall(fn, where)
+  if type(fn) ~= "function" then return end
+  local ok, err = pcall(fn)
+  if not ok and WGA.ReportDebug then WGA.ReportDebug(err, where) end
+end
+
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_LOGIN")
 frame:SetScript("OnEvent", function(_, event, name)
   if event == "ADDON_LOADED" and name == "WGA_Charity" then
-    if IsLoggedIn and IsLoggedIn() and WGA.InitCharity then pcall(WGA.InitCharity) end
+    if IsLoggedIn and IsLoggedIn() then bootCall(WGA.InitCharity, "InitCharity") end
   elseif event == "PLAYER_LOGIN" then
-    if WGA.InitCharity then pcall(WGA.InitCharity) end
+    bootCall(WGA.InitCharity, "InitCharity")
   end
 end)

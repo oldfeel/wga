@@ -367,6 +367,9 @@ local function refreshConfig()
   if p.hideMini then
     p.hideMini:SetChecked(ensureDB().hide and true or false)
   end
+  if p.debugCheck and WGA.DebugOn then
+    p.debugCheck:SetChecked(WGA.DebugOn() and true or false)
+  end
   if p.bgChecks and WGA.BgOn then
     for key, row in pairs(p.bgChecks) do
       row:SetChecked(WGA.BgOn(key) and true or false)
@@ -806,7 +809,7 @@ function WGA.MountSettingsPanel(parent)
   end
   local generalScroll = Widgets:ScrollArea(generalFrames.base, 400, 400)
   generalScroll:SetAllPoints(generalFrames.base)
-  generalScroll:SetContentHeight(1280)
+  generalScroll:SetContentHeight(1360)
   local generalPage = generalScroll.child
   local function hiddenGeneralPage()
     local frame = CreateFrame("Frame", nil, generalHost)
@@ -873,11 +876,22 @@ function WGA.MountSettingsPanel(parent)
   p.hideMini = hideRow
 
   pageSeparator(generalPage, -142)
-  pageSection(generalPage, "窗口关闭后", -154)
+  pageSection(generalPage, "调试", -154)
+  local debugRow = Widgets:Check(generalPage, "调试")
+  debugRow:SetPoint("TOPLEFT", 0, -170)
+  debugRow:SetOnClick(function(self)
+    if WGA.SetDebug then WGA.SetDebug(self:GetChecked() and true or false) end
+    refreshConfig()
+  end)
+  p.debugCheck = debugRow
+  if WGA.DebugOn then debugRow:SetChecked(WGA.DebugOn() and true or false) end
+
+  pageSeparator(generalPage, -206)
+  pageSection(generalPage, "窗口关闭后", -218)
   local bgHint = Widgets:Text(generalPage, "small",
     "自动保存快照默认开启，其余默认关闭。关闭后只有打开对应页面才继续。鼠标放在勾选上可看说明。", "muted")
-  bgHint:SetPoint("TOPLEFT", 0, -172)
-  bgHint:SetPoint("TOPRIGHT", 0, -172)
+  bgHint:SetPoint("TOPLEFT", 0, -236)
+  bgHint:SetPoint("TOPRIGHT", 0, -236)
   bgHint:SetJustifyH("LEFT")
   if bgHint.SetWordWrap then bgHint:SetWordWrap(true) end
   p.bgChecks = {}
@@ -919,6 +933,8 @@ function WGA.MountSettingsPanel(parent)
       row.box:HookScript("OnLeave", hideTip)
     end
   end
+  bindCheckTip(debugRow, "调试",
+    "默认关闭。打开后，WGA 出错会弹出窗口，错误全文在输入框里，可以选中复制。关掉后不再弹窗。")
   local bgShown = 0
   for i = 1, #bgRows do
     local spec = bgRows[i]
@@ -928,7 +944,7 @@ function WGA.MountSettingsPanel(parent)
     else
     bgShown = bgShown + 1
     local row = Widgets:Check(generalPage, spec[2])
-    row:SetPoint("TOPLEFT", 0, -208 - (bgShown - 1) * 28)
+    row:SetPoint("TOPLEFT", 0, -272 - (bgShown - 1) * 28)
     row:SetOnClick(function(self)
       if WGA.SetBg then WGA.SetBg(spec[1], self:GetChecked() and true or false) end
       refreshConfig()
@@ -991,10 +1007,10 @@ function WGA.MountSettingsPanel(parent)
   end
   p.mouseTipCheck = mouseTipRow
 
-  pageSeparator(generalPage, -356)
+  pageSeparator(generalPage, -420)
   if WGA.MountUpgradeRuleSettings then
-    local used = WGA.MountUpgradeRuleSettings(generalPage, -368) or 0
-    generalScroll:SetContentHeight(math.max(720, 368 + used + 48))
+    local used = WGA.MountUpgradeRuleSettings(generalPage, -432) or 0
+    generalScroll:SetContentHeight(math.max(780, 432 + used + 48))
   end
   showGeneralTab("base")
 
