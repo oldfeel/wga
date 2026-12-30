@@ -410,6 +410,7 @@ local function refreshConfig()
   if p.chatSkipHoursBox and WGA.ChatGroupSkipHours and not (p.chatSkipHoursBox.HasFocus and p.chatSkipHoursBox:HasFocus()) then
     p.chatSkipHoursBox:SetText(tostring(WGA.ChatGroupSkipHours()))
   end
+  if WGA.RefreshTalentSwapSettings then WGA.RefreshTalentSwapSettings() end
   if p.aboutBoxes then
     for _, box in ipairs(p.aboutBoxes) do
       if box._readonlyText and box:GetText() ~= box._readonlyText then
@@ -1139,6 +1140,171 @@ function WGA.MountSettingsPanel(parent)
   status:SetPoint("TOPRIGHT", 0, -170)
   status:SetJustifyH("LEFT")
   p.statusText = status
+
+  pageSeparator(charPage, -198)
+  pageSection(charPage, "天赋联动", -210)
+  local swapIntro = Widgets:Text(charPage, "small",
+    "按当前角色分别保存。先在角色面板保存装备方案，再用 /冷却设置 保存冷却方案。", "muted")
+  swapIntro:SetPoint("TOPLEFT", 0, -226)
+  swapIntro:SetPoint("TOPRIGHT", 0, -226)
+  swapIntro:SetJustifyH("LEFT")
+  if swapIntro.SetWordWrap then swapIntro:SetWordWrap(true) end
+
+  local swapWho = Widgets:Text(charPage, "small", "", "muted")
+  swapWho:SetPoint("TOPLEFT", 0, -248)
+  swapWho:SetPoint("TOPRIGHT", 0, -248)
+  swapWho:SetJustifyH("LEFT")
+  p.talentSwapWho = swapWho
+
+  local autoGearRow = Widgets:Check(charPage, "切换天赋时自动换装")
+  autoGearRow:SetPoint("TOPLEFT", 0, -270)
+  autoGearRow:SetWidth(480)
+  autoGearRow:SetOnClick(function(self)
+    if WGA.TalentSwapSetFlag then
+      WGA.TalentSwapSetFlag("auto_gear", self:GetChecked() and true or false)
+    end
+  end)
+  bindCheckTip(autoGearRow, "切换天赋时自动换装",
+    "默认开启。切换主天赋或次天赋后，换上该天赋绑定的装备方案。战斗中或正在施法时等到结束后再换。没绑定方案时不换装。")
+  p.talentSwapAutoGear = autoGearRow
+
+  local autoCdRow = Widgets:Check(charPage, "切换天赋时自动换冷却设置")
+  autoCdRow:SetPoint("TOPLEFT", 0, -298)
+  autoCdRow:SetWidth(480)
+  autoCdRow:SetOnClick(function(self)
+    if WGA.TalentSwapSetFlag then
+      WGA.TalentSwapSetFlag("auto_cd", self:GetChecked() and true or false)
+    end
+  end)
+  bindCheckTip(autoCdRow, "切换天赋时自动换冷却设置",
+    "默认开启。切换天赋后，换成该天赋绑定的冷却方案。需要先打开冷却管理器，并用 /冷却设置 保存方案。若屏幕上的冷却条没变，输入 /reload。")
+  p.talentSwapAutoCd = autoCdRow
+
+  local reverseRow = Widgets:Check(charPage, "换装时自动切天赋和冷却设置")
+  reverseRow:SetPoint("TOPLEFT", 0, -326)
+  reverseRow:SetWidth(480)
+  reverseRow:SetOnClick(function(self)
+    if WGA.TalentSwapSetFlag then
+      WGA.TalentSwapSetFlag("reverse", self:GetChecked() and true or false)
+    end
+  end)
+  bindCheckTip(reverseRow, "换装时自动切天赋和冷却设置",
+    "默认关闭。打开后，换上一套只绑定了一套天赋的装备方案时，会切到该天赋并换冷却设置。两套天赋绑了同一装备方案时不切天赋。战斗中等到脱战再切。")
+  p.talentSwapReverse = reverseRow
+
+  local gearHead = Widgets:Text(charPage, "small", "装备方案", "muted")
+  gearHead:SetPoint("TOPLEFT", 200, -358)
+  local cdHead = Widgets:Text(charPage, "small", "冷却方案", "muted")
+  cdHead:SetPoint("TOPLEFT", 392, -358)
+
+  p.talentSwapRows = {}
+  local function makeSwapRow(index, y)
+    local row = {}
+    row.label = Widgets:Text(charPage, "body", "天赋", "text")
+    row.label:SetPoint("TOPLEFT", 0, y)
+    row.hint = Widgets:Text(charPage, "small", "", "muted")
+    row.hint:SetPoint("LEFT", row.label, "RIGHT", 8, 0)
+    row.gear = Widgets:Dropdown(charPage, 180, 22)
+    row.gear:SetPoint("TOPLEFT", 200, y + 2)
+    row.cd = Widgets:Dropdown(charPage, 180, 22)
+    row.cd:SetPoint("TOPLEFT", 392, y + 2)
+    row.gear:SetOnChange(function(id)
+      if WGA.TalentSwapSetGear then WGA.TalentSwapSetGear(index, id) end
+    end)
+    row.cd:SetOnChange(function(id)
+      if WGA.TalentSwapSetCooldown then WGA.TalentSwapSetCooldown(index, id) end
+    end)
+    p.talentSwapRows[index] = row
+    return row
+  end
+  makeSwapRow(1, -380)
+  makeSwapRow(2, -410)
+
+  local swapHint = Widgets:Text(charPage, "small", "", "muted")
+  swapHint:SetPoint("TOPLEFT", 0, -442)
+  swapHint:SetPoint("TOPRIGHT", 0, -442)
+  swapHint:SetJustifyH("LEFT")
+  if swapHint.SetWordWrap then swapHint:SetWordWrap(true) end
+  p.talentSwapHint = swapHint
+
+  local function dropEnabled(drop, on)
+    if not drop or not drop.btn then return end
+    if on then
+      drop.btn:Enable()
+    else
+      drop.btn:Disable()
+      if drop.Close then drop:Close() end
+    end
+  end
+
+  local function fillDrop(drop, opts, value, fallbackLabel)
+    if not drop then return end
+    local list = {}
+    local found = false
+    for _, opt in ipairs(opts or {}) do
+      list[#list + 1] = opt
+      if opt.id == value then found = true end
+    end
+    if (not found) and value ~= nil and fallbackLabel then
+      list[#list + 1] = { id = value, label = fallbackLabel }
+    end
+    drop:SetOptions(list)
+    drop:SetValue(value)
+  end
+
+  function WGA.RefreshTalentSwapSettings()
+    local panel = settingsPanel
+    if not panel or not panel.talentSwapRows then return end
+    local flags = WGA.TalentSwapGet and WGA.TalentSwapGet() or {}
+    if panel.talentSwapAutoGear then
+      panel.talentSwapAutoGear:SetChecked(flags.auto_gear and true or false)
+    end
+    if panel.talentSwapAutoCd then
+      panel.talentSwapAutoCd:SetChecked(flags.auto_cd and true or false)
+    end
+    if panel.talentSwapReverse then
+      panel.talentSwapReverse:SetChecked(flags.reverse and true or false)
+    end
+    if panel.talentSwapWho and WGA.TalentSwapCharText then
+      panel.talentSwapWho:SetText(WGA.TalentSwapCharText())
+    end
+    local groups = (WGA.TalentSwapGroupCount and WGA.TalentSwapGroupCount()) or 1
+    local gearOpts = WGA.TalentSwapGearOptions and WGA.TalentSwapGearOptions() or { { id = "none", label = "不切换" } }
+    local cdOpts = WGA.TalentSwapCooldownOptions and WGA.TalentSwapCooldownOptions() or { { id = "none", label = "不切换" } }
+    local cdHint = WGA.TalentSwapCooldownHint and WGA.TalentSwapCooldownHint() or nil
+    local cdOn = cdHint == nil
+    if #gearOpts <= 1 then
+      gearOpts = { { id = "none", label = "暂无装备方案" } }
+    end
+    for i = 1, 2 do
+      local row = panel.talentSwapRows[i]
+      if row then
+        local show = i <= groups
+        if show then
+          row.label:Show()
+          row.hint:Show()
+          row.gear:Show()
+          row.cd:Show()
+          row.label:SetText((WGA.TalentSwapGroupLabel and WGA.TalentSwapGroupLabel(i)) or "天赋")
+          row.hint:SetText((WGA.TalentSwapGroupHint and WGA.TalentSwapGroupHint(i)) or "")
+          local gearVal = WGA.TalentSwapGetGear and WGA.TalentSwapGetGear(i) or "none"
+          local cdVal = WGA.TalentSwapGetCooldown and WGA.TalentSwapGetCooldown(i) or "none"
+          fillDrop(row.gear, gearOpts, gearVal, WGA.TalentSwapGearLabel and WGA.TalentSwapGearLabel(i))
+          fillDrop(row.cd, cdOpts, cdVal, WGA.TalentSwapCooldownLabel and WGA.TalentSwapCooldownLabel(i))
+          dropEnabled(row.gear, #gearOpts > 1 or gearVal ~= "none")
+          dropEnabled(row.cd, cdOn)
+        else
+          row.label:Hide()
+          row.hint:Hide()
+          row.gear:Hide()
+          row.cd:Hide()
+        end
+      end
+    end
+    if panel.talentSwapHint then
+      panel.talentSwapHint:SetText(cdHint or "")
+    end
+  end
 
   local classPage = makePage("class")
   pageTitle(classPage, "职业插件")

@@ -6,7 +6,7 @@
 
 local ADDON_NAME = ...
 WGA = WGA or {}
-WGA.VERSION = "1.1.43"
+WGA.VERSION = "1.1.44"
 
 local DEFAULT_AUTO_MINUTES = 2
 local MIN_AUTO_MINUTES = 1
@@ -572,6 +572,7 @@ frame:SetScript("OnEvent", function(_, event, arg1)
     startAuto()
     callReported(WGA.InitUI, "InitUI")
     callReported(WGA.InitInstanceLock, "InitInstanceLock")
+    callReported(WGA.InitTalentSwap, "InitTalentSwap")
     callReported(WGA.RefreshChatTabBadge, "RefreshChatTabBadge")
     if WGADB.auto_save then
       print(string.format(

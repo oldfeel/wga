@@ -1,3 +1,8 @@
+1.1.44
+
+- Characters: each talent row in Settings → 角色 now shows the same spec summary as the mouse tooltip, such as 防护(0/35/16).
+- Characters: Settings → 角色 can bind each talent group to an equipment set and a Cooldown Manager layout. Switching talents can auto-equip that set and switch the cooldown layout. An optional switch, off by default, can also change talent and cooldown layout after you equip a bound set.
+
 1.1.43
 
 - Gear upgrades: saving the dungeon cache no longer errors when an equipped slot returns no item id. Unreadable or restricted slot ids are stored as 0.
