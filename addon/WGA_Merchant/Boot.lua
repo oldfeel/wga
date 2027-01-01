@@ -20,9 +20,15 @@ frame:SetScript("OnEvent", function(_, event, name)
     if IsLoggedIn and IsLoggedIn() then
       bootCall(WGA.InitMerchant, "InitMerchant")
       bootCall(WGA.InitBagSellMark, "InitBagSellMark")
+      bootCall(WGA.InitBagList, "InitBagList")
+      bootCall(WGA.InitBagBaganator, "InitBagBaganator")
+      bootCall(WGA.InitBagCategorySettings, "InitBagCategorySettings")
     end
   elseif event == "PLAYER_LOGIN" then
     bootCall(WGA.InitMerchant, "InitMerchant")
     bootCall(WGA.InitBagSellMark, "InitBagSellMark")
+    bootCall(WGA.InitBagList, "InitBagList")
+    bootCall(WGA.InitBagBaganator, "InitBagBaganator")
+    bootCall(WGA.InitBagCategorySettings, "InitBagCategorySettings")
   end
 end)

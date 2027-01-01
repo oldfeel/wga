@@ -43,6 +43,9 @@ local function itemIdOf(link)
 end
 
 local function ahPrice(link, id)
+  if WGA.BagScan and WGA.BagScan.ahPrice then
+    return WGA.BagScan.ahPrice(link, id)
+  end
   local api = Auctionator and Auctionator.API and Auctionator.API.v1
   if type(api) == "table" then
     if link and type(api.GetAuctionPriceByItemLink) == "function" then
@@ -59,7 +62,14 @@ local function ahPrice(link, id)
   return nil
 end
 
+function WGA.BagAuctionPrice(link, id)
+  return ahPrice(link, id)
+end
+
 local function isUpgrade(link)
+  if WGA.BagScan and WGA.BagScan.isUpgrade then
+    return WGA.BagScan.isUpgrade(link)
+  end
   if not link or not WGA.UpgradeBagGain then return false end
   local gain = WGA.UpgradeBagGain(link)
   return type(gain) == "number" and gain > 0
@@ -241,7 +251,9 @@ function WGA.InitBagSellMark()
   local api = Auctionator and Auctionator.API and Auctionator.API.v1
   if api and type(api.RegisterForDBUpdate) == "function" then
     pcall(api.RegisterForDBUpdate, "WGA", function()
+      if WGA.BagScan and WGA.BagScan.markScanDirty then WGA.BagScan.markScanDirty() end
       WGA.RefreshBagSellMarks()
+      if WGA.SyncBaganatorCategories then WGA.SyncBaganatorCategories() end
     end)
   end
   local frame = CreateFrame("Frame")
@@ -256,7 +268,9 @@ function WGA.InitBagSellMark()
         local later = Auctionator and Auctionator.API and Auctionator.API.v1
         if later and type(later.RegisterForDBUpdate) == "function" then
           pcall(later.RegisterForDBUpdate, "WGA", function()
+            if WGA.BagScan and WGA.BagScan.markScanDirty then WGA.BagScan.markScanDirty() end
             WGA.RefreshBagSellMarks()
+            if WGA.SyncBaganatorCategories then WGA.SyncBaganatorCategories() end
           end)
         end
       end
@@ -275,7 +289,7 @@ function WGA.InitBagSellMark()
       WGA.RefreshBagSellMarks()
     end
     if C_Timer and C_Timer.After then
-      C_Timer.After(0.05, go)
+      C_Timer.After(0.2, go)
     else
       go()
     end

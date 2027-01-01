@@ -430,6 +430,7 @@ local function finishSell()
   else
     M.settleSell(string.format("灰色垃圾 %d 件，获得 %s", qty, moneyText(gained)))
   end
+  if WGA.RefreshBagList then WGA.RefreshBagList() end
 end
 
 local function scheduleSell(delay)
@@ -513,10 +514,27 @@ function M.sellStep()
   finishSell()
 end
 
+function WGA.MerchantIsOpen()
+  return merchantShown()
+end
+
+function WGA.MerchantGraySellActive()
+  return M.sellActive and true or false
+end
+
+function WGA.MerchantBusy()
+  if M.sellActive then return true end
+  if M.open and WGA.MerchantOn("repair") and not M.repairSettled then return true end
+  return false
+end
+
 function M.onBagChanged()
-  if not M.sellActive then return end
-  M.waiting = false
-  M.sellStep()
+  if M.sellActive then
+    M.waiting = false
+    M.sellStep()
+  end
+  if WGA.BagSellListOnBag then WGA.BagSellListOnBag() end
+  if WGA.BagBuyOnBag then WGA.BagBuyOnBag() end
 end
 
 function M.onMerchantShow()
@@ -591,13 +609,12 @@ function WGA.InitMerchant()
     elseif event == "MERCHANT_CLOSED" then
       M.onMerchantClosed()
     elseif event == "BAG_UPDATE_DELAYED" then
-      if M.sellActive then
-        M.onBagChanged()
-      end
+      M.onBagChanged()
     elseif event == "GET_ITEM_INFO_RECEIVED" then
       if M.sellActive and not M.waiting then
         M.sellStep()
       end
+      if WGA.RefreshBagList then WGA.RefreshBagList() end
     end
   end)
   M.frame = frame

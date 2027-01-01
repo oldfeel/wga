@@ -392,6 +392,11 @@ local function refreshConfig()
   if p.comprehendCheck and WGA.ComprehendOn then
     p.comprehendCheck:SetChecked(WGA.ComprehendOn() and true or false)
   end
+  if p.shoutCheck then
+    local on = true
+    if WGA.BattleShoutOn then on = WGA.BattleShoutOn() and true or false end
+    p.shoutCheck:SetChecked(on)
+  end
   if WGA.RefreshUpgradeRuleSettings then WGA.RefreshUpgradeRuleSettings() end
   if p.skinButtons then
     local cur = Theme and Theme.skin or "dark"
@@ -987,6 +992,23 @@ function WGA.MountSettingsPanel(parent)
     p.merchantChecks[spec[1]] = row
   end
 
+  local bagListHint = Widgets:Text(merchantPage, "small",
+    "背包处理：/wga bag，或商人旁的「出售」「购买」。打开背包后，左侧底部有「自动出售」「一键分解」「一键丢弃」「自动购买」，点开进入对应页面，不用先找商人。最底下的 logo 和「设置」打开背包处理的设置页签。设置里可以把「一键丢弃」改成「自动丢弃」。购买分类放的是购买清单里、并且背包中已有的物品。列表分两列：左侧未选中，右侧已选中。可排序、可折叠分组，勾选会按角色保存。已勾选可一键处理，未勾选要点该行。出售和购买需要打开商人。分解每次点一下。丢弃可设规则，默认卖店、拍卖和分解预估都低于 15 银。", "muted")
+  bagListHint:SetPoint("TOPLEFT", 0, -156)
+  bagListHint:SetPoint("TOPRIGHT", 0, -156)
+  bagListHint:SetJustifyH("LEFT")
+  if bagListHint.SetWordWrap then bagListHint:SetWordWrap(true) end
+  local bagListBtn = Widgets:Button(merchantPage, "打开背包处理", 120, 26)
+  bagListBtn:SetPoint("TOPLEFT", 0, -214)
+  bagListBtn:SetScript("OnClick", function()
+    if WGA.EnsureModule then WGA.EnsureModule("merchant") end
+    if WGA.ShowBagList then
+      WGA.ShowBagList()
+    else
+      print("|cffff6666WGA|r 商人模块未加载")
+    end
+  end)
+
   local bagUpgradeRow = Widgets:Check(bagPage, "显示装备提升值")
   bagUpgradeRow:SetPoint("TOPLEFT", 0, -8)
   bagUpgradeRow:SetOnClick(function(self)
@@ -1440,6 +1462,17 @@ function WGA.MountSettingsPanel(parent)
     comprehendRow:SetChecked(WGA.ComprehendOn() and true or false)
   end
   p.comprehendCheck = comprehendRow
+  local shoutRow = Widgets:Check(classPage, "战斗怒吼监控")
+  shoutRow:SetPoint("TOPLEFT", 0, -84)
+  shoutRow:SetOnClick(function(self)
+    if WGA.EnsureModule then WGA.EnsureModule("class") end
+    if WGA.SetBattleShout then WGA.SetBattleShout(self:GetChecked() and true or false) end
+    refreshConfig()
+  end)
+  bindCheckTip(shoutRow, "战斗怒吼监控",
+    "默认开启。只对战士生效，战斗中在个人头像下方显示战斗怒吼剩余时间。非战斗时不显示。按住图标可以拖到别处，位置会记住。组队时如果能读到增益，会标出缺少战斗怒吼的人数。战斗中以自己的施法重新计时。关掉后不再显示。")
+  shoutRow:Hide()
+  p.shoutCheck = shoutRow
   local function showClassPlugin(id)
     local known = false
     for i = 1, #classTabs do
@@ -1449,8 +1482,12 @@ function WGA.MountSettingsPanel(parent)
     p.classPluginId = id
     classBar:SetSelected(id)
     comprehendRow:Hide()
+    shoutRow:Hide()
     if id == "MAGE" then
       comprehendRow:Show()
+      classEmpty:Hide()
+    elseif id == "WARRIOR" then
+      shoutRow:Show()
       classEmpty:Hide()
     else
       classEmpty:Show()

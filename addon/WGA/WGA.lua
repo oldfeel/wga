@@ -643,6 +643,16 @@ SlashCmdList["WGA"] = function(msg)
     print("|cff33ff99WGA|r /wga upgrade log [条数] — 打印拍卖行提升处理日志")
     print("|cff33ff99WGA|r /wga upgrade dungeon [条数] — 打印地下城解析日志")
     print("|cff33ff99WGA|r /wga export — 打印最近 JSON")
+    print("|cff33ff99WGA|r /wga bag — 打开背包出售、分解、丢弃和购买清单")
+    return
+  end
+  if msg == "bag" or msg == "bags" then
+    if WGA.EnsureModule then WGA.EnsureModule("merchant") end
+    if WGA.ShowBagList then
+      WGA.ShowBagList()
+    else
+      print("|cffff6666WGA|r 商人模块未加载")
+    end
     return
   end
   if msg == "upgrade" or msg:match("^upgrade%s") then
