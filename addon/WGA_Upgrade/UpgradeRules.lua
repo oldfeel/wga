@@ -69,7 +69,7 @@ function WGA.UpgradeRuleSummary()
   local head = "装备提升规则"
   if role ~= "" then head = head .. "（" .. role .. "）" end
   return table.concat({
-    head .. "：适配分 = 各属性 x 权重。提升 = 候选适配分 - 当前穿着；双持副手秒伤按一半计入，双手和双持按整套比较。",
+    head .. "：适配分 = 各属性 x 权重。提升 = 候选适配分 - 当前穿着；双持副手秒伤按一半计入，双手和双持按整套比较。防战、防骑副手只比盾牌，也不比双手武器。",
     "只列出提升至少 " .. fmtNum(minGain) .. " 分的装备。背包里已有更好的同部位装备时不再列出。",
     "当前权重：" .. table.concat(bits, "，") .. "。|cffff3030可在设置-通用里修改|r",
   }, "\n")

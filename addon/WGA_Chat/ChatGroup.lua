@@ -972,6 +972,12 @@ function WGA.ChatWhoBusy()
   return (zoneState.whoBusy or zoneState.pending) and true or false
 end
 
+function WGA.ChatWhoCooldown()
+  local wait = (zoneState.nextWhoAt or 0) - now()
+  if wait < 0 then wait = 0 end
+  return wait
+end
+
 local function beginWho(name)
   name = bareAuthor(name)
   if not name then return false end
@@ -982,6 +988,7 @@ local function beginWho(name)
   if zoneState.pending or zoneState.whoBusy then return false end
   local wait = (zoneState.nextWhoAt or 0) - now()
   if wait > 0 then return false end
+  if WGA.CharityWhoCooldown and WGA.CharityWhoCooldown() > 0 then return false end
   if zoneState.cache[name] then return true end
   zoneState.queued[name] = nil
   if sendWho(name) then

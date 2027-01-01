@@ -199,10 +199,9 @@ local function placeIcon()
   if saved then
     icon:SetPoint(saved.point, UIParent, saved.relativePoint, saved.x, saved.y)
   elseif PlayerFrame then
-    -- 战士战斗怒吼默认在头像正下方，爆本图标放在它右侧
-    icon:SetPoint("TOPLEFT", PlayerFrame, "BOTTOMLEFT", 90, -2)
+    icon:SetPoint("TOPLEFT", PlayerFrame, "BOTTOMLEFT", 4, -2)
   else
-    icon:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 110, -92)
+    icon:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 16, -92)
   end
 end
 

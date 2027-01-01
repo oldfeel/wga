@@ -19,10 +19,8 @@ frame:SetScript("OnEvent", function(_, event, name)
   if event == "ADDON_LOADED" and name == "WGA_Class" then
     if IsLoggedIn and IsLoggedIn() then
       bootCall(WGA.InitComprehend, "InitComprehend")
-      bootCall(WGA.InitBattleShout, "InitBattleShout")
     end
   elseif event == "PLAYER_LOGIN" then
     bootCall(WGA.InitComprehend, "InitComprehend")
-    bootCall(WGA.InitBattleShout, "InitBattleShout")
   end
 end)

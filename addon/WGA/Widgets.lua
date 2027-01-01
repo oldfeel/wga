@@ -644,6 +644,16 @@ function Widgets:Dropdown(parent, width, height)
     menu:SetHeight(math.max(28, -y + 4))
   end
 
+  function wrap:Resize(nw)
+    nw = math.max(60, tonumber(nw) or w)
+    if nw == w then return end
+    w = nw
+    wrap:SetWidth(nw)
+    btn:SetWidth(nw)
+    menu:SetWidth(nw)
+    rebuild()
+  end
+
   function wrap:SetOptions(opts)
     self.options = type(opts) == "table" and opts or {}
     rebuild()

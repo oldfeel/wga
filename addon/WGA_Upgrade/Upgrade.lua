@@ -602,6 +602,26 @@ function dungeonScoreCache.furyDual()
   return spec:find("狂怒", 1, true) ~= nil
 end
 
+-- 防战、防骑副手必须拿盾，副手只跟盾牌比。
+function dungeonScoreCache.shieldOffhand()
+  local c = classFile()
+  if c ~= "WARRIOR" and c ~= "PALADIN" then return false end
+  local spec = activeSpecName() or ""
+  return spec:find("防护", 1, true) ~= nil
+end
+
+function dungeonScoreCache.shieldOffhandOnly(equipLoc)
+  if not (dungeonScoreCache.shieldOffhand and dungeonScoreCache.shieldOffhand()) then
+    return false
+  end
+  return equipLoc ~= "INVTYPE_SHIELD"
+end
+
+-- 防战、防骑不拿双手，双手武器不参与对比。
+function dungeonScoreCache.skipTwoHand()
+  return dungeonScoreCache.shieldOffhand and dungeonScoreCache.shieldOffhand()
+end
+
 -- 无限服能双持的是盗贼、猎人，以及战士狂怒。武器战、防护仍按双手或盾牌。
 function dungeonScoreCache.dualWield()
   local c = classFile()
@@ -1104,6 +1124,12 @@ local function rebuildBagCache()
               else
                 local group = EQUIPLOC_TO_GROUP[loc]
                 if loc == "INVTYPE_THROWN" then group = "RELIC" end
+                if group == "OFFHAND" and dungeonScoreCache.shieldOffhandOnly(loc) then
+                  group = nil
+                end
+                if group == "TWOHAND" and dungeonScoreCache.skipTwoHand and dungeonScoreCache.skipTwoHand() then
+                  group = nil
+                end
                 local stored = score
                 if offhandWeapon(loc) and group == "OFFHAND" and dungeonScoreCache.weaponHandScore then
                   stored = dungeonScoreCache.weaponHandScore(stats, "OFFHAND", loc)
@@ -1119,7 +1145,7 @@ local function rebuildBagCache()
                     mh = score,
                     oh = ohScore,
                   }
-                elseif loc == "INVTYPE_2HWEAPON" then
+                elseif loc == "INVTYPE_2HWEAPON" and not (dungeonScoreCache.skipTwoHand and dungeonScoreCache.skipTwoHand()) then
                   bagCache.twohands = bagCache.twohands or {}
                   bagCache.twohands[#bagCache.twohands + 1] = { id = id, score = score }
                 end
@@ -1532,6 +1558,12 @@ local function consider(id, source, bagLink)
       return nil, "usable"
     end
   end
+  if slot == "OFFHAND" and dungeonScoreCache.shieldOffhandOnly(equipLoc) then
+    return nil, "usable"
+  end
+  if (slot == "TWOHAND" or equipLoc == "INVTYPE_2HWEAPON") and dungeonScoreCache.skipTwoHand and dungeonScoreCache.skipTwoHand() then
+    return nil, "usable"
+  end
   if classArmorOk and not classArmorOk(id, slot) then
     return nil, "usable"
   end
@@ -1692,6 +1724,12 @@ considerParsed = function(parsed, source)
         slot = hand
       end
     end
+  end
+  if slot == "OFFHAND" and dungeonScoreCache.shieldOffhandOnly(equipLoc) then
+    return nil, "usable"
+  end
+  if (slot == "TWOHAND" or equipLoc == "INVTYPE_2HWEAPON") and dungeonScoreCache.skipTwoHand and dungeonScoreCache.skipTwoHand() then
+    return nil, "usable"
   end
   local up, why = upgradeAgainst(parsed, slot)
   if why == "loading" then return nil, "loading" end
@@ -1969,6 +2007,8 @@ local function rememberDungeonLive(id, patch)
   local mhWorn = equipped("MAINHAND")
   if dungeonScoreCache.dualWield and dungeonScoreCache.dualWield() and mhWorn and mhWorn.equipLoc == "INVTYPE_2HWEAPON" then
     weapon = math.max(best.MAINHAND or 0, best.OFFHAND or 0, best.TWOHAND or 0)
+  elseif dungeonScoreCache.skipTwoHand and dungeonScoreCache.skipTwoHand() then
+    weapon = (best.MAINHAND or 0) + (best.OFFHAND or 0)
   end
   local maxGain = weapon + dualGain(fingers, "FINGER1", "FINGER2") + dualGain(trinkets, "TRINKET1", "TRINKET2")
   for group, g in pairs(best) do
@@ -3147,7 +3187,7 @@ end
 
 function WGA.UpgradeDungeonSlotGroups()
   local buckets = dungeonScoreCache.slotBuckets()
-  local order = {
+  local order = dungeonScoreCache.visibleSlotOrder and dungeonScoreCache.visibleSlotOrder() or {
     "HEAD", "NECK", "SHOULDER", "BACK", "CHEST", "WRIST", "HANDS", "WAIST", "LEGS", "FEET",
     "FINGER", "TRINKET", "MAINHAND", "TWOHAND", "OFFHAND", "RELIC",
   }
@@ -3360,6 +3400,21 @@ local SLOT_GROUP_ORDER = {
   "HEAD", "NECK", "SHOULDER", "BACK", "CHEST", "WRIST", "HANDS", "WAIST", "LEGS", "FEET",
   "FINGER", "TRINKET", "MAINHAND", "TWOHAND", "OFFHAND", "RELIC",
 }
+
+function dungeonScoreCache.visibleSlotOrder()
+  if not (dungeonScoreCache.skipTwoHand and dungeonScoreCache.skipTwoHand()) then
+    return SLOT_GROUP_ORDER
+  end
+  local out = {}
+  for _, key in ipairs(SLOT_GROUP_ORDER) do
+    if key ~= "TWOHAND" then out[#out + 1] = key end
+  end
+  return out
+end
+
+function WGA.UpgradeVisibleSlots()
+  return dungeonScoreCache.visibleSlotOrder()
+end
 
 local SLOT_GROUP_LABEL = {
   HEAD = "头部", NECK = "颈部", SHOULDER = "肩部", BACK = "背部", CHEST = "胸部",
@@ -3591,13 +3646,15 @@ function dungeonScoreCache.startSlotJob(opts)
         if job.parseIndex > #job.parseIds then
           job.phase = "score"
           job.slotIndex = 1
+          job.slotOrder = dungeonScoreCache.visibleSlotOrder()
           job.scoreIds = nil
           job.scoreIndex = 1
         end
       end
       if job.phase == "score" then
-        while job.slotIndex <= #SLOT_GROUP_ORDER and sliced < DUNGEON_SLICE_ITEMS do
-          local slot = SLOT_GROUP_ORDER[job.slotIndex]
+        local order = job.slotOrder or dungeonScoreCache.visibleSlotOrder()
+        while job.slotIndex <= #order and sliced < DUNGEON_SLICE_ITEMS do
+          local slot = order[job.slotIndex]
           job.slotKey = slot
           if not job.scoreIds then
             local scoreIds = {}
@@ -3668,7 +3725,8 @@ function dungeonScoreCache.startSlotJob(opts)
       dungeonLog("error", "按部位解析报错: " .. tostring(err), true)
     end
     pcall(dungeonScoreCache.publishSlotProgress, job)
-    local more = job.phase == "parse" or job.slotIndex <= #SLOT_GROUP_ORDER
+    local order = job.slotOrder or dungeonScoreCache.visibleSlotOrder()
+    local more = job.phase == "parse" or job.slotIndex <= #order
     if more then
       if C_Timer and C_Timer.After then
         C_Timer.After(DUNGEON_SLICE_GAP, step)
@@ -3992,7 +4050,7 @@ end
 local function uiGroupsFromStore(store)
   local groups = {}
   if type(store) ~= "table" or type(store.slots) ~= "table" then return groups end
-  for _, key in ipairs(SLOT_GROUP_ORDER) do
+  for _, key in ipairs(dungeonScoreCache.visibleSlotOrder()) do
     local stored = slotStoreCount(store.slots[key])
     local live = cache.ahLiveCounts and cache.ahLiveCounts[key]
     local count = live ~= nil and live or stored
@@ -4494,6 +4552,10 @@ end
 local function slotAhFilters(key)
   local armor = classArmorSubClass()
   if key == "OFFHAND" then
+    -- 防战、防骑副手只搜盾牌
+    if dungeonScoreCache.shieldOffhand and dungeonScoreCache.shieldOffhand() then
+      return { { classID = 4, subClassID = 6, inventoryType = 14 } }
+    end
     local out = {
       { classID = 2, inventoryType = 22 },
     }
@@ -4513,6 +4575,9 @@ local function slotAhFilters(key)
     local subs = weaponSubclassFilters(false, false)
     if #subs > 0 then return subs end
   elseif key == "TWOHAND" then
+    if dungeonScoreCache.skipTwoHand and dungeonScoreCache.skipTwoHand() then
+      return {}
+    end
     local subs = weaponSubclassFilters(true, false)
     if #subs > 0 then return subs end
   elseif key == "RELIC" then
@@ -4882,7 +4947,7 @@ local function beginBrowseFallback(reason)
   ahLog("query", (reason or "全量扫描没有返回数据") .. "，改按部件搜索", true)
   ahJob.mode = browseAh() and "modern" or "legacy"
   ahJob.slotOrder = {}
-  for _, key in ipairs(SLOT_GROUP_ORDER) do
+  for _, key in ipairs(dungeonScoreCache.visibleSlotOrder()) do
     ahJob.slotOrder[#ahJob.slotOrder + 1] = key
   end
   ahJob.slotPos = 1
@@ -5043,7 +5108,7 @@ function ahJobStep()
     ahJob.pendingBySlot = {}
     ahJob.mode = browseAh() and "modern" or "legacy"
     ahJob.slotOrder = {}
-    for _, key in ipairs(SLOT_GROUP_ORDER) do
+    for _, key in ipairs(dungeonScoreCache.visibleSlotOrder()) do
       ahJob.slotOrder[#ahJob.slotOrder + 1] = key
     end
     ahJob.slotPos = 1
@@ -5635,7 +5700,7 @@ scheduleAhCountRefresh = function()
       cache.ahLiveStale = true
       return
     end
-    local key = SLOT_GROUP_ORDER[index]
+    local key = dungeonScoreCache.visibleSlotOrder()[index]
     if not key then
       if WGA.RefreshUpgradePanel then pcall(WGA.RefreshUpgradePanel) end
       if WGA.RefreshUpgradeAHNative then pcall(WGA.RefreshUpgradeAHNative) end
@@ -5671,17 +5736,19 @@ end
 
 local buyJob
 local buyFrame
+-- 购买相关函数挂在同一张表上，避免主文件局部变量超过 200 个
+local buyHelp = {}
 
-local function buySay(text)
+function buyHelp.say(text)
   print("|cff33ff99WGA|r " .. tostring(text))
 end
 
-local function itemKeyText(key)
+function buyHelp.itemKeyText(key)
   if type(key) ~= "table" then return "" end
   return string.format("%d:%d:%d:%d", tonumber(key.itemID) or 0, tonumber(key.itemLevel) or 0, tonumber(key.itemSuffix) or 0, tonumber(key.battlePetSpeciesID) or 0)
 end
 
-local function buySorts()
+function buyHelp.sorts()
   local sorts = {}
   if Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price then
     sorts[1] = { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false }
@@ -5689,20 +5756,20 @@ local function buySorts()
   return sorts
 end
 
-local function itemKeyCached(key)
+function buyHelp.itemKeyCached(key)
   if not C_AuctionHouse or not C_AuctionHouse.GetItemKeyInfo then return true end
   local ok, info = pcall(C_AuctionHouse.GetItemKeyInfo, key)
   return ok and info ~= nil
 end
 
-local function searchResultCount(key)
+function buyHelp.searchResultCount(key)
   if not C_AuctionHouse or not C_AuctionHouse.GetNumItemSearchResults then return 0 end
   local ok, n = pcall(C_AuctionHouse.GetNumItemSearchResults, key)
   return (ok and tonumber(n)) or 0
 end
 
-local function buyResultsReady(key)
-  local n = searchResultCount(key)
+function buyHelp.resultsReady(key)
+  local n = buyHelp.searchResultCount(key)
   if n > 0 then return true end
   if C_AuctionHouse and C_AuctionHouse.HasFullItemSearchResults then
     local ok, full = pcall(C_AuctionHouse.HasFullItemSearchResults, key)
@@ -5715,7 +5782,7 @@ local function buyResultsReady(key)
   return false
 end
 
-local function ensureBuyPopup()
+function buyHelp.ensurePopup()
   if not StaticPopupDialogs then return end
   StaticPopupDialogs.WGA_UPGRADE_AH_BUY = StaticPopupDialogs.WGA_UPGRADE_AH_BUY or {
     text = "%s",
@@ -5725,12 +5792,12 @@ local function ensureBuyPopup()
       data = data or (self and self.data)
       if type(data) ~= "table" or not data.auctionID or not data.price then return end
       if not C_AuctionHouse or not C_AuctionHouse.PlaceBid then
-        buySay("当前拍卖行不能直接购买")
+        buyHelp.say("当前拍卖行不能直接购买")
         return
       end
       -- 确认按钮是硬件点击，必须直接 PlaceBid，不能包进 pcall
       C_AuctionHouse.PlaceBid(data.auctionID, data.price)
-      buySay("已提交购买 " .. tostring(data.name or ""))
+      buyHelp.say("已提交购买 " .. tostring(data.name or ""))
     end,
     timeout = 0,
     whileDead = true,
@@ -5739,9 +5806,9 @@ local function ensureBuyPopup()
   }
 end
 
-local function cheapestBuyable(itemKey)
+function buyHelp.cheapestBuyable(itemKey)
   if not C_AuctionHouse or not C_AuctionHouse.GetNumItemSearchResults then return nil end
-  local n = searchResultCount(itemKey)
+  local n = buyHelp.searchResultCount(itemKey)
   local best
   for i = 1, n do
     local ok, info = pcall(C_AuctionHouse.GetItemSearchResultInfo, itemKey, i)
@@ -5762,10 +5829,10 @@ local function cheapestBuyable(itemKey)
   return best
 end
 
-local function showBuyConfirm(offer, item)
-  ensureBuyPopup()
+function buyHelp.showConfirm(offer, item)
+  buyHelp.ensurePopup()
   if not StaticPopup_Show then
-    buySay("无法打开购买确认")
+    buyHelp.say("无法打开购买确认")
     return
   end
   if GameTooltip then GameTooltip:Hide() end
@@ -5805,40 +5872,40 @@ local function showBuyConfirm(offer, item)
   if popup then popup.data = payload end
 end
 
-local function finishBuySearch()
+function buyHelp.finishSearch()
   if not buyJob then return end
-  local offer = cheapestBuyable(buyJob.itemKey)
+  local offer = buyHelp.cheapestBuyable(buyJob.itemKey)
   local item = buyJob.item
   buyJob = nil
   if not offer then
-    buySay("这件装备当前没有可购买的一口价，请刷新后再试")
+    buyHelp.say("这件装备当前没有可购买的一口价，请刷新后再试")
     return
   end
   if GetMoney and offer.price > (GetMoney() or 0) then
-    buySay("金币不足，无法购买")
+    buyHelp.say("金币不足，无法购买")
     return
   end
-  showBuyConfirm(offer, item)
+  buyHelp.showConfirm(offer, item)
 end
 
-local function trySendBuySearch()
+function buyHelp.trySendSearch()
   if not buyJob or buyJob.sent then return false end
   if not auctionHouseOpen() then
     buyJob = nil
-    buySay("拍卖行已关闭，购买取消")
+    buyHelp.say("拍卖行已关闭，购买取消")
     return false
   end
   if not canSendAhQuery() then return false end
-  if not itemKeyCached(buyJob.itemKey) then
+  if not buyHelp.itemKeyCached(buyJob.itemKey) then
     if buyJob.item and buyJob.item.id and C_Item and C_Item.RequestLoadItemDataByID then
       pcall(C_Item.RequestLoadItemDataByID, buyJob.item.id)
     end
     return false
   end
-  local ok, err = pcall(C_AuctionHouse.SendSearchQuery, buyJob.itemKey, buySorts(), false)
+  local ok, err = pcall(C_AuctionHouse.SendSearchQuery, buyJob.itemKey, buyHelp.sorts(), false)
   if not ok then
     buyJob = nil
-    buySay("查询拍卖失败：" .. tostring(err))
+    buyHelp.say("查询拍卖失败：" .. tostring(err))
     return false
   end
   buyJob.sent = true
@@ -5846,7 +5913,7 @@ local function trySendBuySearch()
   return true
 end
 
-local function ensureBuyFrame()
+function buyHelp.ensureFrame()
   if buyFrame or not CreateFrame then return end
   buyFrame = CreateFrame("Frame")
   buyFrame:RegisterEvent("ITEM_SEARCH_RESULTS_UPDATED")
@@ -5859,30 +5926,30 @@ local function ensureBuyFrame()
     end
     if event ~= "ITEM_SEARCH_RESULTS_UPDATED" or not buyJob.sent then return end
     if type(itemKey) == "table" then
-      if itemKeyText(itemKey) ~= itemKeyText(buyJob.itemKey)
+      if buyHelp.itemKeyText(itemKey) ~= buyHelp.itemKeyText(buyJob.itemKey)
         and tonumber(itemKey.itemID) ~= tonumber(buyJob.itemKey.itemID) then
         return
       end
     end
-    if not buyResultsReady(buyJob.itemKey) then
+    if not buyHelp.resultsReady(buyJob.itemKey) then
       buyJob.sent = false
       return
     end
-    finishBuySearch()
+    buyHelp.finishSearch()
   end)
   buyFrame:SetScript("OnUpdate", function()
     if not buyJob then return end
     if not buyJob.sent then
-      trySendBuySearch()
+      buyHelp.trySendSearch()
     end
     if not buyJob then return end
     if ((GetTime and GetTime()) or 0) < (buyJob.deadline or 0) then return end
-    if buyJob.sent and buyResultsReady(buyJob.itemKey) then
-      finishBuySearch()
+    if buyJob.sent and buyHelp.resultsReady(buyJob.itemKey) then
+      buyHelp.finishSearch()
       return
     end
     buyJob = nil
-    buySay("查询这件装备超时，请再点一次")
+    buyHelp.say("查询这件装备超时，请再点一次")
   end)
 end
 
@@ -5890,15 +5957,15 @@ end
 function WGA.UpgradeAHBuy(item)
   if type(item) ~= "table" then return end
   if not auctionHouseOpen() then
-    buySay("请先打开拍卖行再购买")
+    buyHelp.say("请先打开拍卖行再购买")
     return
   end
   if ahJob then
-    buySay("正在搜索拍卖行，完成后再购买")
+    buyHelp.say("正在搜索拍卖行，完成后再购买")
     return
   end
   if not C_AuctionHouse or not C_AuctionHouse.SendSearchQuery or not C_AuctionHouse.PlaceBid then
-    buySay("当前拍卖行不能直接购买")
+    buyHelp.say("当前拍卖行不能直接购买")
     return
   end
   local key = copyItemKey(item.itemKey)
@@ -5910,18 +5977,18 @@ function WGA.UpgradeAHBuy(item)
     key = copyItemKey({ itemID = item.id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 })
   end
   if not key then
-    buySay("这件装备缺少拍卖信息，请刷新后再购买")
+    buyHelp.say("这件装备缺少拍卖信息，请刷新后再购买")
     return
   end
-  ensureBuyFrame()
+  buyHelp.ensureFrame()
   buyJob = {
     item = item,
     itemKey = key,
     sent = false,
     deadline = ((GetTime and GetTime()) or 0) + 12,
   }
-  buySay("正在查询 " .. tostring(item.name or "装备") .. " 的当前一口价…")
-  trySendBuySearch()
+  buyHelp.say("正在查询 " .. tostring(item.name or "装备") .. " 的当前一口价…")
+  buyHelp.trySendSearch()
 end
 
 function WGA.InitUpgrade()

@@ -17,8 +17,12 @@ frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_LOGIN")
 frame:SetScript("OnEvent", function(_, event, name)
   if event == "ADDON_LOADED" and name == "WGA_Merchant" then
-    if IsLoggedIn and IsLoggedIn() then bootCall(WGA.InitMerchant, "InitMerchant") end
+    if IsLoggedIn and IsLoggedIn() then
+      bootCall(WGA.InitMerchant, "InitMerchant")
+      bootCall(WGA.InitBagSellMark, "InitBagSellMark")
+    end
   elseif event == "PLAYER_LOGIN" then
     bootCall(WGA.InitMerchant, "InitMerchant")
+    bootCall(WGA.InitBagSellMark, "InitBagSellMark")
   end
 end)

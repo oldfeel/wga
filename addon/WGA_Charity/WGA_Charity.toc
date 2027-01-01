@@ -1,8 +1,8 @@
 ## Interface: 16001, 11507
 ## Title: WGA Charity
-## Title-zhCN: WGA 公益
+## Title-zhCN: WGA 服务
 ## Notes: Charity services for WGA.
-## Notes-zhCN: WGA 公益模块。可在插件列表中单独关闭。
+## Notes-zhCN: WGA 服务模块。可在插件列表中单独关闭。
 ## Author: 宜阳县树皮软件开发工作室
 ## Version: 1.1.44
 ## IconTexture: Interface\AddOns\WGA\Media\logo

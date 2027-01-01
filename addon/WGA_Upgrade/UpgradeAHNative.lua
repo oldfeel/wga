@@ -27,6 +27,14 @@ local function slotLabel(key)
   return SLOT_LABEL[key] or key
 end
 
+local function slotOrder()
+  if WGA.UpgradeVisibleSlots then
+    local order = WGA.UpgradeVisibleSlots()
+    if type(order) == "table" and #order > 0 then return order end
+  end
+  return SLOT_ORDER
+end
+
 local GAIN_COL_W = 68
 local PRICE_COL_W = 136
 local DPS_COL_W = 58
@@ -63,7 +71,7 @@ local RULE_LINES = {
   "按部件搜索拍卖行：仅可用装备，等级为当前等级减 10 至当前等级。",
   "护甲和武器按职业过滤。法师远程只看魔杖，双手单独列出。",
   "适配分按当前职业和专精给属性加权。输出看法伤、主属性、命中和爆击；治疗看治疗和回蓝；坦克看耐力和防御。",
-  "提升 = 候选适配分减去当前穿着。双持时副手武器秒伤按一半计入，双手和双持按整套比较。",
+  "提升 = 候选适配分减去当前穿着。双持时副手武器秒伤按一半计入，双手和双持按整套比较。防战、防骑副手只比盾牌，也不比双手武器。",
   "数字前的 ≈ 表示估算。权重是近似值，触发效果和部分特效可能没有完全计入。",
   "只列出适配分至少高出 1 分的装备。背包里已有更好的同部位装备时，也不再列出。",
   "点击列表中的装备，会再核对当前最低一口价，确认后购买。",
@@ -515,7 +523,8 @@ local function paintSlots(groups)
   local width = math.max(80, (view.slotScroll:GetWidth() or 120))
   child:SetWidth(width)
   for _, btn in ipairs(view.slotButtons) do btn:Hide() end
-  for i, key in ipairs(SLOT_ORDER) do
+  local order = slotOrder()
+  for i, key in ipairs(order) do
     local group = map[key]
     local btn = view.slotButtons[i]
     if not btn then
@@ -552,7 +561,7 @@ local function paintSlots(groups)
     end)
     btn:Show()
   end
-  child:SetHeight(math.max(40, #SLOT_ORDER * 20 + 4))
+  child:SetHeight(math.max(40, #order * 20 + 4))
 end
 
 local function paintBody()
@@ -564,8 +573,15 @@ local function paintBody()
   local scanning = prog.state == "loading" or prog.state == "classify" or prog.state == "running"
   local groups = WGA.UpgradeAHGroups and WGA.UpgradeAHGroups() or {}
 
+  if selectedSlotKey == "TWOHAND" then
+    local keep = false
+    for _, key in ipairs(slotOrder()) do
+      if key == selectedSlotKey then keep = true break end
+    end
+    if not keep then selectedSlotKey = nil end
+  end
   if not selectedSlotKey then
-    selectedSlotKey = (groups[1] and groups[1].key) or SLOT_ORDER[1]
+    selectedSlotKey = (groups[1] and groups[1].key) or slotOrder()[1]
   end
   paintSlots(groups)
 

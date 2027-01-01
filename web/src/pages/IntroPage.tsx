@@ -35,7 +35,7 @@ const FEATURES = [
     body: "公共频道按附魔、任务、地下城、团本、战场和其他分组查看。分组可以暂停，关键词可以自己改。",
   },
   {
-    title: "公益",
+    title: "服务",
     body: "公开值班后，别人可以按 Buff、开门、传送、开箱子、切位面找到你。对方密语请求会进入队列，切位面由值班的人邀请。",
   },
   {
@@ -44,7 +44,7 @@ const FEATURES = [
   },
   {
     title: "商人、爆本与模块",
-    body: "商人处可自动修理、优先公会修理、出售灰色垃圾，这些默认关闭。头像旁可查看最近 24 小时的进本和爆本记录。聊天、订单、公益等模块可以在插件列表里单独关闭。",
+    body: "商人处可自动修理、优先公会修理、出售灰色垃圾，这些默认关闭。头像旁可查看最近 24 小时的进本和爆本记录。聊天、订单、服务等模块可以在插件列表里单独关闭。",
   },
   {
     title: "意见反馈",
@@ -97,7 +97,7 @@ export default function IntroPage() {
             魔兽世界：无限 公会助手
           </Typography>
           <Typography variant="body1" color="text.secondary">
-            WGA 是游戏内插件。它帮你查看角色和装备提升，浏览寻求组队，处理附魔订单和聊天分组，并使用公益、本会活动。插件本身不联网，快照保存在本地。
+            WGA 是游戏内插件。它帮你查看角色和装备提升，浏览寻求组队，处理附魔订单和聊天分组，并使用服务、本会活动。插件本身不联网，快照保存在本地。
           </Typography>
           <Stack direction="row" spacing={1.5} sx={{ flexWrap: "wrap", pt: 1 }}>
             <Button
@@ -143,7 +143,7 @@ export default function IntroPage() {
           </Typography>
           <Stack spacing={1}>
             <Typography variant="body2" color="text.secondary">
-              1. 从 CurseForge 安装 WGA。完整安装需要主插件和聊天、订单、装备提升、寻求组队、公益等模块。
+              1. 从 CurseForge 安装 WGA。完整安装需要主插件和聊天、订单、装备提升、寻求组队、服务等模块。
             </Typography>
             <Typography variant="body2" color="text.secondary">
               2. 进入游戏后输入 /wga 打开插件。不需要的模块可以在插件列表里关闭。

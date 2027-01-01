@@ -162,6 +162,7 @@ local function defaults()
   if WGADB.merchant.repair == nil then WGADB.merchant.repair = false end
   if WGADB.merchant.guild_repair == nil then WGADB.merchant.guild_repair = false end
   if WGADB.merchant.sell_gray == nil then WGADB.merchant.sell_gray = false end
+  if WGADB.merchant.bag_sell_mark == nil then WGADB.merchant.bag_sell_mark = true end
   if WGADB.bag_upgrade == nil then WGADB.bag_upgrade = true end
   if WGADB.mouse_tip == nil then WGADB.mouse_tip = true end
   if WGADB.debug == nil then WGADB.debug = false end

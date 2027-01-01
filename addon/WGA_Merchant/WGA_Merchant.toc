@@ -2,7 +2,7 @@
 ## Title: WGA Merchant
 ## Title-zhCN: WGA 商人
 ## Notes: Merchant helpers for WGA.
-## Notes-zhCN: WGA 商人模块：自动修理和出售灰色物品。可在插件列表中单独关闭。
+## Notes-zhCN: WGA 商人模块：自动修理、出售灰色物品，以及背包卖店标识。可在插件列表中单独关闭。
 ## Author: 宜阳县树皮软件开发工作室
 ## Version: 1.1.44
 ## IconTexture: Interface\AddOns\WGA\Media\logo
@@ -14,3 +14,4 @@
 
 Boot.lua
 Merchant.lua
+BagSellMark.lua

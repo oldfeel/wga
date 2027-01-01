@@ -1,9 +1,10 @@
---[[ 公益：密语排队、预计等待、自建频道心跳。数据只留在本机。 ]]
+--[[ 服务：密语排队、预计等待、自建频道心跳。数据只留在本机。 ]]
 
 WGA = WGA or {}
 
 local PREFIX = "WGAC1"
-local CHANNEL = "WGA公益"
+local CHANNEL = "WGA服务"
+local CHANNEL_LEGACY = "WGA公益"
 local HEARTBEAT = 30
 local OFFLINE_AFTER = 120
 
@@ -21,6 +22,7 @@ local durations = {} -- service -> { seconds, ... }
 local eventFrame
 local ticker
 local lastBeat = 0
+local WHO_COOLDOWN = 6
 local whoState = {
   busy = false,
   gen = 0,
@@ -30,6 +32,7 @@ local whoState = {
   total = 0,
   asked = {},
   status = "",
+  nextWhoAt = 0,
 }
 local whoHostsHeld = {}
 local whoHostHooked = {}
@@ -47,6 +50,7 @@ local GUILD_SCOPE = false
 local ADDON_LIMIT = 255
 local NOTE_BYTES = 90
 local LAYER_WHISPER = "我想请你邀请我，方便切到你所在的位面。"
+local QUEST_WHISPER = "我也在{区域},要不要一起做任务: {任务}"
 
 local function playerClass()
   local _, classFile = UnitClass("player")
@@ -67,8 +71,24 @@ local function charKey()
   return string.lower(name .. "@" .. realm)
 end
 
+local function isSecret(v)
+  if v == nil then return false end
+  if type(issecretvalue) == "function" then
+    local ok, yes = pcall(issecretvalue, v)
+    if ok and yes then return true end
+  end
+  if type(canaccessvalue) == "function" then
+    local ok, yes = pcall(canaccessvalue, v)
+    if ok and not yes then return true end
+  end
+  return false
+end
+
 local function trim(s)
-  return (tostring(s or ""):match("^%s*(.-)%s*$")) or ""
+  if isSecret(s) then return "" end
+  local ok, text = pcall(tostring, s or "")
+  if not ok or isSecret(text) then return "" end
+  return (text:match("^%s*(.-)%s*$")) or ""
 end
 
 local function normalize(c)
@@ -83,11 +103,15 @@ local function normalize(c)
   if c.scope ~= "guild" and c.scope ~= "all" then c.scope = "all" end
   if c.public_duty == nil then c.public_duty = false end
   if c.show_overlay == nil then c.show_overlay = true end
-  if type(c.syntax) ~= "string" or c.syntax == "" then c.syntax = "公益" end
+  if type(c.syntax) ~= "string" or c.syntax == "" or c.syntax == "公益" then c.syntax = "服务" end
   if type(c.note) ~= "string" then c.note = "" end
   if type(c.layer_whisper) ~= "string" or trim(c.layer_whisper) == "" then
     c.layer_whisper = LAYER_WHISPER
   end
+  if type(c.quest_whisper) ~= "string" or trim(c.quest_whisper) == "" then
+    c.quest_whisper = QUEST_WHISPER
+  end
+  c.quest_id = tonumber(c.quest_id) or 0
   if type(c.overlay) ~= "table" then c.overlay = {} end
   return c
 end
@@ -98,7 +122,7 @@ local function db()
   local key = charKey()
   local c = WGADB.charity_chars[key]
   if type(c) ~= "table" then
-    -- 旧版公益设置是账号共用的，只迁给升级后第一个登录的角色
+    -- 旧版服务设置是账号共用的，只迁给升级后第一个登录的角色
     if type(WGADB.charity) == "table" and not WGADB.charity_migrated then
       c = WGADB.charity
       WGADB.charity_migrated = true
@@ -131,6 +155,18 @@ local function zoneName()
   end
   if GetZoneText then return GetZoneText() or "" end
   return ""
+end
+
+local function whoMaxLevel()
+  if type(GetMaxPlayerLevel) == "function" then
+    local ok, n = pcall(GetMaxPlayerLevel)
+    n = ok and tonumber(n) or nil
+    if n and n > 0 then return n end
+  end
+  if type(MAX_PLAYER_LEVEL) == "number" and MAX_PLAYER_LEVEL > 0 then
+    return MAX_PLAYER_LEVEL
+  end
+  return 60
 end
 
 local function inGuildName(name)
@@ -203,14 +239,16 @@ local function findChannelId(want)
 end
 
 function WGA.CharityJoinChannel()
-  if WGA.JoinChatChannel then
-    return WGA.JoinChatChannel(CHANNEL)
+  if not WGA.JoinChatChannel then
+    return false, "no_join"
   end
-  return false, "no_join"
+  local ok, reason = WGA.JoinChatChannel(CHANNEL)
+  pcall(WGA.JoinChatChannel, CHANNEL_LEGACY)
+  return ok, reason
 end
 
-local function sendAddon(msg)
-  local _, id = findChannelId(CHANNEL)
+local function sendAddonTo(channel, msg)
+  local _, id = findChannelId(channel)
   if not id then return false end
   if C_ChatInfo and C_ChatInfo.SendAddonMessage then
     local ok = pcall(C_ChatInfo.SendAddonMessage, PREFIX, msg, "CHANNEL", id)
@@ -221,6 +259,12 @@ local function sendAddon(msg)
     return ok
   end
   return false
+end
+
+local function sendAddon(msg)
+  local sent = sendAddonTo(CHANNEL, msg)
+  local legacy = sendAddonTo(CHANNEL_LEGACY, msg)
+  return sent or legacy
 end
 
 local function offeredServices()
@@ -366,7 +410,7 @@ end
 
 local function enqueue(name, service)
   if not serviceOn(service) then
-    whisper(name, "这项公益现在没有开放。")
+    whisper(name, "这项服务现在没有开放。")
     return
   end
   if service == "layer" and WGA.CharityLayerBlocked and WGA.CharityLayerBlocked() then
@@ -374,7 +418,7 @@ local function enqueue(name, service)
     return
   end
   if not allowedRequester(name) then
-    whisper(name, "这项公益目前只对本会开放。")
+    whisper(name, "这项服务目前只对本会开放。")
     return
   end
   local idx = queueIndex(name)
@@ -535,6 +579,206 @@ function WGA.CharityRequestLayer(name)
   whisper(name, WGA.CharityLayerWhisper())
 end
 
+local function playerMapXY(mapID)
+  if not (mapID and C_Map and C_Map.GetPlayerMapPosition) then return nil end
+  local ok, pos = pcall(C_Map.GetPlayerMapPosition, mapID, "player")
+  if not ok or not pos then return nil end
+  if pos.GetXY then
+    local x, y = pos:GetXY()
+    return tonumber(x), tonumber(y)
+  end
+  return tonumber(pos.x), tonumber(pos.y)
+end
+
+local function mapDistanceYards(mapID, x, y)
+  local px, py = playerMapXY(mapID)
+  x, y = tonumber(x), tonumber(y)
+  if not (px and py and x and y) then return nil end
+  local dx, dy = x - px, y - py
+  if C_Map and C_Map.GetMapWorldSize then
+    local ok, width, height = pcall(C_Map.GetMapWorldSize, mapID)
+    width, height = tonumber(width), tonumber(height)
+    if ok and width and height and width > 0 and height > 0 then
+      dx, dy = dx * width, dy * height
+      return math.sqrt(dx * dx + dy * dy)
+    end
+  end
+  return math.sqrt(dx * dx + dy * dy)
+end
+
+local function questDistance(questID)
+  questID = tonumber(questID) or 0
+  if questID <= 0 then return nil, nil end
+  local getter = (C_QuestLog and C_QuestLog.GetDistanceSqToQuest) or GetDistanceSqToQuest
+  if type(getter) == "function" then
+    local ok, distSq, onContinent = pcall(getter, questID)
+    distSq = tonumber(distSq)
+    if ok and distSq and distSq >= 0 then
+      if onContinent == false then return math.sqrt(distSq), false end
+      return math.sqrt(distSq), true
+    end
+  end
+  if C_QuestLog and C_QuestLog.GetNextWaypoint then
+    local ok, mapID, x, y = pcall(C_QuestLog.GetNextWaypoint, questID)
+    mapID = tonumber(mapID)
+    if ok and mapID and mapID > 0 then
+      local playerMap = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+      local yards = mapDistanceYards(mapID, x, y)
+      if yards then
+        return yards, (not playerMap) or playerMap == mapID
+      end
+    end
+  end
+  if type(QuestPOIGetIconInfo) == "function" then
+    local ok, _, qx, qy = pcall(QuestPOIGetIconInfo, questID)
+    if ok and tonumber(qx) and tonumber(qy) then
+      local mapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+      local yards = mapID and mapDistanceYards(mapID, qx, qy)
+      if yards then return yards, true end
+      if GetPlayerMapPosition then
+        local px, py = GetPlayerMapPosition("player")
+        px, py = tonumber(px), tonumber(py)
+        if px and py then
+          local dx, dy = qx - px, qy - py
+          return math.sqrt(dx * dx + dy * dy), true
+        end
+      end
+    end
+  end
+  return nil, nil
+end
+
+local function sortQuestsByDistance(list)
+  local hasNative = (C_QuestLog and C_QuestLog.GetDistanceSqToQuest) or GetDistanceSqToQuest
+  if not hasNative and QuestMapUpdateAllQuests then
+    pcall(QuestMapUpdateAllQuests)
+  end
+  for i, q in ipairs(list) do
+    q.order = i
+    q.distance, q.onContinent = questDistance(q.id)
+  end
+  table.sort(list, function(a, b)
+    local aNear = a.distance ~= nil and a.onContinent ~= false
+    local bNear = b.distance ~= nil and b.onContinent ~= false
+    if aNear ~= bNear then return aNear end
+    if aNear and bNear and a.distance ~= b.distance then
+      return a.distance < b.distance
+    end
+    if (a.onContinent == false) ~= (b.onContinent == false) then
+      return a.onContinent ~= false
+    end
+    return (a.order or 0) < (b.order or 0)
+  end)
+  return list
+end
+
+function WGA.CharityQuestList()
+  local list = {}
+  if C_QuestLog and C_QuestLog.GetNumQuestLogEntries then
+    local num = C_QuestLog.GetNumQuestLogEntries() or 0
+    for i = 1, num do
+      local info = C_QuestLog.GetInfo and C_QuestLog.GetInfo(i)
+      if info and not info.isHeader and info.questID and info.questID > 0 then
+        local title = trim(info.title)
+        if title ~= "" then
+          list[#list + 1] = { id = info.questID, title = title }
+        end
+      end
+    end
+    return sortQuestsByDistance(list)
+  end
+  if not GetNumQuestLogEntries or not GetQuestLogTitle then return list end
+  local num = GetNumQuestLogEntries() or 0
+  for i = 1, num do
+    local title, _, _, isHeader, _, _, _, questID = GetQuestLogTitle(i)
+    if not isHeader then
+      title = trim(title)
+      questID = tonumber(questID) or 0
+      if title ~= "" and questID > 0 then
+        list[#list + 1] = { id = questID, title = title }
+      end
+    end
+  end
+  return sortQuestsByDistance(list)
+end
+
+function WGA.CharityQuestRowLabel(q)
+  if type(q) ~= "table" then return "" end
+  local title = tostring(q.title or "")
+  if q.distance then
+    local d = math.floor(q.distance + 0.5)
+    if d >= 1000 then
+      return title .. "  " .. string.format("%.1f千码", d / 1000)
+    end
+    return title .. "  " .. tostring(d) .. "码"
+  end
+  if q.onContinent == false then
+    return title .. "  其他大陆"
+  end
+  return title
+end
+
+function WGA.CharityQuestWhisper()
+  local text = trim(db().quest_whisper)
+  if text == "" then return QUEST_WHISPER end
+  return text
+end
+
+function WGA.CharitySetQuestWhisper(text)
+  local c = db()
+  text = trim(text):gsub("[\r\n]", " ")
+  if text == "" then text = QUEST_WHISPER end
+  text = clipUtf8(text, 255)
+  c.quest_whisper = text
+  return text
+end
+
+function WGA.CharityQuestId()
+  return tonumber(db().quest_id) or 0
+end
+
+function WGA.CharitySetQuestId(id)
+  local c = db()
+  c.quest_id = tonumber(id) or 0
+  return c.quest_id
+end
+
+function WGA.CharitySelectedQuest()
+  local want = WGA.CharityQuestId()
+  if want <= 0 then return nil end
+  for _, q in ipairs(WGA.CharityQuestList()) do
+    if q.id == want then return q end
+  end
+  return nil
+end
+
+local function questPlaceName()
+  local queried = trim(whoState.queryName or "")
+  if queried ~= "" then return queried end
+  local zone = zoneName()
+  if zone == "" and GetZoneText then zone = trim(GetZoneText()) end
+  return zone
+end
+
+function WGA.CharityQuestMessage()
+  local quest = WGA.CharitySelectedQuest()
+  local title = quest and quest.title or ""
+  local zone = questPlaceName()
+  local text = WGA.CharityQuestWhisper()
+  local zoneText = zone ~= "" and zone or "这里"
+  local questText = title ~= "" and title or "任务"
+  text = text:gsub("{区域}", function() return zoneText end)
+  text = text:gsub("{任务}", function() return questText end)
+  return clipUtf8(text, 255)
+end
+
+function WGA.CharityRequestQuest(name)
+  if not name or name == "" then return false end
+  if not WGA.CharitySelectedQuest() then return false end
+  whisper(name, WGA.CharityQuestMessage())
+  return true
+end
+
 local function peerHasService(peer, service)
   if not service or service == "" or service == "all" or service == "guild" then return true end
   local csv = "," .. tostring(peer.services or "") .. ","
@@ -593,8 +837,12 @@ local function onWhisper(text, author)
   text = trim(text)
   author = trim(author)
   if text == "" or author == "" then return end
-  local syntax = c.syntax or "公益"
-  if text:sub(1, #syntax) ~= syntax and not text:find(syntax, 1, true) then
+  local syntax = c.syntax or "服务"
+  local hit = text:sub(1, #syntax) == syntax or text:find(syntax, 1, true)
+  if not hit and syntax == "服务" then
+    hit = text:sub(1, #"公益") == "公益" or text:find("公益", 1, true)
+  end
+  if not hit then
     -- 也接受直接说服务名，但必须带语法前缀，避免误收普通密语
     return
   end
@@ -630,11 +878,61 @@ local function joinName(first, second)
   return bareName(first)
 end
 
+local function readablePart(v)
+  if v == nil or isSecret(v) then return "" end
+  return trim(v)
+end
+
+local function stripColors(text)
+  text = trim(text)
+  if text == "" then return "" end
+  text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+  return trim(text)
+end
+
+local function nameFromGuid(unit)
+  if type(UnitGUID) ~= "function" or type(UnitNameFromGUID) ~= "function" then return "" end
+  local ok, guid = pcall(UnitGUID, unit)
+  if not ok or type(guid) ~= "string" or guid == "" or isSecret(guid) then return "" end
+  local okName, first, second = pcall(UnitNameFromGUID, guid)
+  if not okName then return "" end
+  return joinName(readablePart(first), readablePart(second))
+end
+
+local function nameFromPlate(unit)
+  if not (C_NamePlate and type(C_NamePlate.GetNamePlateForUnit) == "function") then return "" end
+  local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, unit)
+  if not ok or plate == nil then return "" end
+  local okText, text = pcall(function()
+    local unitFrame = plate.UnitFrame
+    local font = unitFrame and (unitFrame.name or unitFrame.Name or unitFrame.unitName)
+    if font and font.GetText then return font:GetText() end
+    if plate.name and plate.name.GetText then return plate.name:GetText() end
+    return nil
+  end)
+  if not okText or isSecret(text) then return "" end
+  return bareName(stripColors(text))
+end
+
 local function unitFullName(unit)
-  if type(unit) ~= "string" or unit == "" or type(UnitName) ~= "function" then return "" end
-  local ok, first, second = pcall(UnitName, unit)
-  if not ok then return "" end
-  return joinName(first, second)
+  if type(unit) ~= "string" or unit == "" then return "" end
+  if type(UnitFullName) == "function" then
+    local ok, first, second = pcall(UnitFullName, unit)
+    if ok then
+      local name = joinName(readablePart(first), readablePart(second))
+      if name ~= "" then return name end
+    end
+  end
+  if type(UnitName) == "function" then
+    local ok, first, second = pcall(UnitName, unit)
+    if ok then
+      local name = joinName(readablePart(first), readablePart(second))
+      if name ~= "" then return name end
+    end
+  end
+  local fromGuid = nameFromGuid(unit)
+  if fromGuid ~= "" then return fromGuid end
+  return nameFromPlate(unit)
 end
 
 local function samePerson(a, b)
@@ -677,15 +975,18 @@ local function whoInfo(index)
   if C_FriendList and type(C_FriendList.GetWhoInfo) == "function" then
     local ok, info = pcall(C_FriendList.GetWhoInfo, index)
     if ok and type(info) == "table" then
+      local level = info.level
+      if isSecret(level) then level = nil end
       return joinName(info.fullName or info.name, info.surname or info.lastName),
         trim(info.area),
         trim(info.classStr or info.className),
-        tonumber(info.level)
+        tonumber(level)
     end
   end
   if type(GetWhoInfo) == "function" then
     local ok, fullName, _, level, _, className, area = pcall(GetWhoInfo, index)
     if ok then
+      if isSecret(level) then level = nil end
       return joinName(fullName), trim(area), trim(className), tonumber(level)
     end
   end
@@ -785,38 +1086,86 @@ local function noteWhoZone()
     whoState.shown = 0
     whoState.total = 0
     whoState.zone = ""
+    whoState.queryName = ""
     clearWhoMarks()
-    whoState.status = "已换区域，请重新查询本区。"
+    whoState.status = "已换区域，请重新点区域按钮查询。"
     releaseWhoHosts()
     return true
   end
   return false
 end
 
-local function visibleNames()
-  local seen = {}
-  local function add(unit)
-    if type(UnitExists) == "function" and not UnitExists(unit) then return end
-    if type(UnitIsPlayer) == "function" and not UnitIsPlayer(unit) then return end
-    if type(UnitIsVisible) == "function" and not UnitIsVisible(unit) then return end
-    local name = unitFullName(unit)
-    if name ~= "" then seen[string.lower(name)] = true end
+local function plateUnitToken(plate)
+  if plate == nil then return nil end
+  local ok, token = pcall(function()
+    local found = plate.unitToken or plate.namePlateUnitToken
+    if type(found) ~= "string" or found == "" then
+      local unitFrame = plate.UnitFrame
+      found = unitFrame and (unitFrame.unit or unitFrame.unitToken)
+    end
+    return found
+  end)
+  if ok and type(token) == "string" and token ~= "" and not isSecret(token) then
+    return token
   end
-  add("target")
-  add("mouseover")
-  add("focus")
-  for i = 1, 4 do add("party" .. i) end
-  for i = 1, 40 do add("raid" .. i) end
+  return nil
+end
+
+local PLAYER_CLASS = {
+  WARRIOR = true, PALADIN = true, HUNTER = true, ROGUE = true, PRIEST = true,
+  SHAMAN = true, MAGE = true, WARLOCK = true, DRUID = true,
+}
+
+local function unitLooksLikePlayer(unit)
+  if type(UnitClass) ~= "function" then return false end
+  local ok, _, classFile = pcall(UnitClass, unit)
+  return ok and type(classFile) == "string" and not isSecret(classFile) and PLAYER_CLASS[classFile] == true
+end
+
+local function eachVisibleUnit(callback)
+  local function consider(unit)
+    if type(unit) ~= "string" or unit == "" then return end
+    if type(UnitExists) == "function" then
+      local ok, exists = pcall(UnitExists, unit)
+      if ok and not isSecret(exists) and not exists then return end
+    end
+    local isPlayer = false
+    if type(UnitIsPlayer) == "function" then
+      local ok, value = pcall(UnitIsPlayer, unit)
+      if ok and not isSecret(value) then
+        isPlayer = value and true or false
+      else
+        isPlayer = unitLooksLikePlayer(unit)
+      end
+    else
+      isPlayer = unitLooksLikePlayer(unit)
+    end
+    if not isPlayer then return end
+    callback(unit)
+  end
+  consider("target")
+  consider("mouseover")
+  consider("focus")
+  for i = 1, 4 do consider("party" .. i) end
+  for i = 1, 40 do consider("raid" .. i) end
+  for i = 1, 40 do consider("nameplate" .. i) end
   if C_NamePlate and type(C_NamePlate.GetNamePlates) == "function" then
     local ok, plates = pcall(C_NamePlate.GetNamePlates)
     if ok and type(plates) == "table" then
-      for i = 1, #plates do
-        local plate = plates[i]
-        local token = plate and (plate.namePlateUnitToken or (plate.UnitFrame and plate.UnitFrame.unit))
-        if type(token) == "string" then add(token) end
+      for _, plate in pairs(plates) do
+        local token = plateUnitToken(plate)
+        if token then consider(token) end
       end
     end
   end
+end
+
+local function visibleNames()
+  local seen = {}
+  eachVisibleUnit(function(unit)
+    local name = unitFullName(unit)
+    if name ~= "" then seen[string.lower(name)] = true end
+  end)
   return seen
 end
 
@@ -854,6 +1203,7 @@ local function finishWhoQuery(gen)
         name = fullName,
         key = string.lower(fullName),
         zone = area,
+        parent = whoState.zone,
         className = className,
         level = level,
       }
@@ -867,13 +1217,14 @@ local function finishWhoQuery(gen)
   whoState.shown = #rows
   whoState.total = total or shown
   if whoState.total < #rows then whoState.total = #rows end
-  local bits = { whoState.zone .. "：显示 " .. tostring(#rows) .. " 人" }
+  local bits = { (whoState.queryName or whoState.zone) .. "：显示 " .. tostring(#rows) .. " 人" }
   if (total or 0) > shown then
     bits[#bits + 1] = "本区共 " .. tostring(total) .. " 人"
   end
+  bits[#bits + 1] = "查询 1-" .. tostring(whoMaxLevel()) .. " 级"
   bits[#bits + 1] = "本区查询最多显示 50 人"
   if #rows == 0 then
-    whoState.status = whoState.zone .. "：没有查到其他玩家。本区查询最多显示 50 人。"
+    whoState.status = (whoState.queryName or whoState.zone) .. "：没有查到其他玩家。查询 1-" .. tostring(whoMaxLevel()) .. " 级，本区查询最多显示 50 人。"
   else
     whoState.status = table.concat(bits, "，") .. "。"
   end
@@ -894,7 +1245,7 @@ local function scheduleWhoRead(gen, delay)
         whoState.rows = {}
         whoState.shown = 0
         whoState.total = 0
-        whoState.status = "查询没有返回结果，请再点一次「查询本区」。"
+        whoState.status = "查询没有返回结果，请冷却后再点区域按钮。"
         releaseWhoHosts()
         refreshWhoPanel()
       end
@@ -908,25 +1259,79 @@ function WGA.CharityWhoBusy()
   return whoState.busy and true or false
 end
 
+function WGA.CharityWhoCooldown()
+  local t = (GetTime and GetTime()) or 0
+  local wait = (whoState.nextWhoAt or 0) - t
+  if wait < 0 then wait = 0 end
+  if WGA.ChatWhoCooldown then
+    local chatWait = tonumber(WGA.ChatWhoCooldown()) or 0
+    if chatWait > wait then wait = chatWait end
+  end
+  return wait
+end
+
 function WGA.CharityWhoStatus()
   noteWhoZone()
   return whoState.status or ""
+end
+
+local function unitClassName(unit)
+  if type(UnitClass) ~= "function" then return "" end
+  local ok, className = pcall(UnitClass, unit)
+  if ok and type(className) == "string" and not isSecret(className) then return trim(className) end
+  return ""
+end
+
+local function unitLevelOf(unit)
+  if type(UnitLevel) ~= "function" then return nil end
+  local ok, level = pcall(UnitLevel, unit)
+  if ok and not isSecret(level) then return tonumber(level) end
+  return nil
+end
+
+local function eachVisiblePlayer(callback)
+  eachVisibleUnit(callback)
 end
 
 function WGA.CharityWhoRows()
   if noteWhoZone() then return whoState.rows end
   local seen = visibleNames()
   local rows = {}
+  local have = {}
   for _, row in ipairs(whoState.rows) do
+    have[row.key] = true
     rows[#rows + 1] = {
       name = row.name,
       zone = row.zone,
+      parent = row.parent or whoState.zone,
       className = row.className,
       level = row.level,
       nearby = nameVisible(seen, row.name),
       asked = whoState.asked[row.key] and true or false,
       note = peerNoteFor(row.name),
     }
+  end
+  if whoState.zone ~= "" then
+    local selfName = unitFullName("player")
+    if selfName == "" then selfName = playerName() end
+    local zone = whoState.queryName or whoState.zone
+    eachVisiblePlayer(function(unit)
+      local fullName = unitFullName(unit)
+      if fullName == "" or samePerson(fullName, selfName) then return end
+      local key = string.lower(fullName)
+      if have[key] then return end
+      have[key] = true
+      rows[#rows + 1] = {
+        name = fullName,
+        zone = zone,
+        parent = whoState.zone,
+        className = unitClassName(unit),
+        level = unitLevelOf(unit),
+        nearby = true,
+        asked = whoState.asked[key] and true or false,
+        note = peerNoteFor(fullName),
+      }
+    end)
   end
   table.sort(rows, function(a, b)
     if a.nearby ~= b.nearby then return not a.nearby end
@@ -941,10 +1346,10 @@ function WGA.CharityMarkWhoAsked(name)
   whoState.asked[string.lower(name)] = true
 end
 
-function WGA.CharityQueryZone()
+function WGA.CharityQueryZone(filterZone)
   -- SendWho 只能在点击当下调用，打开页面或计时器里不能查
   if inInstance() then
-    whoState.status = "副本内不能查询本区玩家。"
+    whoState.status = "副本内不能查询区域玩家。"
     refreshWhoPanel()
     return false
   end
@@ -954,8 +1359,10 @@ function WGA.CharityQueryZone()
     refreshWhoPanel()
     return false
   end
+  filterZone = trim(filterZone)
+  if filterZone == "" then filterZone = zone end
   if WGA.ChatWhoBusy and WGA.ChatWhoBusy() then
-    whoState.status = "聊天正在查询玩家，请稍后再点「查询本区」。"
+    whoState.status = "聊天正在查询玩家，请稍后再点区域按钮。"
     refreshWhoPanel()
     return false
   end
@@ -964,21 +1371,30 @@ function WGA.CharityQueryZone()
     refreshWhoPanel()
     return false
   end
+  local cool = WGA.CharityWhoCooldown and WGA.CharityWhoCooldown() or 0
+  if cool > 0 then
+    whoState.status = "查询冷却中，请稍后再点区域按钮。"
+    refreshWhoPanel()
+    return false
+  end
   zone = zone:gsub('"', "")
+  filterZone = filterZone:gsub('"', "")
   whoState.gen = (whoState.gen or 0) + 1
   local gen = whoState.gen
   whoState.zone = zone
+  whoState.queryName = filterZone
   whoState.rows = {}
   whoState.shown = 0
   whoState.total = 0
   clearWhoMarks()
-  whoState.status = "正在查询 " .. zone .. "…"
+  whoState.status = "正在查询 " .. filterZone .. "…"
   whoState.busy = true
   -- 结果少于 4 条时，默认可能只进系统消息，不触发 WHO_LIST_UPDATE
   -- Forever 的查询结果由寻求组队的查询页接收，收到后会打开该窗口
   setWhoToUi(true)
   holdWhoHosts()
-  local filter = 'z-"' .. zone .. '"'
+  -- 只写区域时，客户端可能只查接近自己等级的人。60 级去查就会漏掉 40 级玩家。
+  local filter = 'z-"' .. filterZone .. '" 1-' .. tostring(whoMaxLevel())
   local sent = false
   if C_FriendList and type(C_FriendList.SendWho) == "function" then
     local ok = pcall(C_FriendList.SendWho, filter)
@@ -993,6 +1409,12 @@ function WGA.CharityQueryZone()
     releaseWhoHosts()
     refreshWhoPanel()
     return false
+  end
+  whoState.nextWhoAt = ((GetTime and GetTime()) or 0) + WHO_COOLDOWN
+  if C_Timer and C_Timer.After then
+    C_Timer.After(WHO_COOLDOWN, function()
+      if WGA.RefreshCharityPanel then pcall(WGA.RefreshCharityPanel) end
+    end)
   end
   scheduleWhoRead(gen, 1)
   refreshWhoPanel()
@@ -1019,7 +1441,11 @@ function WGA.InitCharity()
   eventFrame:RegisterEvent("WHO_LIST_UPDATE")
   eventFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
   eventFrame:RegisterEvent("ZONE_CHANGED")
+  eventFrame:RegisterEvent("QUEST_LOG_UPDATE")
   eventFrame:RegisterEvent("ADDON_LOADED")
+  eventFrame:RegisterEvent("PLAYER_TARGET_CHANGED")
+  eventFrame:RegisterEvent("NAME_PLATE_UNIT_ADDED")
+  eventFrame:RegisterEvent("NAME_PLATE_UNIT_REMOVED")
   eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4)
     if event == "CHAT_MSG_WHISPER" then
       pcall(onWhisper, arg1, arg2)
@@ -1029,6 +1455,11 @@ function WGA.InitCharity()
       pcall(onWhoList)
     elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED" then
       if noteWhoZone() then refreshWhoPanel() end
+    elseif event == "QUEST_LOG_UPDATE" then
+      if WGA.RefreshCharityPanel then pcall(WGA.RefreshCharityPanel) end
+    elseif event == "PLAYER_TARGET_CHANGED" or event == "NAME_PLATE_UNIT_ADDED"
+      or event == "NAME_PLATE_UNIT_REMOVED" then
+      if whoState.zone ~= "" and WGA.RefreshCharityPanel then pcall(WGA.RefreshCharityPanel) end
     elseif event == "ADDON_LOADED" then
       if whoState.busy then holdWhoHosts() end
     end

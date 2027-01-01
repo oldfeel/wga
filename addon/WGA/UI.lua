@@ -148,7 +148,7 @@ local function ensureMinimapMenu()
     end }
   end
   if not WGA.ModuleOn or WGA.ModuleOn("charity") then
-    items[#items + 1] = { label = "公益设置", run = function()
+    items[#items + 1] = { label = "服务设置", run = function()
       if WGA.OpenCharitySettings then WGA.OpenCharitySettings() end
     end }
   end
@@ -383,16 +383,14 @@ local function refreshConfig()
   if p.bagUpgradeCheck and WGA.BagUpgradeOn then
     p.bagUpgradeCheck:SetChecked(WGA.BagUpgradeOn() and true or false)
   end
+  if p.bagSellMarkCheck and WGA.BagSellMarkOn then
+    p.bagSellMarkCheck:SetChecked(WGA.BagSellMarkOn() and true or false)
+  end
   if p.mouseTipCheck and WGA.MouseTipOn then
     p.mouseTipCheck:SetChecked(WGA.MouseTipOn() and true or false)
   end
   if p.comprehendCheck and WGA.ComprehendOn then
     p.comprehendCheck:SetChecked(WGA.ComprehendOn() and true or false)
-  end
-  if p.shoutCheck then
-    local on = true
-    if WGA.BattleShoutOn then on = WGA.BattleShoutOn() and true or false end
-    p.shoutCheck:SetChecked(on)
   end
   if WGA.RefreshUpgradeRuleSettings then WGA.RefreshUpgradeRuleSettings() end
   if p.skinButtons then
@@ -550,7 +548,7 @@ local SETTINGS_GROUPS = {
   { id = "general", label = "通用" },
   { id = "about", label = "关于" },
   { id = "lfg", label = "寻求组队" },
-  { id = "charity", label = "公益" },
+  { id = "charity", label = "服务" },
   { id = "chars", label = "角色" },
   { id = "orders", label = "订单" },
   { id = "chat", label = "聊天" },
@@ -774,11 +772,11 @@ function WGA.MountSettingsPanel(parent)
   if guildHint.SetWordWrap then guildHint:SetWordWrap(true) end
 
   local charitySettings = makePage("charity")
-  pageTitle(charitySettings, "公益")
+  pageTitle(charitySettings, "服务")
   if WGA.MountCharitySettings then
     WGA.MountCharitySettings(charitySettings)
   else
-    local fs = Widgets:Text(charitySettings, "body", "公益模块未加载", "muted")
+    local fs = Widgets:Text(charitySettings, "body", "服务模块未加载", "muted")
     fs:SetPoint("TOPLEFT", 0, -36)
   end
 
@@ -969,13 +967,20 @@ function WGA.MountSettingsPanel(parent)
       "默认关闭。要先打开自动修理。打开后，公会银行允许修理时先用公会资金；公会修不完或不能修时，再用自己的金币修完剩下的。" },
     { "sell_gray", "自动售卖灰色垃圾",
       "默认关闭。和商人对话时，自动卖出背包里的灰色物品。只卖商人肯收、并且不是任务物品的灰色垃圾。白色和其他品质不会卖。结束后聊天框会列出件数和收入。" },
+    { "bag_sell_mark", "背包显示卖店标识",
+      "默认开启。背包左下角显示「卖」：灰色垃圾在没有拍卖价时也会标。其他物品要有拍卖价，并且扣掉 5% 手续费和大约 5% 保管费后，不高于卖店价才标。可提升的装备和任务物品不标。拍卖价来自 Auctionator 已扫描的记录。" },
   }
   for i = 1, #merchantRows do
     local spec = merchantRows[i]
     local row = Widgets:Check(merchantPage, spec[2])
     row:SetPoint("TOPLEFT", 0, -36 - (i - 1) * 28)
     row:SetOnClick(function(self)
-      if WGA.SetMerchant then WGA.SetMerchant(spec[1], self:GetChecked() and true or false) end
+      local on = self:GetChecked() and true or false
+      if spec[1] == "bag_sell_mark" then
+        if WGA.SetBagSellMark then WGA.SetBagSellMark(on) end
+      elseif WGA.SetMerchant then
+        WGA.SetMerchant(spec[1], on)
+      end
       refreshConfig()
     end)
     bindCheckTip(row, spec[2], spec[3])
@@ -994,6 +999,18 @@ function WGA.MountSettingsPanel(parent)
     bagUpgradeRow:SetChecked(WGA.BagUpgradeOn() and true or false)
   end
   p.bagUpgradeCheck = bagUpgradeRow
+  local bagSellRow = Widgets:Check(bagPage, "显示卖店标识")
+  bagSellRow:SetPoint("TOPLEFT", 0, -36)
+  bagSellRow:SetOnClick(function(self)
+    if WGA.SetBagSellMark then WGA.SetBagSellMark(self:GetChecked() and true or false) end
+    refreshConfig()
+  end)
+  bindCheckTip(bagSellRow, "显示卖店标识",
+    "默认开启。背包左下角显示「卖」。灰色垃圾没有拍卖价时也会标。其他物品要对照 Auctionator 的拍卖价：扣掉 5% 手续费和大约 5% 保管费后，不高于卖店价才标。可提升装备和任务物品不标。")
+  if WGA.BagSellMarkOn then
+    bagSellRow:SetChecked(WGA.BagSellMarkOn() and true or false)
+  end
+  p.bagSellMarkCheck = bagSellRow
 
   local mouseTipRow = Widgets:Check(tipPage, "鼠标提示")
   mouseTipRow:SetPoint("TOPLEFT", 0, -8)
@@ -1144,7 +1161,7 @@ function WGA.MountSettingsPanel(parent)
   pageSeparator(charPage, -198)
   pageSection(charPage, "天赋联动", -210)
   local swapIntro = Widgets:Text(charPage, "small",
-    "按当前角色分别保存。先在角色面板保存装备方案，再用 /冷却设置 保存冷却方案。", "muted")
+    "按当前角色分别保存。先在角色面板保存装备方案，再用 /冷却设置 保存冷却方案。战士还可以给每套天赋绑定姿态。", "muted")
   swapIntro:SetPoint("TOPLEFT", 0, -226)
   swapIntro:SetPoint("TOPRIGHT", 0, -226)
   swapIntro:SetJustifyH("LEFT")
@@ -1177,7 +1194,7 @@ function WGA.MountSettingsPanel(parent)
     end
   end)
   bindCheckTip(autoCdRow, "切换天赋时自动换冷却设置",
-    "默认开启。切换天赋后，换成该天赋绑定的冷却方案。需要先打开冷却管理器，并用 /冷却设置 保存方案。若屏幕上的冷却条没变，输入 /reload。")
+    "默认开启。切换天赋后，换成该天赋绑定的冷却方案。需要先打开冷却管理器，并用 /冷却设置 保存方案。切换后点头顶「点击重载冷却设置」，冷却条和时间才会一起更新。")
   p.talentSwapAutoCd = autoCdRow
 
   local reverseRow = Widgets:Check(charPage, "换装时自动切天赋和冷却设置")
@@ -1189,13 +1206,63 @@ function WGA.MountSettingsPanel(parent)
     end
   end)
   bindCheckTip(reverseRow, "换装时自动切天赋和冷却设置",
-    "默认关闭。打开后，换上一套只绑定了一套天赋的装备方案时，会切到该天赋并换冷却设置。两套天赋绑了同一装备方案时不切天赋。战斗中等到脱战再切。")
+    "默认关闭。打开后，换上一套只绑定了一套天赋的装备方案时，会切到该天赋并换冷却设置。战士若绑定了姿态，也会提示切到该姿态。两套天赋绑了同一装备方案时不切天赋。战斗中等到脱战再切。")
   p.talentSwapReverse = reverseRow
 
   local gearHead = Widgets:Text(charPage, "small", "装备方案", "muted")
   gearHead:SetPoint("TOPLEFT", 200, -358)
   local cdHead = Widgets:Text(charPage, "small", "冷却方案", "muted")
   cdHead:SetPoint("TOPLEFT", 392, -358)
+  local stanceHead = Widgets:Text(charPage, "small", "姿态", "muted")
+  stanceHead:SetPoint("TOPLEFT", 504, -358)
+  stanceHead:Hide()
+  p.talentSwapGearHead = gearHead
+  p.talentSwapCdHead = cdHead
+  p.talentSwapStanceHead = stanceHead
+
+  local SWAP_LABEL_W = 200
+  local SWAP_GAP = 8
+  local function layoutTalentSwapCols(stanceOn)
+    local pageW = charPage:GetWidth() or 0
+    if pageW < 80 then return end
+    local cols = stanceOn and 3 or 2
+    local avail = pageW - SWAP_LABEL_W
+    local colW = math.floor((avail - SWAP_GAP * (cols - 1)) / cols)
+    if colW < 80 then colW = 80 end
+    local xs = {
+      SWAP_LABEL_W,
+      SWAP_LABEL_W + colW + SWAP_GAP,
+      SWAP_LABEL_W + (colW + SWAP_GAP) * 2,
+    }
+    gearHead:ClearAllPoints()
+    gearHead:SetPoint("TOPLEFT", xs[1], -358)
+    cdHead:ClearAllPoints()
+    cdHead:SetPoint("TOPLEFT", xs[2], -358)
+    stanceHead:ClearAllPoints()
+    stanceHead:SetPoint("TOPLEFT", xs[3], -358)
+    for i = 1, 2 do
+      local row = p.talentSwapRows and p.talentSwapRows[i]
+      if row then
+        local y = (i == 1) and -380 or -410
+        if row.gear then
+          if row.gear.Resize then row.gear:Resize(colW) end
+          row.gear:ClearAllPoints()
+          row.gear:SetPoint("TOPLEFT", xs[1], y + 2)
+        end
+        if row.cd then
+          if row.cd.Resize then row.cd:Resize(colW) end
+          row.cd:ClearAllPoints()
+          row.cd:SetPoint("TOPLEFT", xs[2], y + 2)
+        end
+        if row.stance then
+          if row.stance.Resize then row.stance:Resize(colW) end
+          row.stance:ClearAllPoints()
+          row.stance:SetPoint("TOPLEFT", xs[3], y + 2)
+        end
+      end
+    end
+  end
+  p.layoutTalentSwapCols = layoutTalentSwapCols
 
   p.talentSwapRows = {}
   local function makeSwapRow(index, y)
@@ -1208,17 +1275,27 @@ function WGA.MountSettingsPanel(parent)
     row.gear:SetPoint("TOPLEFT", 200, y + 2)
     row.cd = Widgets:Dropdown(charPage, 180, 22)
     row.cd:SetPoint("TOPLEFT", 392, y + 2)
+    row.stance = Widgets:Dropdown(charPage, 180, 22)
+    row.stance:SetPoint("TOPLEFT", 504, y + 2)
+    row.stance:Hide()
     row.gear:SetOnChange(function(id)
       if WGA.TalentSwapSetGear then WGA.TalentSwapSetGear(index, id) end
     end)
     row.cd:SetOnChange(function(id)
       if WGA.TalentSwapSetCooldown then WGA.TalentSwapSetCooldown(index, id) end
     end)
+    row.stance:SetOnChange(function(id)
+      if WGA.TalentSwapSetStance then WGA.TalentSwapSetStance(index, id) end
+    end)
     p.talentSwapRows[index] = row
     return row
   end
   makeSwapRow(1, -380)
   makeSwapRow(2, -410)
+  charPage:HookScript("OnSizeChanged", function()
+    local stanceOn = WGA.TalentSwapUsesStance and WGA.TalentSwapUsesStance()
+    layoutTalentSwapCols(stanceOn)
+  end)
 
   local swapHint = Widgets:Text(charPage, "small", "", "muted")
   swapHint:SetPoint("TOPLEFT", 0, -442)
@@ -1271,10 +1348,18 @@ function WGA.MountSettingsPanel(parent)
     local groups = (WGA.TalentSwapGroupCount and WGA.TalentSwapGroupCount()) or 1
     local gearOpts = WGA.TalentSwapGearOptions and WGA.TalentSwapGearOptions() or { { id = "none", label = "不切换" } }
     local cdOpts = WGA.TalentSwapCooldownOptions and WGA.TalentSwapCooldownOptions() or { { id = "none", label = "不切换" } }
+    local stanceOn = WGA.TalentSwapUsesStance and WGA.TalentSwapUsesStance()
+    local stanceOpts = (stanceOn and WGA.TalentSwapStanceOptions and WGA.TalentSwapStanceOptions()) or { { id = "none", label = "不切换" } }
     local cdHint = WGA.TalentSwapCooldownHint and WGA.TalentSwapCooldownHint() or nil
     local cdOn = cdHint == nil
     if #gearOpts <= 1 then
       gearOpts = { { id = "none", label = "暂无装备方案" } }
+    end
+    if panel.talentSwapStanceHead then
+      if stanceOn then panel.talentSwapStanceHead:Show() else panel.talentSwapStanceHead:Hide() end
+    end
+    if panel.layoutTalentSwapCols then
+      panel.layoutTalentSwapCols(stanceOn)
     end
     for i = 1, 2 do
       local row = panel.talentSwapRows[i]
@@ -1293,16 +1378,33 @@ function WGA.MountSettingsPanel(parent)
           fillDrop(row.cd, cdOpts, cdVal, WGA.TalentSwapCooldownLabel and WGA.TalentSwapCooldownLabel(i))
           dropEnabled(row.gear, #gearOpts > 1 or gearVal ~= "none")
           dropEnabled(row.cd, cdOn)
+          if row.stance then
+            if stanceOn then
+              row.stance:Show()
+              local stanceVal = WGA.TalentSwapGetStance and WGA.TalentSwapGetStance(i) or "none"
+              fillDrop(row.stance, stanceOpts, stanceVal, WGA.TalentSwapStanceLabel and WGA.TalentSwapStanceLabel(i))
+              dropEnabled(row.stance, #stanceOpts > 1 or stanceVal ~= "none")
+            else
+              row.stance:Hide()
+            end
+          end
         else
           row.label:Hide()
           row.hint:Hide()
           row.gear:Hide()
           row.cd:Hide()
+          if row.stance then row.stance:Hide() end
         end
       end
     end
     if panel.talentSwapHint then
-      panel.talentSwapHint:SetText(cdHint or "")
+      local hint = cdHint or ""
+      if stanceOn then
+        local stanceHint = "战士切姿态需要点一次头顶的姿态图标，游戏不允许插件直接切姿态。右键拖动可以移动图标。"
+        hint = (hint ~= "" and (hint .. " ") or "") .. stanceHint
+      end
+      hint = (hint ~= "" and (hint .. " ") or "") .. "切换冷却设置后，点头顶按钮重载界面才会更新冷却条。"
+      panel.talentSwapHint:SetText(hint)
     end
   end
 
@@ -1338,17 +1440,6 @@ function WGA.MountSettingsPanel(parent)
     comprehendRow:SetChecked(WGA.ComprehendOn() and true or false)
   end
   p.comprehendCheck = comprehendRow
-  local shoutRow = Widgets:Check(classPage, "战斗怒吼监控")
-  shoutRow:SetPoint("TOPLEFT", 0, -84)
-  shoutRow:SetOnClick(function(self)
-    if WGA.EnsureModule then WGA.EnsureModule("class") end
-    if WGA.SetBattleShout then WGA.SetBattleShout(self:GetChecked() and true or false) end
-    refreshConfig()
-  end)
-  bindCheckTip(shoutRow, "战斗怒吼监控",
-    "默认开启。只对战士生效，战斗中在个人头像下方显示战斗怒吼剩余时间。非战斗时不显示。按住图标可以拖到别处，位置会记住。组队时如果能读到增益，会标出缺少战斗怒吼的人数。战斗中以自己的施法重新计时。关掉后不再显示。")
-  shoutRow:Hide()
-  p.shoutCheck = shoutRow
   local function showClassPlugin(id)
     local known = false
     for i = 1, #classTabs do
@@ -1358,12 +1449,8 @@ function WGA.MountSettingsPanel(parent)
     p.classPluginId = id
     classBar:SetSelected(id)
     comprehendRow:Hide()
-    shoutRow:Hide()
     if id == "MAGE" then
       comprehendRow:Show()
-      classEmpty:Hide()
-    elseif id == "WARRIOR" then
-      shoutRow:Show()
       classEmpty:Hide()
     else
       classEmpty:Show()

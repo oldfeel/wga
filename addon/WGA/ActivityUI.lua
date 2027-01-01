@@ -755,7 +755,7 @@ end
 
 C.MAIN_TABS = {
   { id = "lfg", label = "寻求组队" },
-  { id = "charity", label = "公益" },
+  { id = "charity", label = "服务" },
   { id = "chars", label = "角色" },
   { id = "orders", label = "订单" },
   { id = "chat", label = "聊天" },
@@ -5028,7 +5028,7 @@ function WGA.SetMainTab(tabId)
   if WGA.MainTabEnabled and not WGA.MainTabEnabled(tabId) then
     tabId = WGA.FirstMainTab and WGA.FirstMainTab() or "chars"
   end
-  -- 订单/角色/公益/公会只在大窗存在：小窗下先切回大窗，再进页签
+  -- 订单/角色/服务/公会只在大窗存在：小窗下先切回大窗，再进页签
   if compactWindow and (tabId == "orders" or tabId == "chars" or tabId == "charity" or tabId == "guild") then
     rememberWindowSize(f)
     compactWindow = false
@@ -5512,7 +5512,7 @@ createFrame = function()
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
     if compactWindow then
       GameTooltip:SetText("完整窗口", 1, 1, 1)
-      GameTooltip:AddLine("切换到完整窗口：寻求组队、公益、角色、订单、聊天、公会与设置。", 0.7, 0.75, 0.8, true)
+      GameTooltip:AddLine("切换到完整窗口：寻求组队、服务、角色、订单、聊天、公会与设置。", 0.7, 0.75, 0.8, true)
     else
       GameTooltip:SetText("寻求组队", 1, 1, 1)
       GameTooltip:AddLine("切换到小窗口：只保留寻求组队列表。", 0.7, 0.75, 0.8, true)

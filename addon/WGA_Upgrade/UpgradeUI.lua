@@ -46,11 +46,19 @@ local function slotLabel(key)
   return SLOT_LABEL[key] or key
 end
 
+local function slotOrder()
+  if WGA.UpgradeVisibleSlots then
+    local order = WGA.UpgradeVisibleSlots()
+    if type(order) == "table" and #order > 0 then return order end
+  end
+  return SLOT_ORDER
+end
+
 local RULE_LINES = {
   "按部件搜索拍卖行：仅可用装备，等级为当前等级减 10 至当前等级。",
   "护甲和武器按职业过滤。法师远程只看魔杖，双手单独列出。",
   "适配分按当前职业和专精给属性加权。权重|cffff3030可在设置-通用里修改|r。",
-  "提升 = 候选适配分减去当前穿着。双持时副手武器秒伤按一半计入，双手和双持按整套比较。",
+  "提升 = 候选适配分减去当前穿着。双持时副手武器秒伤按一半计入，双手和双持按整套比较。防战、防骑副手只比盾牌，也不比双手武器。",
   "数字前的 ≈ 表示估算。权重是近似值，触发效果和部分特效可能没有完全计入。",
   "只列出提升达到设置里最低分数的装备。背包里已有更好的同部位装备时，也不再列出。",
   "请在拍卖行装备提升窗口点击购买。",
@@ -818,7 +826,8 @@ local function paintDungeonSlotGroups(groups)
   for _, group in ipairs(groups or {}) do
     map[group.key] = group
   end
-  for i, key in ipairs(SLOT_ORDER) do
+  local order = slotOrder()
+  for i, key in ipairs(order) do
     local group = map[key] or { count = 0, max_gain = 0 }
     local count = tonumber(group.count) or 0
     local maxGain = tonumber(group.max_gain) or 0
@@ -860,7 +869,7 @@ local function paintDungeonSlotGroups(groups)
     end)
     line:Show()
   end
-  panel.slotList:SetContentHeight(math.max(40, #SLOT_ORDER * 24))
+  panel.slotList:SetContentHeight(math.max(40, #order * 24))
 end
 
 local function dungeonSlotHint(group)
@@ -924,8 +933,15 @@ local function paintDungeonBySlot()
   if WGA.UpgradeDungeonGroups then WGA.UpgradeDungeonGroups() end
   if WGA.UpgradeDungeonSlotScan then WGA.UpgradeDungeonSlotScan() end
   local groups = WGA.UpgradeDungeonSlotGroups and WGA.UpgradeDungeonSlotGroups() or {}
+  if selectedDungeonSlot == "TWOHAND" then
+    local keep = false
+    for _, key in ipairs(slotOrder()) do
+      if key == selectedDungeonSlot then keep = true break end
+    end
+    if not keep then selectedDungeonSlot = nil end
+  end
   if not selectedDungeonSlot then
-    selectedDungeonSlot = SLOT_ORDER[1]
+    selectedDungeonSlot = slotOrder()[1]
     for _, group in ipairs(groups) do
       if (tonumber(group.count) or 0) > 0 then
         selectedDungeonSlot = group.key
@@ -1093,7 +1109,8 @@ local function paintAhSlots(groups)
   panel.slotLines = panel.slotLines or {}
   for _, line in ipairs(panel.slotLines) do line:Hide() end
   local sideW = (panel.slotList.child and panel.slotList.child:GetWidth()) or (SLOT_SIDE_W - 16)
-  for i, key in ipairs(SLOT_ORDER) do
+  local order = slotOrder()
+  for i, key in ipairs(order) do
     local group = map[key]
     local count = group and (group.count or 0) or 0
     local line = panel.slotLines[i]
@@ -1130,7 +1147,7 @@ local function paintAhSlots(groups)
     end)
     line:Show()
   end
-  panel.slotList:SetContentHeight(math.max(40, #SLOT_ORDER * 24))
+  panel.slotList:SetContentHeight(math.max(40, #order * 24))
 end
 
 paintAhSlotsBody = function()
@@ -1140,8 +1157,15 @@ paintAhSlotsBody = function()
   local scanning = prog.state == "loading" or prog.state == "classify" or prog.state == "running"
   local groups = WGA.UpgradeAHGroups and WGA.UpgradeAHGroups() or {}
 
+  if selectedSlotKey == "TWOHAND" then
+    local keep = false
+    for _, key in ipairs(slotOrder()) do
+      if key == selectedSlotKey then keep = true break end
+    end
+    if not keep then selectedSlotKey = nil end
+  end
   if not selectedSlotKey then
-    selectedSlotKey = (groups[1] and groups[1].key) or SLOT_ORDER[1]
+    selectedSlotKey = (groups[1] and groups[1].key) or slotOrder()[1]
   end
   paintAhSlots(groups)
 

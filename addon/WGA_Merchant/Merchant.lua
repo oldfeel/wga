@@ -16,7 +16,10 @@ end
 
 function WGA.MerchantOn(key)
   local db = ensureDB()
-  if key == "repair" or key == "guild_repair" or key == "sell_gray" then
+  if key == "repair" or key == "guild_repair" or key == "sell_gray" or key == "bag_sell_mark" then
+    if key == "bag_sell_mark" then
+      if db.bag_sell_mark == nil then db.bag_sell_mark = true end
+    end
     return db[key] and true or false
   end
   return false
@@ -24,10 +27,13 @@ end
 
 function WGA.SetMerchant(key, on)
   local db = ensureDB()
-  if key ~= "repair" and key ~= "guild_repair" and key ~= "sell_gray" then
+  if key ~= "repair" and key ~= "guild_repair" and key ~= "sell_gray" and key ~= "bag_sell_mark" then
     return false
   end
   db[key] = on and true or false
+  if key == "bag_sell_mark" and WGA.RefreshBagSellMarks then
+    WGA.RefreshBagSellMarks()
+  end
   return db[key]
 end
 
