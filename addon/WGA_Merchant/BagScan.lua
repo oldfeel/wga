@@ -89,32 +89,11 @@ function S.ensureDB()
   if type(WGADB.merchant) ~= "table" then WGADB.merchant = {} end
   local db = WGADB.merchant
   if type(db.chars) ~= "table" then db.chars = {} end
-  if db.discard_silver == nil then db.discard_silver = 15 end
-  if db.sell_cat_marked == nil then db.sell_cat_marked = true end
-  if db.sell_cat_checked == nil then db.sell_cat_checked = true end
-  if db.de_cat_all == nil then db.de_cat_all = true end
-  if db.de_cat_checked == nil then db.de_cat_checked = true end
-  if db.discard_cat_rule == nil then db.discard_cat_rule = true end
-  if db.discard_cat_checked == nil then db.discard_cat_checked = true end
-  if db.buy_cat_bag == nil then db.buy_cat_bag = true end
-  if db.discard_auto == nil then db.discard_auto = false end
   return db
 end
 
 function S.discardTitle()
-  if S.catFlag("discard_auto", false) then return "自动丢弃" end
   return "一键丢弃"
-end
-
-function S.catFlag(key, defaultOn)
-  local db = S.ensureDB()
-  if db[key] == nil then return defaultOn and true or false end
-  return db[key] and true or false
-end
-
-function S.setCatFlag(key, on)
-  S.ensureDB()[key] = on and true or false
-  return S.catFlag(key, false)
 end
 
 function S.charDB()
@@ -145,17 +124,105 @@ function S.setChecked(kind, itemId, on)
   c[kind][itemId] = on and true or nil
 end
 
-function S.discardSilver()
-  local n = tonumber(S.ensureDB().discard_silver) or 15
-  if n < 0 then n = 0 end
-  return n
+function S.ignoredStore(kind)
+  local character = S.charDB()
+  local key = kind .. "_ignore"
+  if type(character[key]) ~= "table" then character[key] = {} end
+  return character[key]
 end
 
-function S.setDiscardSilver(n)
-  n = tonumber(n)
-  if not n or n < 0 then n = 0 end
-  S.ensureDB().discard_silver = n
-  return n
+function S.isSellIgnored(itemId)
+  itemId = tonumber(itemId)
+  return itemId and S.ignoredStore("sell")[itemId] ~= nil or false
+end
+
+local equipmentSetWarning = false
+
+function S.equipmentSetItems()
+  local function unavailable()
+    if not equipmentSetWarning then
+      S.say("无法读取装备方案，出售已暂停，请稍后重试")
+      equipmentSetWarning = true
+    end
+    return nil
+  end
+  if not C_EquipmentSet or type(C_EquipmentSet.GetEquipmentSetIDs) ~= "function"
+    or type(C_EquipmentSet.GetItemIDs) ~= "function" then return unavailable() end
+  local ok, sets = pcall(C_EquipmentSet.GetEquipmentSetIDs)
+  if not ok or isSecret(sets) or type(sets) ~= "table" then return unavailable() end
+  local protected = {}
+  for _, setId in pairs(sets) do
+    if isSecret(setId) or type(setId) ~= "number" then return unavailable() end
+    local read, items = pcall(C_EquipmentSet.GetItemIDs, setId)
+    if not read or isSecret(items) or type(items) ~= "table" then return unavailable() end
+    for _, id in pairs(items) do
+      if isSecret(id) or type(id) ~= "number" then return unavailable() end
+      if id > 0 then protected[id] = true end
+    end
+  end
+  equipmentSetWarning = false
+  return protected
+end
+
+local consumableWarning = false
+
+function S.sellProtectedItems()
+  local protected = S.equipmentSetItems()
+  if not protected then return nil, "无法读取装备方案" end
+  local store
+  if type(WGADB) == "table" then store = WGADB.consumable_choices end
+  if store == nil then consumableWarning = false; return protected end
+  local function unavailable()
+    if not consumableWarning then
+      S.say("无法读取角色消耗品，出售已暂停，请稍后重试")
+      consumableWarning = true
+    end
+    return nil, "无法读取角色消耗品"
+  end
+  if isSecret(store) or type(store) ~= "table" or type(UnitGUID) ~= "function" then return unavailable() end
+  local ok, guid = pcall(UnitGUID, "player")
+  if not ok or isSecret(guid) or type(guid) ~= "string" or guid == "" then return unavailable() end
+  local choices = store[guid]
+  if choices ~= nil then
+    if isSecret(choices) or type(choices) ~= "table" then return unavailable() end
+    for id, selected in pairs(choices) do
+      if isSecret(selected) then return unavailable() end
+      if selected then
+        local itemId = S.plainNumber(id)
+        if not itemId or itemId <= 0 then return unavailable() end
+        protected[itemId] = true
+      end
+    end
+  end
+  consumableWarning = false
+  return protected
+end
+
+function S.ignoredRows(kind)
+  local counts = {}
+  S.eachBagSlot(function(_, _, info)
+    local itemId = tonumber(info.itemID)
+    if itemId then counts[itemId] = (counts[itemId] or 0) + (tonumber(info.stackCount) or 1) end
+  end)
+  local rows = {}
+  for itemId, saved in pairs(S.ignoredStore(kind)) do
+    itemId = tonumber(itemId)
+    if itemId then
+      local item = S.itemInfo(itemId)
+      if not item then S.requestItem(itemId) end
+      local details = type(saved) == "table" and saved or {}
+      rows[#rows + 1] = {
+        id = itemId, name = (item and item.name) or details.name or ("物品 " .. itemId),
+        link = item and item.link, icon = item and item.icon, count = counts[itemId] or 0,
+        quality = item and item.quality,
+        category = (item and S.bagCategory(item, item.quality)) or details.category or "其它",
+        vendor = item and item.sell, ah = item and S.ahPrice(item.link, itemId),
+        de = nil, upgrade = false, checked = false, ignored = true,
+      }
+    end
+  end
+  table.sort(rows, function(a, b) return tostring(a.name or "") < tostring(b.name or "") end)
+  return rows
 end
 
 function S.buyEntry(itemId)
@@ -427,10 +494,21 @@ function S.freeSlots()
   return n
 end
 
+function S.bagItemCount(itemId)
+  local fn = (C_Item and C_Item.GetItemCount) or GetItemCount
+  if type(fn) ~= "function" then return nil end
+  local ok, count = pcall(fn, itemId, false)
+  count = ok and S.plainNumber(count) or nil
+  if not count or count < 0 then return nil end
+  return count
+end
+
 function S.hasEnchanting()
   if type(GetProfessions) == "function" and type(GetProfessionInfo) == "function" then
     local a, b = GetProfessions()
-    for _, idx in ipairs({ a, b }) do
+    local professions = { a, b }
+    for i = 1, 2 do
+      local idx = professions[i]
       if idx then
         local ok, name, _, _, _, _, _, skillLine = pcall(GetProfessionInfo, idx)
         if ok then
@@ -572,19 +650,30 @@ function S.merchantItemCount()
     local ok, n = pcall(GetMerchantNumItems)
     if ok and tonumber(n) then return tonumber(n) end
   end
-  return 0
+  return nil
 end
 
 function S.merchantItem(index)
   index = tonumber(index)
   if not index then return nil end
   local name, texture, price, stack, avail, purchasable, _, extended
-  if type(GetMerchantItemInfo) == "function" then
-    local ok, a, b, c, d, e, f, g, h = pcall(GetMerchantItemInfo, index)
-    if ok then
-      name, texture, price, stack, avail, purchasable, extended = a, b, c, d, e, f, h
+  local read = false
+  if C_MerchantFrame and type(C_MerchantFrame.GetItemInfo) == "function" then
+    local ok, info = pcall(C_MerchantFrame.GetItemInfo, index)
+    if ok and not isSecret(info) and type(info) == "table" then
+      name, texture, price, stack = info.name, info.texture, info.price, info.stackCount
+      avail, purchasable, extended = info.numAvailable, info.isPurchasable, info.hasExtendedCost
+      read = true
     end
   end
+  if not read and type(GetMerchantItemInfo) == "function" then
+    local ok, a, b, c, d, e, f, g, h = pcall(GetMerchantItemInfo, index)
+    if ok and a then
+      name, texture, price, stack, avail, purchasable, extended = a, b, c, d, e, f, h
+      read = true
+    end
+  end
+  if not read then return nil end
   local link
   if type(GetMerchantItemLink) == "function" then
     local ok, l = pcall(GetMerchantItemLink, index)

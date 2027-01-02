@@ -11,15 +11,33 @@ local function ensureDB()
   if db.repair == nil then db.repair = false end
   if db.guild_repair == nil then db.guild_repair = false end
   if db.sell_gray == nil then db.sell_gray = false end
+  if db.auto_sell == nil then db.auto_sell = false end
+  if db.auto_buy == nil then db.auto_buy = false end
+  if db.bag_processing == nil then db.bag_processing = true end
   return db
+end
+
+function WGA.BagProcessingOn()
+  return ensureDB().bag_processing and true or false
+end
+
+function WGA.SetBagProcessing(on)
+  local db = ensureDB()
+  if type(InCombatLockdown) == "function" and InCombatLockdown() then
+    print("|cffff6666WGA|r 战斗中不能更改背包处理设置")
+    return db.bag_processing
+  end
+  db.bag_processing = on and true or false
+  if not on and M.stopBagProcessing then M.stopBagProcessing() end
+  if WGA.SyncBaganatorCategories then WGA.SyncBaganatorCategories() end
+  if WGA.RefreshBagListEntries then WGA.RefreshBagListEntries() end
+  if WGA.RefreshSettingsPanel then WGA.RefreshSettingsPanel() end
+  return db.bag_processing
 end
 
 function WGA.MerchantOn(key)
   local db = ensureDB()
-  if key == "repair" or key == "guild_repair" or key == "sell_gray" or key == "bag_sell_mark" then
-    if key == "bag_sell_mark" then
-      if db.bag_sell_mark == nil then db.bag_sell_mark = true end
-    end
+  if key == "repair" or key == "guild_repair" or key == "sell_gray" or key == "auto_sell" or key == "auto_buy" then
     return db[key] and true or false
   end
   return false
@@ -27,20 +45,19 @@ end
 
 function WGA.SetMerchant(key, on)
   local db = ensureDB()
-  if key ~= "repair" and key ~= "guild_repair" and key ~= "sell_gray" and key ~= "bag_sell_mark" then
+  if key ~= "repair" and key ~= "guild_repair" and key ~= "sell_gray" and key ~= "auto_sell" and key ~= "auto_buy" then
     return false
   end
   db[key] = on and true or false
-  if key == "bag_sell_mark" and WGA.RefreshBagSellMarks then
-    WGA.RefreshBagSellMarks()
-  end
+  if key == "auto_sell" and not on and WGA.BagSellAutoStop then WGA.BagSellAutoStop() end
+  if key == "auto_buy" and not on and WGA.BagBuyAutoStop then WGA.BagBuyAutoStop() end
   return db[key]
 end
 
 function M.tryPrintSummary()
   if M.summaryPrinted then return end
   local wantRepair = WGA.MerchantOn("repair")
-  local wantSell = WGA.MerchantOn("sell_gray")
+  local wantSell = WGA.BagProcessingOn() and WGA.MerchantOn("auto_sell") and WGA.MerchantOn("sell_gray")
   if not wantRepair and not wantSell then return end
   if wantRepair and not M.repairSettled then return end
   if wantSell and not M.sellSettled then return end
@@ -60,6 +77,7 @@ function M.settleRepair(text)
   M.repairDone = true
   M.repairSummary = text
   M.tryPrintSummary()
+  if M.tryStartAutoList then M.tryStartAutoList() end
 end
 
 function M.settleSell(text)
@@ -67,6 +85,7 @@ function M.settleSell(text)
   M.sellSettled = true
   M.sellSummary = text
   M.tryPrintSummary()
+  if M.tryStartAutoList then M.tryStartAutoList() end
 end
 
 local function moneyText(copper)
@@ -290,12 +309,12 @@ local function itemSellInfo(item)
   if item == nil then return nil, nil end
   local fn = C_Item and C_Item.GetItemInfo
   if type(fn) == "function" then
-    local ok, name, _, quality, _, _, _, _, _, _, _, sell = pcall(fn, item)
-    if ok and name then return tonumber(quality), tonumber(sell) end
+    local ok, name, _, quality, _, _, _, _, _, _, _, sell, _, _, bindType = pcall(fn, item)
+    if ok and name then return tonumber(quality), tonumber(sell), tonumber(bindType) end
   end
   if type(GetItemInfo) == "function" then
-    local ok, name, _, quality, _, _, _, _, _, _, _, sell = pcall(GetItemInfo, item)
-    if ok and name then return tonumber(quality), tonumber(sell) end
+    local ok, name, _, quality, _, _, _, _, _, _, _, sell, _, _, bindType = pcall(GetItemInfo, item)
+    if ok and name then return tonumber(quality), tonumber(sell), tonumber(bindType) end
   end
   return nil, nil
 end
@@ -359,6 +378,8 @@ end
 -- 找到下一件可卖的灰色垃圾。返回 bag, slot, count, value；信息未就绪时 pending 为 true
 local function nextGray()
   local pending = false
+  local protectedItems, err = WGA.BagScan.sellProtectedItems()
+  if not protectedItems then return nil, nil, nil, nil, false, err end
   local bags = bagIds()
   for i = 1, #bags do
     local bag = bags[i]
@@ -370,19 +391,24 @@ local function nextGray()
           pending = true
         elseif not isQuestSlot(bag, slot) and not info.hasNoValue then
           local itemId = tonumber(info.itemID)
+            or (type(info.hyperlink) == "string" and tonumber(info.hyperlink:match("item:(%d+)")))
           local quality = tonumber(info.quality)
-          local infoQuality, sell = itemSellInfo(info.hyperlink or itemId)
+          local infoQuality, sell, bindType = itemSellInfo(info.hyperlink or itemId)
           if quality == nil then quality = infoQuality end
-          if quality == nil then
-            requestItem(itemId)
+          if not itemId then
             pending = true
-          elseif quality == 0 then
-            if sell == nil then
+          elseif bindType ~= 4 and not protectedItems[itemId] and not WGA.BagScan.isSellIgnored(itemId) then
+            if quality == nil then
               requestItem(itemId)
               pending = true
-            elseif sell > 0 then
-              local count = tonumber(info.stackCount) or 1
-              return bag, slot, count, sell * count, pending
+            elseif quality == 0 then
+              if sell == nil then
+                requestItem(itemId)
+                pending = true
+              elseif sell > 0 then
+                local count = tonumber(info.stackCount) or 1
+                return bag, slot, count, sell * count, pending
+              end
             end
           end
         end
@@ -412,7 +438,7 @@ local function settleSale()
   return true
 end
 
-local function finishSell()
+local function finishSell(reason)
   if not M.sellActive then return end
   settleSale()
   M.sellActive = false
@@ -425,12 +451,30 @@ local function finishSell()
     local before = tonumber(M.moneyBefore)
     if nowMoney and before then gained = nowMoney - before end
   end
-  if qty <= 0 then
+  if reason then
+    M.settleSell(reason)
+  elseif qty <= 0 then
     M.settleSell("没有可卖的灰色垃圾")
   else
     M.settleSell(string.format("灰色垃圾 %d 件，获得 %s", qty, moneyText(gained)))
   end
   if WGA.RefreshBagList then WGA.RefreshBagList() end
+end
+
+function M.stopBagProcessing()
+  M.autoPending = false
+  if M.sellActive then
+    M.sellToken = (M.sellToken or 0) + 1
+    finishSell("背包处理已关闭，灰色垃圾出售已停止")
+  end
+  if WGA.BagSellAutoStop then WGA.BagSellAutoStop("背包处理已关闭，清单出售已停止") end
+  if WGA.BagSellListStop then WGA.BagSellListStop("背包处理已关闭，清单出售已停止") end
+  if WGA.BagBuyStop then WGA.BagBuyStop("背包处理已关闭，购买已停止") end
+  if WGA.BagDiscardBusy and WGA.BagDiscardBusy() then
+    print("|cffffcc00WGA|r 已发出的丢弃请求仍需在游戏中确认")
+  end
+  if WGA.BagDisenchantClearOne then WGA.BagDisenchantClearOne() end
+  if WGA.HideBagList then WGA.HideBagList(true) end
 end
 
 local function scheduleSell(delay)
@@ -453,6 +497,10 @@ end
 
 function M.sellStep()
   if not M.sellActive then return end
+  if not WGA.BagProcessingOn() or not WGA.MerchantOn("auto_sell") or not WGA.MerchantOn("sell_gray") then
+    finishSell()
+    return
+  end
   if not merchantShown() or inCombat() then
     finishSell()
     return
@@ -479,7 +527,11 @@ function M.sellStep()
     return
   end
 
-  local bag, slot, count, value, pending = nextGray()
+  local bag, slot, count, value, pending, readError = nextGray()
+  if readError then
+    finishSell(readError .. "，灰色垃圾出售已停止")
+    return
+  end
   if bag then
     local info = containerInfo(bag, slot)
     M.waiting = true
@@ -528,6 +580,16 @@ function WGA.MerchantBusy()
   return false
 end
 
+function M.tryStartAutoList()
+  if not M.autoPending or not M.open then return end
+  if not WGA.BagProcessingOn() then M.autoPending = false; return end
+  if not M.repairSettled or not M.sellSettled then return end
+  M.autoPending = false
+  if WGA.BagScan and WGA.BagScan.markBagsDirty then WGA.BagScan.markBagsDirty() end
+  if WGA.MerchantOn("auto_sell") and WGA.BagSellAuto then WGA.BagSellAuto() end
+  if WGA.MerchantOn("auto_buy") and WGA.BagBuyAuto then WGA.BagBuyAuto() end
+end
+
 function M.onBagChanged()
   if M.sellActive then
     M.waiting = false
@@ -556,28 +618,35 @@ function M.onMerchantShow()
   M.soldCopper = 0
   M.pendingTries = 0
   M.pendingSale = nil
+  M.autoPending = false
   M.summaryPrinted = false
   M.repairSettled = not WGA.MerchantOn("repair")
-  M.sellSettled = not WGA.MerchantOn("sell_gray")
+  local sellGray = WGA.BagProcessingOn() and WGA.MerchantOn("auto_sell") and WGA.MerchantOn("sell_gray")
+  M.sellSettled = not sellGray
   M.repairSummary = nil
   M.sellSummary = nil
   M.scheduleRepair(0)
-  if WGA.MerchantOn("sell_gray") and merchantShown() and not inCombat() then
+  if sellGray and merchantShown() and not inCombat() then
     M.moneyBefore = playerMoney()
     M.sellActive = true
     M.sellStep()
-  elseif WGA.MerchantOn("sell_gray") then
+  elseif sellGray then
     M.settleSell("这次没有开始售卖")
   end
+  M.autoPending = WGA.BagProcessingOn() and (WGA.MerchantOn("auto_sell") or WGA.MerchantOn("auto_buy"))
+  M.tryStartAutoList()
 end
 
 function M.onMerchantClosed()
   M.open = false
+  M.autoPending = false
+  if WGA.BagSellAutoStop then WGA.BagSellAutoStop("商人已关闭，清单出售没有完成") end
+  if WGA.BagBuyStop then WGA.BagBuyStop("商人已关闭，购买没有完成") end
   finishSell()
   if WGA.MerchantOn("repair") and not M.repairSettled then
     M.settleRepair("商人已关闭，修理没有完成")
   end
-  if WGA.MerchantOn("sell_gray") and not M.sellSettled then
+  if not M.sellSettled then
     M.settleSell("商人已关闭，售卖没有完成")
   end
   M.sellToken = (M.sellToken or 0) + 1

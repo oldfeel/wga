@@ -283,36 +283,6 @@ local function ensurePanel()
   end
 
   f.hideCheck = makeCheck(-78, "隐藏这个分类")
-  f.opt1 = makeCheck(-108, "")
-  f.opt2 = makeCheck(-136, "")
-  f.opt3 = makeCheck(-164, "")
-  f.opt4 = makeCheck(-192, "")
-
-  f.silverLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  f.silverLabel:SetPoint("TOPLEFT", 14, -224)
-  f.silverLabel:SetText("三价低于")
-  local okGold, goldBox = pcall(CreateFrame, "EditBox", nil, f, "InputBoxTemplate")
-  if not okGold or not goldBox then
-    goldBox = CreateFrame("EditBox", nil, f)
-    goldBox:SetFontObject("GameFontHighlightSmall")
-  end
-  goldBox:SetSize(40, 20)
-  goldBox:SetPoint("LEFT", f.silverLabel, "RIGHT", 6, 0)
-  goldBox:SetAutoFocus(false)
-  goldBox:SetNumeric(true)
-  goldBox:SetScript("OnEnterPressed", function(self)
-    if S and S.setDiscardSilver then S.setDiscardSilver(self:GetNumber()) end
-    self:ClearFocus()
-    refreshBag()
-  end)
-  goldBox:SetScript("OnEditFocusLost", function(self)
-    if S and S.setDiscardSilver then S.setDiscardSilver(self:GetNumber()) end
-    refreshBag()
-  end)
-  f.goldBox = goldBox
-  f.silverUnit = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  f.silverUnit:SetPoint("LEFT", goldBox, "RIGHT", 4, 0)
-  f.silverUnit:SetText("银")
 
   f.nameLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   f.nameLabel:SetPoint("TOPLEFT", 14, -108)
@@ -372,15 +342,10 @@ local function ensurePanel()
     return btn
   end
   f.openBtn = makeBtn("打开清单", 12)
-  f.ruleBtn = makeBtn("勾选命中规则", 126)
   f.bgrBtn = makeBtn("Baganator 设置", 12)
   f.openBtn:SetScript("OnClick", function()
     local spec = WGA_CATS[f.categoryId]
     if spec and WGA.ShowBagList then WGA.ShowBagList(spec.tab) end
-  end)
-  f.ruleBtn:SetScript("OnClick", function()
-    if WGA.BagDiscardCheckRuleHits then WGA.BagDiscardCheckRuleHits() end
-    refreshBag()
   end)
   f.bgrBtn:SetScript("OnClick", function()
     if SlashCmdList and SlashCmdList.Baganator then
@@ -390,22 +355,6 @@ local function ensurePanel()
 
   panel = f
   return f
-end
-
-local function showChecks(f, a, b, c, d)
-  local rows = { f.opt1, f.opt2, f.opt3, f.opt4 }
-  local texts = { a, b, c, d }
-  for i = 1, 4 do
-    local row = rows[i]
-    if texts[i] then
-      row.label:SetText(texts[i])
-      row:Show()
-      row.label:Show()
-    else
-      row:Hide()
-      row.label:Hide()
-    end
-  end
 end
 
 function WGA.ShowBagCategorySettings(id)
@@ -431,78 +380,27 @@ function WGA.ShowBagCategorySettings(id)
     custom = true
   end
 
-  f.silverLabel:Hide()
-  f.goldBox:Hide()
-  f.silverUnit:Hide()
   f.nameLabel:Hide()
   f.nameBox:Hide()
   f.searchLabel:Hide()
   f.searchBox:Hide()
   f.openBtn:Hide()
-  f.ruleBtn:Hide()
   f.bgrBtn:Hide()
 
   if id == "wga_sell" then
-    f.hint:SetText("勾选哪些物品会出现在「出售」分类里。")
-    showChecks(f, "包含带「卖」标记的物品", "包含已选中出售的物品", nil)
-    f.opt1:SetChecked(S.catFlag("sell_cat_marked", true))
-    f.opt2:SetChecked(S.catFlag("sell_cat_checked", true))
-    f.opt1:SetScript("OnClick", function(self)
-      S.setCatFlag("sell_cat_marked", self:GetChecked() and true or false)
-      refreshBag()
-    end)
-    f.opt2:SetScript("OnClick", function(self)
-      S.setCatFlag("sell_cat_checked", self:GetChecked() and true or false)
-      refreshBag()
-    end)
+    f.hint:SetText("出售分类显示清单中已选的物品。")
     f.openBtn:Show()
   elseif id == "wga_de" then
-    f.hint:SetText("勾选哪些装备会出现在「分解」分类里。")
-    showChecks(f, "包含全部可分解装备", "包含已选中分解的装备", nil)
-    f.opt1:SetChecked(S.catFlag("de_cat_all", true))
-    f.opt2:SetChecked(S.catFlag("de_cat_checked", true))
-    f.opt1:SetScript("OnClick", function(self)
-      S.setCatFlag("de_cat_all", self:GetChecked() and true or false)
-      refreshBag()
-    end)
-    f.opt2:SetScript("OnClick", function(self)
-      S.setCatFlag("de_cat_checked", self:GetChecked() and true or false)
-      refreshBag()
-    end)
+    f.hint:SetText("分解分类显示清单中已选的装备。")
     f.openBtn:Show()
   elseif id == "wga_discard" then
-    f.hint:SetText("勾选哪些物品会出现在「丢弃」分类里。规则看卖店、拍卖和分解预估。")
-    showChecks(f, "包含命中丢弃规则的物品", "包含已选中丢弃的物品", nil)
-    f.opt1:SetChecked(S.catFlag("discard_cat_rule", true))
-    f.opt2:SetChecked(S.catFlag("discard_cat_checked", true))
-    f.opt1:SetScript("OnClick", function(self)
-      S.setCatFlag("discard_cat_rule", self:GetChecked() and true or false)
-      refreshBag()
-    end)
-    f.opt2:SetScript("OnClick", function(self)
-      S.setCatFlag("discard_cat_checked", self:GetChecked() and true or false)
-      refreshBag()
-    end)
-    f.silverLabel:ClearAllPoints()
-    f.silverLabel:SetPoint("TOPLEFT", 14, -196)
-    f.silverLabel:Show()
-    f.goldBox:Show()
-    f.silverUnit:Show()
-    f.goldBox:SetText(tostring(S.discardSilver()))
+    f.hint:SetText("丢弃分类显示清单中已选的物品。")
     f.openBtn:Show()
-    f.ruleBtn:Show()
   elseif id == "wga_buy" then
-    f.hint:SetText("购买清单里的物品如果已经在背包中，会出现在「购买」分类里。")
-    showChecks(f, "包含背包里已有的购买清单物品", nil, nil)
-    f.opt1:SetChecked(S.catFlag("buy_cat_bag", true))
-    f.opt1:SetScript("OnClick", function(self)
-      S.setCatFlag("buy_cat_bag", self:GetChecked() and true or false)
-      refreshBag()
-    end)
+    f.hint:SetText("购买清单中已选且在背包里的物品会出现在「购买」分类里。")
     f.openBtn:Show()
   elseif custom then
     f.hint:SetText("修改这个自定义分类的名称和搜索。")
-    showChecks(f, nil, nil, nil)
     f.nameLabel:Show()
     f.nameBox:Show()
     f.searchLabel:Show()
@@ -513,7 +411,6 @@ function WGA.ShowBagCategorySettings(id)
     f.bgrBtn:Show()
   else
     f.hint:SetText("可以隐藏这个分类，或打开 Baganator 继续改搜索和顺序。")
-    showChecks(f, nil, nil, nil)
     f.bgrBtn:Show()
   end
   f:Show()
@@ -628,65 +525,6 @@ function WGA.BaganatorCategoryLabel(source)
   end
   seek(bag, 0)
   return found
-end
-
-function WGA.ShowBagSettings()
-  if WGA.ShowBagList then
-    WGA.ShowBagList("settings")
-    return
-  end
-  local f = ensurePanel()
-  f.categoryId = "bag"
-  f.title:SetText("设置")
-  f.hint:SetText("出售、分解、丢弃、购买分别收哪些物品。改完立即作用到背包分类。")
-  f.hideCheck:Hide()
-  if f.hideCheck.label then f.hideCheck.label:Hide() end
-  f.silverLabel:Hide()
-  f.goldBox:Hide()
-  f.silverUnit:Hide()
-  f.nameLabel:Hide()
-  f.nameBox:Hide()
-  f.searchLabel:Hide()
-  f.searchBox:Hide()
-  f.bgrBtn:Hide()
-  f.ruleBtn:Hide()
-  showChecks(f, "出售：带「卖」标记或已选中", "分解：全部可分解装备", "丢弃：命中规则或已选中", "购买：背包里已有的清单物品")
-  f.opt1:SetChecked(S.catFlag("sell_cat_marked", true) or S.catFlag("sell_cat_checked", true))
-  f.opt2:SetChecked(S.catFlag("de_cat_all", true))
-  f.opt3:SetChecked(S.catFlag("discard_cat_rule", true) or S.catFlag("discard_cat_checked", true))
-  f.opt4:SetChecked(S.catFlag("buy_cat_bag", true))
-  f.opt1:SetScript("OnClick", function(self)
-    local on = self:GetChecked() and true or false
-    S.setCatFlag("sell_cat_marked", on)
-    S.setCatFlag("sell_cat_checked", on)
-    refreshBag()
-  end)
-  f.opt2:SetScript("OnClick", function(self)
-    S.setCatFlag("de_cat_all", self:GetChecked() and true or false)
-    refreshBag()
-  end)
-  f.opt3:SetScript("OnClick", function(self)
-    local on = self:GetChecked() and true or false
-    S.setCatFlag("discard_cat_rule", on)
-    S.setCatFlag("discard_cat_checked", on)
-    refreshBag()
-  end)
-  f.opt4:SetScript("OnClick", function(self)
-    S.setCatFlag("buy_cat_bag", self:GetChecked() and true or false)
-    refreshBag()
-  end)
-  f.silverLabel:ClearAllPoints()
-  f.silverLabel:SetPoint("TOPLEFT", 14, -224)
-  f.silverLabel:Show()
-  f.goldBox:Show()
-  f.silverUnit:Show()
-  f.goldBox:SetText(tostring(S.discardSilver()))
-  f.openBtn:Show()
-  f.openBtn.label:SetText("打开清单")
-  f.openBtn:SetScript("OnClick", function()
-    if WGA.ShowBagList then WGA.ShowBagList() end
-  end)
-  f:Show()
 end
 
 function WGA.RefreshBagCategorySettings()

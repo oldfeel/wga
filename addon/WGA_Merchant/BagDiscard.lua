@@ -1,14 +1,10 @@
---[[ 丢弃列表、低于阈值的规则，以及逐件拿起删除。 ]]
+--[[ 丢弃列表与逐件拿起删除。 ]]
 
 WGA = WGA or {}
 
 local S = WGA.BagScan
 local X = {
-  active = false,
-  queue = nil,
-  pending = nil,
-  needClick = false,
-  waitingConfirm = false,
+  busy = false,
 }
 
 local LOG_MAX = 160
@@ -77,7 +73,7 @@ local function popupStatus()
       end
       local description = string.format("popup=%s which=%s text=%s",
         "StaticPopup" .. i, logValue(which), logValue(textValue))
-      if which == "DELETE_ITEM" or which == "DELETE_GOOD_ITEM" or which == "DELETE_QUEST_ITEM" then
+      if which == "DELETE_ITEM" or which == "DELETE_GOOD_ITEM" or which == "DELETE_QUEST_ITEM" or which == "DELETE_GOOD_QUEST_ITEM" then
         return true, description
       end
       otherPopups[#otherPopups + 1] = description
@@ -85,18 +81,6 @@ local function popupStatus()
   end
   if #otherPopups > 0 then return false, table.concat(otherPopups, " | ") end
   return false, "popup=none"
-end
-
-local function popupOpen()
-  local open = popupStatus()
-  return open
-end
-
-local function logQueue(source, queue)
-  discardLog("queue", string.format("source=%s count=%d", logValue(source), #queue))
-  for i = 1, #queue do
-    discardLog("queue-item", string.format("#%d %s", i, targetText(queue[i])))
-  end
 end
 
 function WGA.BagDiscardLogDump(limit)
@@ -120,23 +104,8 @@ SlashCmdList["WGABAGDISCARDLOG"] = function(msg)
   WGA.BagDiscardLogDump(limit)
 end
 
-function WGA.BagDiscardRuleHit(row)
-  if not row then return false end
-  local limit = S.discardSilver() * 100
-  local vendor = tonumber(row.vendor) or 0
-  local ah = tonumber(row.ah)
-  local de = tonumber(row.de)
-  if not ah or ah <= 0 then return false end
-  if not de or de <= 0 then return false end
-  return vendor < limit and ah < limit and de < limit
-end
-
 local function ignoredStore()
-  local character = S.charDB()
-  if type(character.discard_ignore) ~= "table" then
-    character.discard_ignore = {}
-  end
-  return character.discard_ignore
+  return S.ignoredStore("discard")
 end
 
 function WGA.BagDiscardRows()
@@ -174,50 +143,13 @@ function WGA.BagDiscardRows()
     if S.canDisenchantItem(info, item) then
       row.de = S.disenchantValue(item)
     end
-    row.rule = WGA.BagDiscardRuleHit(row) and string.format("三价低于%d银", S.discardSilver()) or ""
     rows[#rows + 1] = row
   end)
   return rows
 end
 
 function WGA.BagDiscardIgnoredRows()
-  local ignored = ignoredStore()
-  local counts = {}
-  S.eachBagSlot(function(_, _, info)
-    local itemId = tonumber(info.itemID)
-    if itemId then
-      counts[itemId] = (counts[itemId] or 0) + (tonumber(info.stackCount) or 1)
-    end
-  end)
-
-  local rows = {}
-  for itemId, saved in pairs(ignored) do
-    itemId = tonumber(itemId)
-    if itemId then
-      local item = S.itemInfo(itemId)
-      if not item then S.requestItem(itemId) end
-      local details = type(saved) == "table" and saved or {}
-      rows[#rows + 1] = {
-        id = itemId,
-        name = (item and item.name) or details.name or ("物品 " .. itemId),
-        link = item and item.link,
-        icon = item and item.icon,
-        count = counts[itemId] or 0,
-        quality = item and item.quality,
-        category = (item and S.bagCategory(item, item.quality)) or details.category or "其它",
-        vendor = item and item.sell,
-        ah = item and S.ahPrice(item.link, itemId),
-        de = nil,
-        upgrade = false,
-        checked = false,
-        ignored = true,
-      }
-    end
-  end
-  table.sort(rows, function(a, b)
-    return tostring(a.name or "") < tostring(b.name or "")
-  end)
-  return rows
+  return S.ignoredRows("discard")
 end
 
 function WGA.BagDiscardIgnore(itemId, name, category)
@@ -242,390 +174,120 @@ function WGA.BagDiscardRestoreIgnore(itemId)
   return true
 end
 
-function WGA.BagDiscardCheckRuleHits()
-  local rows = WGA.BagDiscardRows()
-  local n = 0
-  for i = 1, #rows do
-    local row = rows[i]
-    if row.rule ~= "" and not row.upgrade then
-      S.setChecked("discard", row.id, true)
-      n = n + 1
-    end
-  end
-  S.say(n > 0 and string.format("已选中 %d 件命中规则的物品", n) or "没有命中丢弃规则的物品")
+local function repaint()
   if WGA.RefreshBagList then WGA.RefreshBagList() end
 end
 
-local function finish(msg)
-  discardLog("finish", string.format(
-    "message=%s active=%s remaining=%s needClick=%s waitingConfirm=%s %s",
-    logValue(msg),
-    logValue(X.active),
-    logValue(X.queue and #X.queue or 0),
-    logValue(X.needClick),
-    logValue(X.waitingConfirm),
-    cursorText()
-  ))
-  X.active = false
-  X.queue = nil
-  X.pending = nil
-  X.waitingConfirm = false
-  if not X.needClick then X.one = nil end
-  if msg then S.say(msg) end
-  if WGA.RefreshBagList then WGA.RefreshBagList() end
-end
-
-local function nextTarget()
-  if X.one then
-    local one = X.one
-    X.one = nil
-    return one
-  end
-  local queue = X.queue
-  if type(queue) ~= "table" then return nil end
-  while #queue > 0 do
-    local want = table.remove(queue, 1)
-    local info = S.containerInfo(want.bag, want.slot)
-    if not info or not (info.itemID or info.hyperlink) then
-      discardLog("queue-skip", targetText(want, info) .. " reason=slot-empty")
-    elseif info.isLocked then
-      discardLog("queue-skip", targetText(want, info) .. " reason=locked")
-    elseif S.isQuestSlot(want.bag, want.slot) then
-      discardLog("queue-skip", targetText(want, info) .. " reason=quest-slot")
-    else
-      local itemId = tonumber(info.itemID)
-      if not want.itemId or not itemId or itemId == want.itemId then
-        local item = S.itemInfo(info.hyperlink or itemId)
-        if not item then
-          discardLog("queue-skip", targetText(want, info) .. " reason=item-info-unavailable")
-        elseif item.bindType == 4 then
-          discardLog("queue-skip", targetText(want, info) .. " reason=bind-on-pickup")
-        elseif S.isUpgrade(item.link or info.hyperlink) then
-          discardLog("queue-skip", targetText(want, info) .. " reason=upgrade")
-        else
-          discardLog("queue-target", targetText(want, info))
-          return want
-        end
-      else
-        discardLog("queue-skip", targetText(want, info) .. " reason=item-id-changed")
-      end
-    end
-  end
-  return nil
-end
-
-local function deleteOne(want)
-  local before = S.containerInfo(want.bag, want.slot)
-  discardLog("attempt", targetText(want, before) .. " " .. cursorText())
-  if S.cursorBusy() then
-    discardLog("cursor-clear", "reason=cursor-busy-before-pickup " .. cursorText())
-    S.clearCursor()
-  end
-  local okPick, pickResult = S.pickupContainerItem(want.bag, want.slot)
-  discardLog("pickup", string.format(
-    "%s callOK=%s result=%s %s",
-    targetText(want, S.containerInfo(want.bag, want.slot)),
-    logValue(okPick),
-    logValue(pickResult),
-    cursorText()
-  ))
-  if not okPick then return false, "拿不起这件物品" end
-  local okDel, deleteResult = S.deleteCursorItem()
-  local isPopupOpen, popupInfo = popupStatus()
-  discardLog("delete", string.format(
-    "callOK=%s result=%s %s %s",
-    logValue(okDel),
-    logValue(deleteResult),
-    popupInfo,
-    cursorText()
-  ))
-  if isPopupOpen then
-    X.waitingConfirm = true
-    X.pending = want
-    return true, "confirm"
-  end
-  if not okDel then
-    S.clearCursor()
-    X.needClick = true
-    X.one = want
-    discardLog("retry-required", targetText(want, S.containerInfo(want.bag, want.slot)) .. " reason=delete-call-failed " .. cursorText())
-    return false, "删除需要再点一次"
-  end
-  return true
-end
-
-local function watchDeleteConfirmation()
-  if not X.waitingConfirm then return end
-  if popupOpen() then
-    C_Timer.After(DELETE_CHECK_INTERVAL, watchDeleteConfirmation)
-    return
-  end
-  WGA.BagDiscardContinue()
-end
-
-local function waitForDeleteResult(want, attempt)
-  if not X.active then return end
-  local isPopupOpen, popupInfo = popupStatus()
-  if isPopupOpen then
-    X.waitingConfirm = true
-    X.pending = want
-    discardLog("postcheck", string.format(
-      "after=%.2fs waiting-for-confirm %s %s",
-      attempt * DELETE_CHECK_INTERVAL,
-      popupInfo,
-      cursorText()
-    ))
-    C_Timer.After(DELETE_CHECK_INTERVAL, watchDeleteConfirmation)
-    return
-  end
-
+local function validTarget(want)
   local info = S.containerInfo(want.bag, want.slot)
-  local itemId = tonumber(info and info.itemID)
-  if not info or itemId ~= tonumber(want.itemId) then
-    discardLog("postcheck", string.format(
-      "result=removed after=%.2fs %s %s",
-      attempt * DELETE_CHECK_INTERVAL,
-      targetText(want, info),
-      cursorText()
-    ))
-    X.pending = nil
-    WGA.BagDiscardContinue()
+  if not info or info.isLocked or tonumber(info.itemID) ~= want.itemId
+    or (tonumber(info.stackCount) or 1) ~= want.count or info.hyperlink ~= want.link then
+    return false, "物品或数量已变化，请重新选择"
+  end
+  if not S.checked("discard", want.itemId) or ignoredStore()[want.itemId] then
+    return false, "物品不再选中，请重新选择"
+  end
+  if S.isQuestSlot(want.bag, want.slot) then return false, "任务物品不能丢弃" end
+  local item = S.itemInfo(info.hyperlink or info.itemID)
+  if not item then return false, "物品信息未加载，请稍后重试" end
+  if item.bindType == 4 or S.isUpgrade(item.link or info.hyperlink) then
+    return false, "该物品受保护，不能丢弃"
+  end
+  return true
+end
+
+local function checkResult(want, attempt)
+  if not X.busy then return end
+  local open, popup = popupStatus()
+  if open then
+    if not X.waitingConfirm then
+      discardLog("native-confirm", popup .. " " .. targetText(want, S.containerInfo(want.bag, want.slot)))
+      X.waitingConfirm = true
+    end
+    C_Timer.After(DELETE_CHECK_INTERVAL, function() checkResult(want, attempt) end)
     return
   end
-
+  X.waitingConfirm = false
+  local info = S.containerInfo(want.bag, want.slot)
+  local cursorOK, cursorKind = pcall(GetCursorInfo)
+  if cursorOK and cursorKind == nil and (not info or tonumber(info.itemID) ~= want.itemId) then
+    X.busy = false
+    discardLog("postcheck", "result=removed " .. targetText(want, info) .. " " .. cursorText())
+    S.say("已丢弃：" .. want.name)
+    repaint()
+    return
+  end
   if attempt >= DELETE_CHECK_ATTEMPTS then
-    X.needClick = true
-    X.one = want
-    X.active = false
-    discardLog("postcheck", string.format(
-      "result=still-present after=%.2fs %s %s",
-      attempt * DELETE_CHECK_INTERVAL,
-      targetText(want, info),
-      cursorText()
-    ))
-    discardLog("retry-required", targetText(want, info) .. " reason=delete-timeout")
-    S.say("请再点一次丢弃下一件")
-    if WGA.RefreshBagList then WGA.RefreshBagList() end
+    X.busy = false
+    discardLog("postcheck", "result=still-present " .. targetText(want, info) .. " " .. cursorText())
+    S.say("未能确认丢弃；请检查背包和鼠标上的物品，再重试")
+    repaint()
     return
   end
-
-  C_Timer.After(DELETE_CHECK_INTERVAL, function()
-    waitForDeleteResult(want, attempt + 1)
-  end)
-end
-
-function WGA.BagDiscardContinue()
-  if X.waitingConfirm then
-    local isPopupOpen, popupInfo = popupStatus()
-    discardLog("confirm-check", popupInfo .. " pending=" .. targetText(X.pending, X.pending and S.containerInfo(X.pending.bag, X.pending.slot)))
-    if isPopupOpen then return end
-    local pending = X.pending
-    X.waitingConfirm = false
-    X.pending = nil
-    if pending then
-      waitForDeleteResult(pending, 0)
-      return
-    end
-  end
-  if not X.active then return end
-  if S.inCombat() then
-    discardLog("blocked", "reason=in-combat")
-    finish("战斗中，丢弃已停止")
-    return
-  end
-  local want = nextTarget()
-  if not want then
-    finish("丢弃完成")
-    return
-  end
-  local ok, why = deleteOne(want)
-  if why == "confirm" then
-    S.say("请确认删除这件物品")
-    C_Timer.After(DELETE_CHECK_INTERVAL, watchDeleteConfirmation)
-    return
-  end
-  if not ok then
-    finish(why or "丢弃失败")
-    return
-  end
-  if X.needClick then
-    X.active = false
-    S.say("请再点一次丢弃下一件")
-    if WGA.RefreshBagList then WGA.RefreshBagList() end
-    return
-  end
-  if C_Timer and C_Timer.After then
-    C_Timer.After(DELETE_CHECK_INTERVAL, function()
-      waitForDeleteResult(want, 1)
-    end)
-  else
-    WGA.BagDiscardContinue()
-  end
-end
-
-local function buildQueue(onlyChecked, one)
-  local rows = WGA.BagDiscardRows()
-  local queue = {}
-  for i = 1, #rows do
-    local row = rows[i]
-    local take = false
-    if one then
-      take = row.bag == one.bag and row.slot == one.slot
-    elseif onlyChecked then
-      take = row.checked and not row.upgrade
-    end
-    if take then
-      queue[#queue + 1] = { bag = row.bag, slot = row.slot, itemId = row.id, name = row.name }
-    end
-  end
-  return queue
-end
-
-function WGA.BagDiscardStart(queue)
-  if S.inCombat() then
-    discardLog("start-blocked", "reason=in-combat source=unknown")
-    S.say("战斗中不能丢弃")
-    return false
-  end
-  if type(queue) ~= "table" or #queue == 0 then
-    discardLog("start-blocked", "reason=empty-queue")
-    S.say("没有要丢弃的物品")
-    return false
-  end
-  logQueue("start", queue)
-  X.queue = queue
-  X.active = true
-  X.needClick = false
-  X.one = nil
-  X.waitingConfirm = false
-  WGA.BagDiscardContinue()
-  return true
-end
-
-function WGA.BagDiscardChecked()
-  if X.active or X.waitingConfirm then
-    discardLog("button", "action=discard-checked ignored=processing")
-    S.say("丢弃处理中，请稍候")
-    return false
-  end
-  if X.needClick then
-    discardLog("button", "action=discard-next-click")
-    return WGA.BagDiscardNext()
-  end
-  local queue = buildQueue(true)
-  if #queue == 0 then
-    discardLog("button", "action=discard-checked result=empty-selection")
-    S.say("没有已选中的可丢弃物品")
-    return
-  end
-  logQueue("button-discard-checked", queue)
-  if not StaticPopupDialogs then
-    WGA.BagDiscardStart(queue)
-    return
-  end
-  StaticPopupDialogs.WGA_BAG_DISCARD = StaticPopupDialogs.WGA_BAG_DISCARD or {
-    text = "确定丢弃已选中的 %d 件物品？",
-    button1 = "丢弃",
-    button2 = "取消",
-    OnAccept = function(_, data)
-      discardLog("addon-confirm", string.format("result=accepted count=%s", logValue(data and #data)))
-      WGA.BagDiscardStart(data)
-    end,
-    OnCancel = function(_, data)
-      discardLog("addon-confirm", string.format("result=cancelled count=%s", logValue(data and #data)))
-    end,
-    timeout = 0,
-    whileDead = true,
-    hideOnEscape = true,
-    preferredIndex = 3,
-  }
-  StaticPopup_Show("WGA_BAG_DISCARD", #queue, nil, queue)
-end
-
-function WGA.BagDiscardNext()
-  if not X.needClick or type(X.one) ~= "table" then
-    discardLog("button", "action=discard-next result=no-pending-item")
-    S.say("没有待丢弃的物品")
-    return false
-  end
-  local one = X.one
-  discardLog("button", "action=discard-next " .. targetText(one, S.containerInfo(one.bag, one.slot)))
-  discardLog("retry-queue", string.format(
-    "remainingBeforeRetry=%s retryTarget=%s",
-    logValue(X.queue and #X.queue or 0),
-    targetText(one, S.containerInfo(one.bag, one.slot))
-  ))
-  local queue = type(X.queue) == "table" and X.queue or {}
-  table.insert(queue, 1, one)
-  X.queue = queue
-  X.one = nil
-  X.needClick = false
-  X.active = true
-  X.pending = nil
-  X.waitingConfirm = false
-  WGA.BagDiscardContinue()
-  return true
-end
-
-function WGA.BagDiscardOne(bag, slot, itemId)
-  if X.active or X.waitingConfirm then
-    discardLog("button", "action=discard-row ignored=processing")
-    S.say("丢弃处理中，请稍候")
-    return false
-  end
-  local info = S.containerInfo(bag, slot)
-  local item = S.itemInfo(info and (info.hyperlink or info.itemID) or itemId)
-  discardLog("button", "action=discard-row " .. targetText({
-    bag = bag,
-    slot = slot,
-    itemId = itemId,
-    name = item and item.name,
-  }, info))
-  WGA.BagDiscardStart({ { bag = bag, slot = slot, itemId = itemId } })
-end
-
-function WGA.BagDiscardOnEvent()
-  if X.waitingConfirm and not popupOpen() then
-    discardLog("confirm-closed", "native-popup-closed pending=" .. targetText(X.pending, X.pending and S.containerInfo(X.pending.bag, X.pending.slot)) .. " " .. cursorText())
-    if X.active or X.queue then
-      WGA.BagDiscardContinue()
-    end
-  end
-end
-
-function WGA.BagDiscardNeedsClick()
-  return X.needClick and true or false
+  C_Timer.After(DELETE_CHECK_INTERVAL, function() checkResult(want, attempt + 1) end)
 end
 
 function WGA.BagDiscardBusy()
-  return X.active or X.waitingConfirm
+  return X.busy
 end
 
-function WGA.BagDiscardAutoTry()
-  if not S.catFlag("discard_auto", false) then return end
-  if X.active or X.waitingConfirm or X.needClick then
-    discardLog("auto-skip", string.format("active=%s waitingConfirm=%s needClick=%s",
-      logValue(X.active), logValue(X.waitingConfirm), logValue(X.needClick)))
+function WGA.BagDiscardChecked()
+  if X.busy then S.say("丢弃处理中，请稍候") return end
+  if S.inCombat() then S.say("战斗中不能丢弃") return end
+  if type(GetCursorInfo) ~= "function" then
+    S.say("无法检查鼠标上的物品，已停止丢弃")
     return
   end
-  if S.inCombat() then
-    discardLog("auto-skip", "reason=in-combat")
+  local cursorOK, cursorKind = pcall(GetCursorInfo)
+  if not cursorOK or cursorKind ~= nil then
+    S.say("请先放下鼠标上的物品，再丢弃")
     return
   end
+
+  local want
   local rows = WGA.BagDiscardRows()
-  local queue = {}
   for i = 1, #rows do
     local row = rows[i]
-    if row.rule ~= "" and not row.upgrade then
-      queue[#queue + 1] = { bag = row.bag, slot = row.slot, itemId = row.id, name = row.name }
+    if row.checked and not row.upgrade then
+      local info = S.containerInfo(row.bag, row.slot)
+      if info and not info.isLocked and tonumber(info.itemID) == tonumber(row.id) then
+        want = {
+          bag = row.bag, slot = row.slot, itemId = tonumber(row.id),
+          count = tonumber(info.stackCount) or 1, link = info.hyperlink,
+          name = row.name or tostring(row.id),
+        }
+        break
+      end
     end
   end
-  if #queue == 0 then
-    discardLog("auto", "result=no-rule-matches")
+  if not want then S.say("没有已选中的可丢弃物品") return end
+  local valid, reason = validTarget(want)
+  if not valid then
+    discardLog("cancel", reason .. " " .. targetText(want, S.containerInfo(want.bag, want.slot)))
+    S.say(reason)
+    repaint()
     return
   end
-  logQueue("auto", queue)
-  WGA.BagDiscardStart(queue)
+  discardLog("attempt", targetText(want, S.containerInfo(want.bag, want.slot)) .. " " .. cursorText())
+  local picked, pickError = S.pickupContainerItem(want.bag, want.slot)
+  local cursorRead, kind, cursorId = pcall(GetCursorInfo)
+  discardLog("pickup", "callOK=" .. logValue(picked) .. " result=" .. logValue(pickError) .. " " .. cursorText())
+  if not picked or not cursorRead or kind ~= "item" or tonumber(cursorId) ~= want.itemId then
+    S.say("拿起物品失败或物品不匹配，请检查鼠标和背包")
+    repaint()
+    return
+  end
+  local deleted, deleteError = S.deleteCursorItem()
+  local _, popup = popupStatus()
+  discardLog("delete", "callOK=" .. logValue(deleted) .. " result=" .. logValue(deleteError) .. " " .. popup .. " " .. cursorText())
+  if not deleted then
+    S.say("丢弃调用失败，请检查鼠标上的物品")
+    repaint()
+    return
+  end
+  X.busy = true
+  repaint()
+  C_Timer.After(DELETE_CHECK_INTERVAL, function() checkResult(want, 1) end)
 end
 
 if type(CreateFrame) == "function" then

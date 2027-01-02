@@ -1501,6 +1501,7 @@ local function ensureUpgradePanel(host)
 end
 
 function WGA.ShowUpgradePanel()
+  if WGA.HideBuffPanel then WGA.HideBuffPanel() end
   local host = WGA.GetCharsDetailHost and WGA.GetCharsDetailHost()
   if not host then
     print("|cffff6666WGA|r 请先打开自己的角色页")
@@ -1592,4 +1593,681 @@ function WGA.RefreshUpgradePanel()
     return
   end
   if WGA.IsUpgradePanelVisible and WGA.IsUpgradePanelVisible() then paint() end
+end
+
+local buffPanel
+local buffCategory = "weapon"
+local buffSelected = {}
+local buffSortKey = "required"
+local buffSortDesc = true
+local buffSearchMessage
+local buffSearchWaiting
+local requestedBuffItems = {}
+local buffEffectCache = {}
+local buffPriceCache = {}
+local buffAuctionHooks = {}
+local buffLimit, buffListKey
+local BUFF_INITIAL_LIMIT, BUFF_MORE_COUNT, BUFF_ROW_HEIGHT = 20, 10, 46
+local BUFF_AUCTION_FRAMES = { "AuctionHouseFrame", "AuctionFrame", "AuctionatorFrame" }
+local paintBuffPanel
+local BUFF_CATEGORIES = WGA.ConsumableCategories
+local BUFF_CLASS_ROLES = WGA.ConsumableClassRoles
+local BUFF_ITEM_ROLES = WGA.ConsumableItemRoles
+local buffExclusiveById = {}
+for _, group in ipairs(BUFF_CATEGORIES) do
+  for _, item in ipairs(group.items) do buffExclusiveById[item[1]] = item[3] end
+end
+
+local function loadBuffSelection()
+  local ok, key = false, nil
+  if type(UnitGUID) == "function" then ok, key = pcall(UnitGUID, "player") end
+  if not ok or key == nil or (type(issecretvalue) == "function" and issecretvalue(key))
+    or type(key) ~= "string" or key == "" then
+    print("|cffff6666WGA|r 无法读取角色信息，无法保存消耗品选择")
+    return false
+  end
+  WGADB = WGADB or {}
+  if type(WGADB.consumable_choices) ~= "table" then WGADB.consumable_choices = {} end
+  if type(WGADB.consumable_choices[key]) ~= "table" then WGADB.consumable_choices[key] = {} end
+  buffSelected = WGADB.consumable_choices[key]
+  return true
+end
+
+local function buffBagCount(id)
+  local fn = (C_Item and C_Item.GetItemCount) or GetItemCount
+  if type(fn) ~= "function" then return nil end
+  local ok, count = pcall(fn, id, false)
+  if not ok or count == nil or (type(issecretvalue) == "function" and issecretvalue(count))
+    or type(count) ~= "number" or count < 0 then return nil end
+  return count
+end
+
+local function buffBagLabel(id)
+  local count = buffBagCount(id)
+  if not count then return " · 背包数量未知" end
+  if count > 0 then return " · 背包×" .. count end
+  return ""
+end
+
+local function toggleBuffItem(id)
+  if buffSelected[id] then
+    buffSelected[id] = nil
+  else
+    local exclusive = buffExclusiveById[id]
+    if exclusive then
+      for selectedId in pairs(buffSelected) do
+        if buffExclusiveById[selectedId] == exclusive then buffSelected[selectedId] = nil end
+      end
+    end
+    buffSelected[id] = true
+  end
+  if WGA.SyncBaganatorCategories then WGA.SyncBaganatorCategories() end
+  if WGA.RefreshBagList then WGA.RefreshBagList() end
+  if WGA.ConsumableSelectionChanged then WGA.ConsumableSelectionChanged() end
+end
+local function buffItemInfo(id)
+  local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  local name, link, _, itemLevel, required, _, _, _, _, icon
+  if getInfo then name, link, _, itemLevel, required, _, _, _, _, icon = getInfo(id) end
+  if type(name) == "table" then
+    local info = name
+    name, link = info.itemName, info.itemLink
+    required, icon = info.requiredLevel or info.minLevel, info.iconFileID
+    itemLevel = info.itemLevel
+  end
+  local infoLoaded = type(name) == "string" and name ~= ""
+  if not name and C_Item and C_Item.GetItemNameByID then name = C_Item.GetItemNameByID(id) end
+  if not name and getInfo ~= GetItemInfo and GetItemInfo then
+    name, link, _, itemLevel, required, _, _, _, _, icon = GetItemInfo(id)
+    if name then infoLoaded = true end
+  end
+  if not icon and C_Item and C_Item.GetItemIconByID then icon = C_Item.GetItemIconByID(id) end
+  if not infoLoaded and not requestedBuffItems[id] and C_Item then
+    local request = C_Item.RequestLoadItemDataByID or C_Item.RequestLoadItemData
+    if request then
+      requestedBuffItems[id] = true
+      request(id)
+    end
+  end
+  if type(itemLevel) ~= "number" then itemLevel = nil end
+  return name, link, required, icon, itemLevel
+end
+
+local BUFF_SUMMARY_STATS = {
+  { "攻击强度", { "攻击强度" }, { "attack power" } },
+  { "法术强度", { "法术强度" }, { "spell power" } },
+  { "全属性", { "所有属性", "所有屬性" }, { "all stats", "all attributes" } },
+  { "力量/耐力", { "力量和耐力", "力量与耐力" }, {}, { "力量", "耐力" } },
+  { "耐力/精神", { "耐力和精神", "耐力与精神" }, {}, { "耐力", "精神" } },
+  { "力量", { "力量" }, { "strength" } },
+  { "敏捷", { "敏捷" }, { "agility" } },
+  { "耐力", { "耐力" }, { "stamina" } },
+  { "智力", { "智力" }, { "intellect" } },
+  { "精神", { "精神" }, { "spirit" } },
+  { "暴击", { "暴击几率", "暴击率", "暴击", "致命一击几率" }, { "critical strike chance" } },
+  { "伤害", { "伤害" }, { "weapon damage" } },
+  { "护甲", { "护甲值", "护甲" }, { "armor" } },
+}
+
+local function buffEffectSummary(effect)
+  local parts, seen = {}, {}
+  local lower = effect:lower()
+  for _, stat in ipairs(BUFF_SUMMARY_STATS) do
+    if not seen[stat[1]] then
+      local value, unit
+      for _, name in ipairs(stat[2]) do
+        if effect:find(name, 1, true) then
+          for _, verb in ipairs({ "提高", "提升", "增加", "获得", "獲得" }) do
+            value, unit = effect:match(name .. verb .. "%s*(%d+%.?%d*)(%%?)")
+            if not value then value, unit = effect:match(name .. verb .. "了%s*(%d+%.?%d*)(%%?)") end
+            if not value then value, unit = effect:match(name .. verb .. "最多%s*(%d+%.?%d*)(%%?)") end
+            if not value then value, unit = effect:match(verb .. "%s*(%d+%.?%d*)(%%?)点" .. name) end
+            if not value then value, unit = effect:match(verb .. "%s*(%d+%.?%d*)(%%?)的" .. name) end
+            if not value then value, unit = effect:match(verb .. "%s*(%d+%.?%d*)(%%?)%s*" .. name) end
+            if value then break end
+          end
+          if not value then value, unit = effect:match("%+%s*(%d+%.?%d*)(%%?)%s*" .. name) end
+        end
+        if value then break end
+      end
+      if not value then
+        for _, name in ipairs(stat[3]) do
+          if lower:find(name, 1, true) then
+            value, unit = lower:match(name .. "%s+by%s+(%d+%.?%d*)(%%?)")
+            if not value then value, unit = lower:match("%+%s*(%d+%.?%d*)(%%?)%s*" .. name) end
+            if not value then value, unit = lower:match("increases?%s+(%d+%.?%d*)(%%?)%s+" .. name) end
+          end
+          if value then break end
+        end
+      end
+      if value then
+        parts[#parts + 1] = stat[1] .. "+" .. value .. (unit or "")
+        seen[stat[1]] = true
+        for _, name in ipairs(stat[4] or {}) do seen[name] = true end
+      end
+    end
+  end
+  if #parts > 0 then
+    local duration, multiple
+    for _, group in ipairs({
+      { "小时", { "小时", "hours", "hour" } },
+      { "分钟", { "分鐘", "分钟", "minutes", "minute", "min" } },
+      { "秒", { "秒", "seconds", "second", "sec" } },
+    }) do
+      for _, unit in ipairs(group[2]) do
+        for _, prefix in ipairs({ "持续", "持續", "for" }) do
+          for value in lower:gmatch(prefix .. "%s*(%d+)%s*" .. unit) do
+            local found = value .. group[1]
+            if duration and duration ~= found then multiple = true end
+            duration = found
+          end
+        end
+      end
+    end
+    if duration and not multiple then parts[#parts + 1] = duration end
+    return table.concat(parts, " · ")
+  end
+  local chosen
+  local sentences = effect:gsub("。", "\n"):gsub("！", "\n"):gsub("%. ", "\n")
+  for sentence in (sentences .. "\n"):gmatch("(.-)\n") do
+    sentence = sentence:match("^%s*(.-)%s*$")
+    if sentence ~= "" then
+      if not chosen then chosen = sentence end
+      if sentence:find("提高", 1, true) or sentence:find("增加", 1, true)
+        or sentence:find("获得", 1, true) or sentence:lower():find("increas", 1, true) then
+        chosen = sentence
+      end
+    end
+  end
+  return chosen or "效果请查看物品提示"
+end
+
+local function buffItemEffect(id)
+  if buffEffectCache[id] then return buffEffectCache[id] end
+  if not (C_TooltipInfo and C_TooltipInfo.GetItemByID) then return "效果请查看物品提示" end
+  local ok, tip = pcall(C_TooltipInfo.GetItemByID, id)
+  if not ok or type(tip) ~= "table" or type(tip.lines) ~= "table" then return "效果请查看物品提示" end
+  for _, line in ipairs(tip.lines) do
+    local text = type(line) == "table" and line.leftText
+    if type(text) == "string" and not (issecretvalue and issecretvalue(text)) then
+      local effect = text:match("^使用：%s*(.+)") or text:match("^使用:%s*(.+)") or text:match("^Use:%s*(.+)")
+      if effect then
+        buffEffectCache[id] = buffEffectSummary(effect:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("%s+", " "))
+        return buffEffectCache[id]
+      end
+    end
+  end
+  return "效果请查看物品提示"
+end
+
+local function buffPrice(id)
+  if not WGA.EnchantGetPrice then return nil end
+  if buffPriceCache[id] ~= nil then return buffPriceCache[id] or nil end
+  local price = WGA.EnchantGetPrice(id)
+  price = type(price) == "number" and price > 0 and price or nil
+  buffPriceCache[id] = price or false
+  return price
+end
+
+local function buffMoney(price)
+  if not price then return "无报价" end
+  if WGA.EnchantFormatMoney then return WGA.EnchantFormatMoney(price) end
+  return tostring(math.floor(price)) .. "铜"
+end
+
+local function buffRows(category, level, class)
+  local candidates, rows = {}, {}
+  for _, group in ipairs(BUFF_CATEGORIES) do
+    if group.key == category then
+      for _, item in ipairs(group.items) do
+        local role = BUFF_ITEM_ROLES[item[1]] or group.role
+        if (not role or BUFF_CLASS_ROLES[class][role]) and item[2] <= level then
+          candidates[#candidates + 1] = { id = item[1], required = item[2], order = #candidates + 1 }
+        end
+      end
+      break
+    end
+  end
+  table.sort(candidates, function(a, b)
+    if a.required ~= b.required then return a.required > b.required end
+    return a.order < b.order
+  end)
+  local listKey = class .. ":" .. category .. ":" .. level
+  if buffListKey ~= listKey then
+    buffListKey = listKey
+    local levels, lastLevel, count = 0, nil, 0
+    for _, item in ipairs(candidates) do
+      if item.required ~= lastLevel then
+        levels, lastLevel = levels + 1, item.required
+      end
+      if levels > 3 then break end
+      count = count + 1
+    end
+    buffLimit = math.min(count, BUFF_INITIAL_LIMIT)
+  end
+  local loaded = math.min(#candidates, buffLimit or 0)
+  for i = 1, loaded do
+    local item = candidates[i]
+    local name, _, required, icon, itemLevel = buffItemInfo(item.id)
+    if type(required) ~= "number" or required <= level then
+      rows[#rows + 1] = {
+        id = item.id, required = type(required) == "number" and required or item.required, name = name,
+        icon = icon, itemLevel = itemLevel, price = buffPrice(item.id),
+      }
+    end
+  end
+  return rows, #candidates - loaded
+end
+
+local function buffTooltip(line)
+  if not GameTooltip or not line.buffItem then return end
+  GameTooltip:SetOwner(line, "ANCHOR_RIGHT")
+  GameTooltip:SetHyperlink("item:" .. line.buffItem.id)
+  if not line.selectionDisplay then
+    GameTooltip:AddLine(line.buffItem.selected and "点击取消选择" or "点击选择", 0.72, 0.78, 0.85)
+  end
+  GameTooltip:Show()
+end
+
+local function sortBuffRows(rows)
+  if not buffSortKey then return end
+  table.sort(rows, function(a, b)
+    local av, bv = a[buffSortKey], b[buffSortKey]
+    if av == nil and bv ~= nil then return false end
+    if bv == nil and av ~= nil then return true end
+    if type(av) == "string" then av = av:lower() end
+    if type(bv) == "string" then bv = bv:lower() end
+    if av ~= bv then
+      if buffSortDesc then return av > bv end
+      return av < bv
+    end
+    if buffSortKey == "required" and a.itemLevel ~= b.itemLevel then
+      if a.itemLevel == nil then return false end
+      if b.itemLevel == nil then return true end
+      if buffSortDesc then return a.itemLevel > b.itemLevel end
+      return a.itemLevel < b.itemLevel
+    end
+    return a.id < b.id
+  end)
+end
+
+local function buffSelection()
+  local entries, seen = {}, {}
+  for _, group in ipairs(BUFF_CATEGORIES) do
+    for _, item in ipairs(group.items) do
+      if buffSelected[item[1]] and not seen[item[1]] then
+        entries[#entries + 1] = { id = item[1], count = 1 }
+        seen[item[1]] = true
+      end
+    end
+  end
+  return entries
+end
+
+local function buffAuctionOpen()
+  for _, name in ipairs(BUFF_AUCTION_FRAMES) do
+    local frame = _G[name]
+    if frame and type(frame.IsShown) == "function" and frame:IsShown() then return true end
+  end
+  return false
+end
+
+local function hookBuffAuctionFrames()
+  for _, name in ipairs(BUFF_AUCTION_FRAMES) do
+    local frame = _G[name]
+    if frame and not buffAuctionHooks[frame] and type(frame.HookScript) == "function" then
+      buffAuctionHooks[frame] = true
+      local function changed()
+        buffSearchMessage, buffSearchWaiting = nil, nil
+        if buffPanel and buffPanel:IsShown() then paintBuffPanel() end
+      end
+      frame:HookScript("OnShow", changed)
+      frame:HookScript("OnHide", changed)
+    end
+  end
+end
+
+local function buffSearchName(id)
+  if C_Item and C_Item.GetItemNameByID then
+    local ok, name = pcall(C_Item.GetItemNameByID, id)
+    if ok and type(name) == "string" and name ~= "" then return name end
+  end
+  if type(GetItemInfo) == "function" then
+    local ok, name = pcall(GetItemInfo, id)
+    if ok and type(name) == "string" and name ~= "" then return name end
+  end
+end
+
+local function buffSearchStatus(entries)
+  if #entries == 0 then return "请先选择物品" end
+  if not buffAuctionOpen() then return "请先打开拍卖行" end
+  if not WGA.EnchantAuctionatorShoppingAvailable or not WGA.EnchantAuctionatorShoppingAvailable()
+    or not WGA.EnchantAuctionatorShopMaterials then
+    return "需要启用订单模块和 Auctionator"
+  end
+end
+
+local function searchBuffSelection()
+  local entries = buffSelection()
+  buffSearchWaiting = nil
+  buffSearchMessage = buffSearchStatus(entries)
+  if not buffSearchMessage then
+    for _, entry in ipairs(entries) do
+      if not buffSearchName(entry.id) then
+        buffItemInfo(entry.id)
+        buffSearchWaiting = entry.id
+        buffSearchMessage = "物品名称尚未加载（#" .. entry.id .. "），请稍后重试"
+        break
+      end
+    end
+  end
+  if not buffSearchMessage then
+    local ok, why, detail = WGA.EnchantAuctionatorShopMaterials(entries)
+    if ok then
+      buffSearchMessage = "已创建临时购物清单，共 " .. #entries .. " 项"
+    elseif why == "notemp" then
+      buffSearchMessage = "此版本的 Auctionator 不支持临时购物清单"
+    elseif why == "nosupport" then
+      buffSearchMessage = "需要启用订单模块和 Auctionator"
+    elseif why == "empty" then
+      buffSearchMessage = "物品名称尚未加载，请稍后重试"
+    else
+      buffSearchMessage = "创建临时购物清单失败：" .. tostring(detail or why or "未知错误")
+    end
+  end
+  buffPanel.searchHint:SetText(buffSearchMessage)
+end
+
+local function paintBuffRows()
+  if not buffPanel or not buffPanel.listRows then return end
+  local rows, scroll = buffPanel.listRows, buffPanel.list.scroll
+  local offset = scroll:GetVerticalScroll() or 0
+  local height = scroll:GetHeight() or 0
+  if height <= 0 then height = 280 end
+  local first = math.max(1, math.floor(offset / BUFF_ROW_HEIGHT))
+  local count = math.min(BUFF_INITIAL_LIMIT, math.ceil(height / BUFF_ROW_HEIGHT) + 2)
+  for i = 1, count do
+    local index = first + i - 1
+    local item = rows[index]
+    local row = buffPanel.rows[i]
+    if item then
+      if not row then
+        row = Widgets:Row(buffPanel.list.child, 360, 42)
+        row.icon = row:CreateTexture(nil, "ARTWORK")
+        row.icon:SetSize(28, 28)
+        row.icon:SetPoint("LEFT", 8, 0)
+        row.price = Widgets:Text(row, "small", "", "accent")
+        row.price:SetPoint("RIGHT", -8, 0)
+        row.price:SetWidth(135)
+        row.price:SetJustifyH("RIGHT")
+        row.title:ClearAllPoints()
+        row.title:SetPoint("LEFT", row.icon, "RIGHT", 6, 9)
+        row.title:SetPoint("RIGHT", row.price, "LEFT", -6, 9)
+        row.sub:ClearAllPoints()
+        row.sub:SetPoint("LEFT", row.icon, "RIGHT", 6, -10)
+        row.sub:SetPoint("RIGHT", row.price, "LEFT", -6, -10)
+        row:SetScript("OnClick", function(self)
+          toggleBuffItem(self.buffItem.id)
+          buffSearchMessage = nil
+          paintBuffPanel()
+        end)
+        row:HookScript("OnEnter", function(self) buffTooltip(self) end)
+        row:HookScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+        buffPanel.rows[i] = row
+      end
+      row:ClearAllPoints()
+      row:SetPoint("TOPLEFT", 0, -((index - 1) * BUFF_ROW_HEIGHT))
+      row:SetPoint("TOPRIGHT", 0, -((index - 1) * BUFF_ROW_HEIGHT))
+      item.selected = buffSelected[item.id] and true or false
+      row.buffItem, row.buffName = item, item.name or ("物品 #" .. item.id)
+      row.title:SetText(row.buffName .. buffBagLabel(item.id))
+      row.icon:SetTexture(item.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+      row.sub:SetText((item.required > 0 and (item.required .. "级 · ") or "") .. buffItemEffect(item.id))
+      row.price:SetText("单价：" .. buffMoney(item.price))
+      row:SetSelected(item.selected)
+      row:Show()
+    elseif row then
+      row:Hide()
+    end
+  end
+  for i = count + 1, #buffPanel.rows do buffPanel.rows[i]:Hide() end
+end
+
+paintBuffPanel = function()
+  if not buffPanel then return end
+  local className, class = UnitClass("player")
+  local level = UnitLevel("player")
+  local supported = type(class) == "string" and BUFF_CLASS_ROLES[class]
+    and type(level) == "number" and level > 0
+  buffPanel.title:SetText("消耗品" .. (supported and type(className) == "string" and (" · " .. className) or ""))
+  local groups = {}
+  if supported then
+    for _, group in ipairs(BUFF_CATEGORIES) do
+      if group.key == buffCategory and group.role and not BUFF_CLASS_ROLES[class][group.role] then
+        buffCategory = "armor"
+        break
+      end
+    end
+    for _, group in ipairs(BUFF_CATEGORIES) do
+      if not group.role or BUFF_CLASS_ROLES[class][group.role] then
+        local selected = {}
+        for _, item in ipairs(group.items) do
+          if buffSelected[item[1]] then selected[#selected + 1] = item[1] end
+        end
+        groups[#groups + 1] = {
+          key = group.key, name = group.name .. (#selected > 0 and (" (" .. #selected .. ")") or ""),
+        }
+        for _, id in ipairs(selected) do
+          local _, _, _, icon = buffItemInfo(id)
+          local count = buffBagCount(id)
+          groups[#groups + 1] = {
+            key = group.key, id = id, icon = icon,
+            name = count and tostring(count) or "?",
+          }
+        end
+      end
+    end
+  end
+  for _, row in ipairs(buffPanel.groupRows) do row:Hide() end
+  for i, group in ipairs(groups) do
+    local row = buffPanel.groupRows[i]
+    if not row then
+      row = Widgets:Row(buffPanel.groups.child, 160, 26)
+      row.title:ClearAllPoints()
+      row.title:SetPoint("LEFT", 10, 0)
+      row.title:SetPoint("RIGHT", -8, 0)
+      row.sub:Hide()
+      row.icon = row:CreateTexture(nil, "ARTWORK")
+      row.icon:SetSize(22, 22)
+      row.icon:SetPoint("LEFT", 18, 0)
+      row:SetScript("OnClick", function(self)
+        if not self.buffItem then
+          buffCategory = self.groupKey
+          buffPanel.list.scroll:SetVerticalScroll(0)
+          buffSearchMessage = nil
+          paintBuffPanel()
+        end
+      end)
+      row:HookScript("OnEnter", function(self) if self.buffItem then buffTooltip(self) end end)
+      row:HookScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+      buffPanel.groupRows[i] = row
+    end
+    row:ClearAllPoints()
+    row:SetPoint("TOPLEFT", 0, -((i - 1) * 28))
+    row:SetPoint("TOPRIGHT", 0, -((i - 1) * 28))
+    row.groupKey = group.key
+    row.buffItem = group.id and { id = group.id, selected = true } or nil
+    row.selectionDisplay = group.id ~= nil
+    row.title:ClearAllPoints()
+    row.title:SetPoint("LEFT", group.id and 46 or 10, 0)
+    row.title:SetPoint("RIGHT", -8, 0)
+    if group.id then
+      row.icon:SetTexture(group.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+      row.icon:Show()
+    else
+      row.icon:Hide()
+    end
+    row.title:SetText(group.name)
+    row:SetSelected(not group.id and group.key == buffCategory)
+    row:Show()
+  end
+  buffPanel.groups:SetContentHeight(math.max(1, #groups * 28))
+  local rows, remaining = {}, 0
+  if supported then rows, remaining = buffRows(buffCategory, level, class) end
+  sortBuffRows(rows)
+  buffPanel.listRows = rows
+  if remaining > 0 then
+    buffPanel.moreBtn:ClearAllPoints()
+    buffPanel.moreBtn:SetPoint("TOPLEFT", buffPanel.list.child, "TOPLEFT", 0, -(#rows * BUFF_ROW_HEIGHT))
+    buffPanel.moreBtn:SetPoint("TOPRIGHT", buffPanel.list.child, "TOPRIGHT", 0, -(#rows * BUFF_ROW_HEIGHT))
+    buffPanel.moreBtn:SetLabel("显示更多（剩余 " .. remaining .. "）")
+    buffPanel.moreBtn:Show()
+  else
+    buffPanel.moreBtn:Hide()
+  end
+  buffPanel.list:SetContentHeight(math.max(1, #rows * BUFF_ROW_HEIGHT + (remaining > 0 and 32 or 0)))
+  paintBuffRows()
+  if not supported then
+    buffPanel.empty:SetText(not class and "无法读取角色职业"
+      or not BUFF_CLASS_ROLES[class] and "当前职业暂无消耗品清单" or "无法读取角色等级")
+    buffPanel.empty:Show()
+  elseif #rows == 0 then
+    buffPanel.empty:SetText("当前分类没有符合等级的条目")
+    buffPanel.empty:Show()
+  else
+    buffPanel.empty:Hide()
+  end
+  buffPanel.hint:SetText(WGA.EnchantGetPrice
+    and "含混合职业各天赋；默认最高3个等级、20项，更多每次10项，排序仅限已加载。同类部分单选，叠加以游戏为准；价格非实时。"
+    or "含混合职业各天赋；默认最高3个等级、20项，更多每次10项，排序仅限已加载。请启用订单模块查看估价并搜索。")
+  local entries = buffSelection()
+  local searchStatus = buffSearchStatus(entries)
+  buffPanel.searchBtn:SetLabel("搜索 (" .. #entries .. ")")
+  buffPanel.searchBtn:SetAlpha(searchStatus and 0.45 or 1)
+  buffPanel.searchHint:SetText(buffSearchMessage or searchStatus or "搜索所选物品，生成临时购物清单")
+  for key, button in pairs(buffPanel.sortButtons) do
+    local names = { name = "名称", required = "等级", price = "价格" }
+    button:SetLabel(names[key] .. (buffSortKey == key and (buffSortDesc and " ▼" or " ▲") or ""))
+    button:SetSelected(buffSortKey == key)
+  end
+end
+
+function WGA.ShowBuffPanel()
+  local host = WGA.GetCharsDetailHost and WGA.GetCharsDetailHost()
+  if not host then
+    print("|cffff6666WGA|r 请先打开自己的角色页")
+    return
+  end
+  if not loadBuffSelection() then return end
+  if WGA.EnsureModule then WGA.EnsureModule("orders") end
+  if WGA.HideUpgradePanel then WGA.HideUpgradePanel(true) end
+  if not buffPanel then
+    local p = Widgets:Panel(host)
+    p:SetAllPoints(host)
+    p:SetFrameLevel((host:GetFrameLevel() or 1) + 20)
+    p:EnableMouse(true)
+    p.title = Widgets:Text(p, "heading", "消耗品", "text")
+    p.title:SetPoint("TOPLEFT", 12, -10)
+    local back = Widgets:Button(p, "返回装备", 88, 24)
+    back:SetPoint("TOPRIGHT", -12, -8)
+    back:SetScript("OnClick", function() WGA.HideBuffPanel() end)
+    local refresh = Widgets:Button(p, "刷新估价", 88, 24)
+    refresh:SetPoint("RIGHT", back, "LEFT", -8, 0)
+    refresh:SetScript("OnClick", function()
+      buffPriceCache = {}
+      paintBuffPanel()
+    end)
+    p.searchBtn = Widgets:Button(p, "搜索 (0)", 88, 24)
+    p.searchBtn:SetPoint("RIGHT", refresh, "LEFT", -8, 0)
+    p.searchBtn:SetScript("OnClick", searchBuffSelection)
+    p.hint = Widgets:Text(p, "small", "", "muted")
+    p.hint:SetPoint("TOPLEFT", 12, -40)
+    p.hint:SetPoint("TOPRIGHT", -12, -40)
+    p.hint:SetJustifyH("LEFT")
+    if p.hint.SetWordWrap then p.hint:SetWordWrap(true) end
+    p.searchHint = Widgets:Text(p, "small", "", "muted")
+    p.searchHint:SetPoint("TOPLEFT", 12, -82)
+    p.searchHint:SetPoint("TOPRIGHT", -12, -82)
+    p.searchHint:SetJustifyH("LEFT")
+    p.groups = Widgets:ScrollArea(p, 160, 280)
+    p.groups:SetPoint("TOPLEFT", 8, -132)
+    p.groups:SetPoint("BOTTOMLEFT", 8, 8)
+    p.groups:SetWidth(160)
+    p.list = Widgets:ScrollArea(p, 400, 280)
+    p.list:SetPoint("TOPLEFT", p.groups, "TOPRIGHT", 8, 0)
+    p.list:SetPoint("BOTTOMRIGHT", -8, 8)
+    p.moreBtn = Widgets:Button(p.list.child, "显示更多", 120, 24)
+    p.moreBtn:SetScript("OnClick", function()
+      buffLimit = (buffLimit or 0) + BUFF_MORE_COUNT
+      paintBuffPanel()
+    end)
+    p.moreBtn:Hide()
+    p.list.scroll:HookScript("OnVerticalScroll", paintBuffRows)
+    p.list:HookScript("OnSizeChanged", paintBuffRows)
+    p.sortButtons = {}
+    local previous
+    for _, key in ipairs({ "price", "required", "name" }) do
+      local button = Widgets:Button(p, "", 68, 22)
+      if previous then
+        button:SetPoint("RIGHT", previous, "LEFT", -4, 0)
+      else
+        button:SetPoint("TOPRIGHT", -8, -106)
+      end
+      local sortKey = key
+      button:SetScript("OnClick", function()
+        if buffSortKey == sortKey then buffSortDesc = not buffSortDesc
+        else buffSortKey, buffSortDesc = sortKey, false end
+        p.list.scroll:SetVerticalScroll(0)
+        paintBuffPanel()
+      end)
+      p.sortButtons[key] = button
+      previous = button
+    end
+    p.empty = Widgets:Text(p.list, "body", "", "muted")
+    p.empty:SetPoint("TOPLEFT", 12, -12)
+    p.empty:SetPoint("TOPRIGHT", -12, -12)
+    p.empty:SetJustifyH("LEFT")
+    p.groupRows, p.rows = {}, {}
+    p:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+    p:RegisterEvent("BAG_UPDATE_DELAYED")
+    p:RegisterEvent("AUCTION_HOUSE_SHOW")
+    p:RegisterEvent("AUCTION_HOUSE_CLOSED")
+    p:RegisterEvent("PLAYER_LEVEL_UP")
+    p:SetScript("OnEvent", function(self, event, id)
+      if event == "AUCTION_HOUSE_SHOW" or event == "AUCTION_HOUSE_CLOSED" then
+        hookBuffAuctionFrames()
+        buffPriceCache = {}
+        buffSearchMessage = nil
+        buffSearchWaiting = nil
+        if self:IsShown() then paintBuffPanel() end
+      elseif event == "PLAYER_LEVEL_UP" and self:IsShown() then
+        self.list.scroll:SetVerticalScroll(0)
+        paintBuffPanel()
+      elseif event == "BAG_UPDATE_DELAYED" and self:IsShown() then
+        self.buffItemsDirty = true
+      elseif event == "GET_ITEM_INFO_RECEIVED" and requestedBuffItems[id] then
+        buffEffectCache[id] = nil
+        buffPriceCache[id] = nil
+        if id == buffSearchWaiting and buffSearchName(id) then
+          buffSearchMessage, buffSearchWaiting = nil, nil
+        end
+        if self:IsShown() then self.buffItemsDirty = true end
+      end
+    end)
+    p:SetScript("OnUpdate", function(self)
+      if self.buffItemsDirty then
+        self.buffItemsDirty = nil
+        if self:IsShown() then paintBuffPanel() end
+      end
+    end)
+    buffPanel = p
+  end
+  hookBuffAuctionFrames()
+  buffPanel:Show()
+  if buffPanel.Raise then buffPanel:Raise() end
+  paintBuffPanel()
+end
+
+function WGA.HideBuffPanel()
+  if buffPanel then buffPanel:Hide() end
 end

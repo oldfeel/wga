@@ -58,8 +58,8 @@ function Widgets:Text(parent, fontKey, text, colorName)
 end
 
 --- MUI Button：contained（主色）/ 默认 outlined 风；selected ≈ contained primary
-function Widgets:Button(parent, text, width, height)
-  local btn = CreateFrame("Button", nil, parent)
+function Widgets:Button(parent, text, width, height, name)
+  local btn = CreateFrame("Button", name, parent)
   local h = height or Theme.sizes.buttonHeight
   btn:SetSize(width or 100, h)
 

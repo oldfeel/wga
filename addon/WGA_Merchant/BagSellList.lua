@@ -21,26 +21,45 @@ function WGA.BagSellListActive()
   return L.active and true or false
 end
 
+function WGA.BagSellListBusy()
+  return (L.active or L.autoWaiting) and true or false
+end
+
 local function say(msg)
   S.say(msg)
 end
 
 function WGA.BagSellRows()
-  local rows = {}
+  local rows, pending = {}, false
+  local protectedItems, err = S.sellProtectedItems()
+  if not protectedItems then return rows, false, err end
   S.eachBagSlot(function(bag, slot, info)
-    if info.isLocked then return end
     if S.isQuestSlot(bag, slot) then return end
     if info.hasNoValue then return end
-    local itemId = tonumber(info.itemID)
+    local itemId = tonumber(info.itemID) or S.itemIdOf(info.hyperlink)
+    if itemId and protectedItems[itemId] then return end
+    if itemId and S.isSellIgnored(itemId) then return end
+    local selected = itemId and S.checked("sell", itemId)
+    local grayPossible = WGA.MerchantOn and WGA.MerchantOn("sell_gray")
+      and (tonumber(info.quality) == nil or tonumber(info.quality) == 0)
+    if info.isLocked then
+      if selected or grayPossible then pending = true end
+      return
+    end
     local item = S.itemInfo(info.hyperlink or itemId)
     if not item then
       S.requestItem(itemId)
+      if selected or grayPossible then pending = true end
       return
     end
+    itemId = item.id or itemId
+    if not itemId or protectedItems[itemId] or S.isSellIgnored(itemId) then return end
     if (item.sell or 0) <= 0 then return end
     if item.bindType == 4 then return end
     local count = tonumber(info.stackCount) or 1
     local upgrade = S.isUpgrade(item.link or info.hyperlink)
+    local quality = item.quality or tonumber(info.quality)
+    local autoGray = quality == 0 and WGA.MerchantOn and WGA.MerchantOn("sell_gray")
     rows[#rows + 1] = {
       bag = bag,
       slot = slot,
@@ -49,17 +68,46 @@ function WGA.BagSellRows()
       link = item.link or info.hyperlink,
       icon = item.icon or info.iconFileID,
       count = count,
-      quality = item.quality or tonumber(info.quality),
+      quality = quality,
       classID = item.classID,
       category = S.bagCategory(item, item.quality or info.quality),
       vendor = (item.sell or 0) * count,
       vendorUnit = item.sell or 0,
       ah = S.ahPrice(item.link or info.hyperlink, item.id or itemId),
       upgrade = upgrade,
-      checked = S.checked("sell", item.id or itemId),
+      autoGray = autoGray and true or false,
+      checked = autoGray or S.checked("sell", itemId),
     }
   end)
-  return rows
+  return rows, pending
+end
+
+local function refreshIgnored()
+  if WGA.SyncBaganatorCategories then WGA.SyncBaganatorCategories() end
+  if WGA.RefreshBagList then WGA.RefreshBagList() end
+end
+
+function WGA.BagSellIgnoredRows()
+  return S.ignoredRows("sell")
+end
+
+function WGA.BagSellIgnore(itemId, name, category)
+  itemId = tonumber(itemId)
+  if not itemId then S.say("无法忽略：物品 ID 不可用"); return false end
+  S.ignoredStore("sell")[itemId] = { name = tostring(name or ""), category = tostring(category or "") }
+  S.setChecked("sell", itemId, false)
+  refreshIgnored()
+  S.say("已加入出售忽略列表")
+  return true
+end
+
+function WGA.BagSellRestoreIgnore(itemId)
+  itemId = tonumber(itemId)
+  if not itemId then S.say("无法恢复：物品 ID 不可用"); return false end
+  S.ignoredStore("sell")[itemId] = nil
+  refreshIgnored()
+  S.say("已从出售忽略列表恢复")
+  return true
 end
 
 local function slotStillHas(sale)
@@ -116,7 +164,7 @@ local function schedule(delay)
   end
 end
 
-local function nextQueued()
+local function nextQueued(protectedItems)
   local queue = L.queue
   if type(queue) ~= "table" then return nil end
   while #queue > 0 do
@@ -124,7 +172,8 @@ local function nextQueued()
     local info = S.containerInfo(want.bag, want.slot)
     if info and (info.itemID or info.hyperlink) and not info.isLocked then
       local itemId = tonumber(info.itemID)
-      if not want.itemId or not itemId or itemId == want.itemId then
+      if not protectedItems[itemId or want.itemId] and not S.isSellIgnored(itemId or want.itemId)
+        and (not want.itemId or not itemId or itemId == want.itemId) then
         return want, info
       end
     end
@@ -134,6 +183,10 @@ end
 
 function WGA.BagSellListStep()
   if not L.active then return end
+  if L.automatic and not WGA.MerchantOn("auto_sell") then
+    finish("自动出售已关闭，清单出售已停止")
+    return
+  end
   if not S.merchantOpen() then
     finish("商人已关闭，清单出售没有完成")
     return
@@ -172,7 +225,12 @@ function WGA.BagSellListStep()
     L.pending = nil
   end
 
-  local want, info = nextQueued()
+  local protectedItems, readError = S.sellProtectedItems()
+  if not protectedItems then
+    finish(readError .. "，清单出售已停止")
+    return
+  end
+  local want, info = nextQueued(protectedItems)
   if not want then
     finish()
     return
@@ -204,7 +262,7 @@ function WGA.BagSellListOnBag()
 end
 
 local function collectTargets(onlyChecked, one)
-  local rows = WGA.BagSellRows()
+  local rows, pending, err = WGA.BagSellRows()
   local queue = {}
   for i = 1, #rows do
     local row = rows[i]
@@ -218,10 +276,10 @@ local function collectTargets(onlyChecked, one)
       queue[#queue + 1] = { bag = row.bag, slot = row.slot, itemId = row.id }
     end
   end
-  return queue
+  return queue, pending, err
 end
 
-local function startQueue(queue)
+local function startQueue(queue, automatic)
   if L.active then
     say("正在出售，请稍候")
     return false
@@ -248,6 +306,7 @@ local function startQueue(queue)
   end
   L.token = (L.token or 0) + 1
   L.active = true
+  L.automatic = automatic and true or false
   L.waiting = false
   L.timer = false
   L.queue = queue
@@ -261,11 +320,69 @@ local function startQueue(queue)
 end
 
 function WGA.BagSellChecked()
-  return startQueue(collectTargets(true))
+  if L.autoWaiting then WGA.BagSellAutoStop() end
+  local queue, _, err = collectTargets(true)
+  if err then return false end
+  return startQueue(queue)
+end
+
+function WGA.BagSellAuto()
+  local queue, pending, err = collectTargets(true)
+  if err then return false end
+  if pending then
+    if not C_Timer or type(C_Timer.After) ~= "function" then
+      say("物品信息未就绪，自动出售未开始")
+      return false
+    end
+    L.autoWaiting = true
+    L.autoTries = 0
+    L.autoToken = (L.autoToken or 0) + 1
+    local token = L.autoToken
+    local function retry()
+      if token ~= L.autoToken or not L.autoWaiting then return end
+      if not S.merchantOpen() or not WGA.MerchantOn("auto_sell") then
+        L.autoWaiting = false
+        return
+      end
+      S.markBagsDirty()
+      local ready, stillPending, readError = collectTargets(true)
+      if readError then L.autoWaiting = false; return end
+      if not stillPending then
+        L.autoWaiting = false
+        if #ready > 0 then startQueue(ready, true) end
+      else
+        L.autoTries = L.autoTries + 1
+        if L.autoTries >= 25 then
+          L.autoWaiting = false
+          say("物品信息未就绪，自动出售未开始")
+        else
+          C_Timer.After(0.2, retry)
+        end
+      end
+    end
+    C_Timer.After(0.2, retry)
+    return true
+  end
+  if #queue == 0 then return false end
+  return startQueue(queue, true)
+end
+
+function WGA.BagSellAutoStop(reason)
+  if L.autoWaiting then
+    L.autoWaiting = false
+    L.autoToken = (L.autoToken or 0) + 1
+  end
+  if L.active and L.automatic then
+    L.token = (L.token or 0) + 1
+    finish(reason or "自动出售已关闭，清单出售已停止")
+  end
 end
 
 function WGA.BagSellOne(bag, slot)
-  return startQueue(collectTargets(false, { bag = bag, slot = slot }))
+  if L.autoWaiting then WGA.BagSellAutoStop() end
+  local queue, _, err = collectTargets(false, { bag = bag, slot = slot })
+  if err then return false end
+  return startQueue(queue)
 end
 
 function WGA.BagSellListStop(reason)

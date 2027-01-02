@@ -52,6 +52,20 @@ local function ensureCategories(prof)
     local cat = prof.custom_categories[spec.id]
     if type(cat) ~= "table" or cat.name ~= name then
       prof.custom_categories[spec.id] = { name = name, search = type(cat) == "table" and cat.search or "" }
+      cat = prof.custom_categories[spec.id]
+      changed = true
+    end
+    if type(cat.search) == "string" and cat.search ~= "" then
+      local db = S.ensureDB()
+      if type(db.category_search_backup) ~= "table" then db.category_search_backup = {} end
+      local profileKey = BAGANATOR_CURRENT_PROFILE or "DEFAULT"
+      if type(db.category_search_backup[profileKey]) ~= "table" then db.category_search_backup[profileKey] = {} end
+      db.category_search_backup[profileKey][spec.id] = cat.search
+      cat.search = ""
+      changed = true
+      S.say(name .. "分类的自定义搜索已备份并移除，以便只显示已选物品")
+    elseif type(cat.search) ~= "string" then
+      cat.search = ""
       changed = true
     end
     local mods = prof.category_modifications[spec.id]
@@ -78,13 +92,10 @@ end
 
 local function sellItems()
   local map = {}
-  local useChecked = not S or S.catFlag("sell_cat_checked", true)
-  local useMarked = not S or S.catFlag("sell_cat_marked", true)
   local rows = WGA.BagSellRows and WGA.BagSellRows() or {}
   for i = 1, #rows do
     local row = rows[i]
-    local marked = row.link and WGA.BagSellWorthVendor and WGA.BagSellWorthVendor(row.link)
-    if (useChecked and row.checked) or (useMarked and marked) then
+    if row.checked then
       addItem(map, row.id)
     end
   end
@@ -93,12 +104,10 @@ end
 
 local function deItems()
   local map = {}
-  local useAll = not S or S.catFlag("de_cat_all", true)
-  local useChecked = not S or S.catFlag("de_cat_checked", true)
   local rows = WGA.BagDisenchantRows and WGA.BagDisenchantRows() or {}
   for i = 1, #rows do
     local row = rows[i]
-    if useAll or (useChecked and row.checked) then
+    if row.checked then
       addItem(map, row.id)
     end
   end
@@ -107,12 +116,12 @@ end
 
 local function buyItems()
   local map = {}
-  if S and not S.catFlag("buy_cat_bag", true) then return map end
   if not S then return map end
   local buy = S.charDB().buy
   S.eachBagSlot(function(_, _, info)
     local id = tonumber(info.itemID)
-    if id and (buy[id] or buy[tostring(id)]) then
+    local entry = id and (buy[id] or buy[tostring(id)])
+    if type(entry) == "table" and entry.checked then
       addItem(map, id)
     end
   end)
@@ -121,12 +130,10 @@ end
 
 local function discardItems()
   local map = {}
-  local useChecked = not S or S.catFlag("discard_cat_checked", true)
-  local useRule = not S or S.catFlag("discard_cat_rule", true)
   local rows = WGA.BagDiscardRows and WGA.BagDiscardRows() or {}
   for i = 1, #rows do
     local row = rows[i]
-    if (useChecked and row.checked) or (useRule and row.rule and row.rule ~= "") then
+    if row.checked then
       addItem(map, row.id)
     end
   end
@@ -159,11 +166,12 @@ function WGA.SyncBaganatorCategories()
   local prof = profile()
   if not prof then return end
   local changed = ensureCategories(prof)
+  local enabled = not WGA.BagProcessingOn or WGA.BagProcessingOn()
   local sets = {
-    wga_sell = sellItems(),
-    wga_de = deItems(),
-    wga_discard = discardItems(),
-    wga_buy = buyItems(),
+    wga_sell = enabled and sellItems() or {},
+    wga_de = enabled and deItems() or {},
+    wga_discard = enabled and discardItems() or {},
+    wga_buy = enabled and buyItems() or {},
   }
   -- 同一件只进一个分类：丢弃优先，然后分解，再购买，最后出售
   for key in pairs(sets.wga_discard) do

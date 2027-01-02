@@ -1,4 +1,4 @@
---[[ 背包处理窗口：出售、分解、丢弃、购买、设置。列表样式对齐拍卖行装备表。 ]]
+--[[ 背包处理窗口：出售、分解、丢弃、购买和设置。 ]]
 
 WGA = WGA or {}
 
@@ -12,6 +12,11 @@ local entry
 local refreshWait
 local collapsed = {}
 local discardIgnoreView = false
+local sellIgnoreView = false
+
+local function inIgnoreView()
+  return (tab == "sell" and sellIgnoreView) or (tab == "discard" and discardIgnoreView)
+end
 
 local function discardTitle()
   if S.discardTitle then return S.discardTitle() end
@@ -30,7 +35,7 @@ local COLS = {
   sell = {
     { key = "name", title = "物品", width = 0 },
     { key = "count", title = "数量", width = 40 },
-    { key = "vendor", title = "卖店价", width = 96 },
+    { key = "vendor", title = "卖店价", width = 120 },
     { key = "ah", title = "拍卖价", width = 96 },
     { key = "act", title = "操作", width = 52 },
   },
@@ -51,7 +56,7 @@ local COLS = {
   },
   buy = {
     { key = "name", title = "物品", width = 0 },
-    { key = "count", title = "数量", width = 64 },
+    { key = "count", title = "数量", width = 100 },
     { key = "buyPrice", title = "购买价", width = 96 },
     { key = "ah", title = "拍卖价", width = 96 },
     { key = "act", title = "操作", width = 52 },
@@ -109,6 +114,14 @@ local function say(msg)
   S.say(msg)
 end
 
+local function canOpenSettings()
+  if view and view.deBtn and view.deBtn:IsShown() and InCombatLockdown and InCombatLockdown() then
+    say("战斗中不能切换到背包处理设置")
+    return false
+  end
+  return true
+end
+
 local function uiText(parent, fontKey, text, colorName)
   local Widgets = WGA.Widgets
   if Widgets and Widgets.Text then
@@ -141,7 +154,10 @@ local function makeHeader(parent, text, width)
 end
 
 local function rowsForTab()
-  if tab == "sell" then return WGA.BagSellRows and WGA.BagSellRows() or {} end
+  if tab == "sell" then
+    if sellIgnoreView then return WGA.BagSellIgnoredRows and WGA.BagSellIgnoredRows() or {} end
+    return WGA.BagSellRows and WGA.BagSellRows() or {}
+  end
   if tab == "de" then return WGA.BagDisenchantRows and WGA.BagDisenchantRows() or {} end
   if tab == "discard" then
     if discardIgnoreView then return WGA.BagDiscardIgnoredRows and WGA.BagDiscardIgnoredRows() or {} end
@@ -149,6 +165,58 @@ local function rowsForTab()
   end
   if tab == "buy" then return WGA.BagBuyRows and WGA.BagBuyRows() or {} end
   return {}
+end
+
+local function filterPrefs()
+  local prefs = listPrefs()
+  if type(prefs.filters) ~= "table" then prefs.filters = {} end
+  if type(prefs.filters[tab]) ~= "table" then prefs.filters[tab] = {} end
+  return prefs.filters[tab]
+end
+
+local function worthVendor(row)
+  local vendor = tonumber(row.vendorUnit)
+  if not vendor then
+    local total, count = tonumber(row.vendor), tonumber(row.count)
+    if total and count and count > 0 then vendor = total / count end
+  end
+  if not vendor or vendor <= 0 or row.upgrade then return false end
+  local ah = tonumber(row.ah)
+  if not ah or ah <= 0 then return tonumber(row.quality) == 0 end
+  return math.floor(ah * 0.95) - math.floor(vendor * 0.05) <= vendor
+end
+
+local function filterRows(rows)
+  if inIgnoreView() then return rows end
+  local filter = filterPrefs()
+  local quality = tonumber(filter.quality)
+  local query = type(filter.search) == "string" and filter.search:lower():match("^%s*(.-)%s*$") or ""
+  local enchanting = S.hasEnchanting()
+  local filtered = {}
+  for i = 1, #rows do
+    local row = rows[i]
+    local match = (not quality or tonumber(row.quality) == quality)
+      and (query == "" or tostring(row.name or ""):lower():find(query, 1, true) ~= nil)
+    if match and tab == "sell" and filter.sellWorth then match = worthVendor(row) end
+    for _, key in ipairs({ "vendor", "ah", "de" }) do
+      local min = tonumber(filter[key .. "Min"])
+      local max = tonumber(filter[key .. "Max"])
+      if match and (min or max) and (key ~= "de" or enchanting) then
+        local value = key == "vendor" and (tab == "buy" and row.buyPrice or row.vendor) or row[key]
+        if key == "de" and value == nil then
+          local item = S.itemInfo(row.link or row.id)
+          if item and S.canDisenchantItem(nil, item) then value = S.disenchantValue(item) end
+        end
+        value = tonumber(value)
+        if not value or (key ~= "vendor" and value <= 0)
+          or (min and value < min * 100) or (max and value > max * 100) then
+          match = false
+        end
+      end
+    end
+    if match then filtered[#filtered + 1] = row end
+  end
+  return filtered
 end
 
 local function splitChecked(rows)
@@ -165,7 +233,6 @@ end
 
 local function sortValue(row, key)
   if key == "name" then return tostring(row.name or "") end
-  if key == "rule" then return tostring(row.rule or "") end
   if key == "count" then return tonumber(row.count) or 0 end
   if key == "vendor" then return tonumber(row.vendor) or 0 end
   if key == "ah" then return tonumber(row.ah) or 0 end
@@ -287,7 +354,9 @@ local function groupRows(leftRows, rightRows)
 end
 
 local function emptyText()
-  if tab == "sell" then return "背包里没有可出售的物品" end
+  if tab == "sell" then
+    return sellIgnoreView and "忽略列表为空" or "背包里没有可出售的物品"
+  end
   if tab == "de" then
     local why = WGA.BagDisenchantReason and WGA.BagDisenchantReason()
     if why and why:find("附魔", 1, true) then return why end
@@ -298,39 +367,31 @@ local function emptyText()
     return "背包里没有可丢弃的物品"
   end
   if tab == "buy" then
-    if S.merchantOpen() then return "当前商人没有出售清单里的物品。可点「加入商人货物」。" end
-    return "购买清单是空的。打开商人后可加入货物。"
+    return "购买清单为空。打开商人后自动显示货物。"
   end
   return "没有物品"
 end
 
 local function hintText()
   if tab == "sell" then
-    if not S.merchantOpen() then return "点击物品可移入或移出已选；出售需要打开商人。" end
-    return "点击物品调整选择；已选物品可一键出售，也可点该行「出售」。"
+    if sellIgnoreView then return "忽略的物品不会标记、自动归类或自动出售；点击「恢复」可移出忽略列表。" end
+    return "可选择灰色垃圾，开启自动出售后打开商人时出售已选物品。"
   end
   if tab == "de" then
     return WGA.BagDisenchantReason() or "点击物品调整选择；也可点该行后分解单件。"
   end
   if tab == "discard" then
     if discardIgnoreView then return "忽略列表中的物品不会出现在丢弃候选中；点击「恢复」可移出忽略列表。" end
-    if S.catFlag("discard_auto", false) then
-      return "点击物品调整选择；自动丢弃会处理命中规则且不是提升装备的物品。高品质物品仍可能要确认。"
-    end
-    return "点击物品调整选择；规则命中只作提示。已选物品可一键丢弃，操作前会确认。高品质物品可能还要再确认一次。"
+    return "点击物品调整选择；点击按钮立即丢弃一组已选物品，游戏可能要求额外确认。"
   end
   if tab == "buy" then
-    if not S.merchantOpen() then return "打开商人后，只列出该商人正在出售的清单物品。" end
-    return "点击物品调整选择；已选物品可一键购买。数量是想买到的件数。"
-  end
-  if tab == "settings" then
-    return "自动出售、一键分解、" .. discardTitle() .. "、自动购买分别收哪些物品。改完立即作用到背包分类。"
+    return "预置当前职业常用补给；购买时只处理当前商人有售的物品。"
   end
   return ""
 end
 
 local function actionLabel()
-  if tab == "sell" then return "出售" end
+  if tab == "sell" then return "恢复" end
   if tab == "de" then return "分解" end
   if tab == "discard" then return discardIgnoreView and "恢复" or "忽略" end
   return "购买"
@@ -345,8 +406,7 @@ local function mainLabel()
   end
   if tab == "discard" then
     if WGA.BagDiscardBusy and WGA.BagDiscardBusy() then return "丢弃处理中" end
-    if WGA.BagDiscardNeedsClick and WGA.BagDiscardNeedsClick() then return "丢弃下一件" end
-    return "丢弃已选"
+    return "丢弃"
   end
   return "购买已选"
 end
@@ -412,6 +472,9 @@ local function cellText(row, key)
   if key == "count" then return tostring(row.count or 1) end
   if key == "vendor" then
     if tab == "buy" then return "—" end
+    if tab == "sell" and not sellIgnoreView then
+      return S.priceText(row.vendorUnit) .. " × " .. tostring(row.count or 1)
+    end
     return S.priceText(row.vendor)
   end
   if key == "ah" then return S.priceText(row.ah) end
@@ -423,14 +486,15 @@ local function cellText(row, key)
     if row.buyPrice then return S.moneyText(row.buyPrice) end
     return "—"
   end
-  if key == "rule" then return row.rule ~= "" and row.rule or "—" end
   return ""
 end
 
 local function onRowAction(row)
   if not row then return end
   if tab == "sell" then
-    WGA.BagSellOne(row.bag, row.slot)
+    if sellIgnoreView then
+      WGA.BagSellRestoreIgnore(row.id)
+    end
   elseif tab == "de" then
     WGA.BagDisenchantSetOne(row.bag, row.slot, row.id)
     say("已选中 " .. tostring(row.name or "装备") .. "，请点「分解下一件」")
@@ -448,7 +512,11 @@ end
 
 local function toggleSelection(row, on)
   if not row then return end
-  if tab == "discard" and discardIgnoreView then return end
+  if inIgnoreView() then return end
+  if tab == "sell" and row.autoGray and not on then
+    say("灰色垃圾自动选择已开启；可关闭选项或将物品加入忽略列表")
+    return
+  end
   if tab == "buy" then
     WGA.BagBuySetChecked(row.id, on)
   else
@@ -459,17 +527,20 @@ local function toggleSelection(row, on)
 end
 
 local function setAllSelected(on)
-  if tab == "discard" and discardIgnoreView then return end
-  local rows = rowsForTab()
+  if inIgnoreView() then return end
+  local rows = filterRows(rowsForTab())
+  local autoGray
   for i = 1, #rows do
     local row = rows[i]
+    if tab == "sell" and row.autoGray then autoGray = true end
     if tab == "buy" then
       WGA.BagBuySetChecked(row.id, on)
-    else
+    elseif not (tab == "sell" and row.autoGray and on) then
       local kind = tab == "de" and "de" or tab
       S.setChecked(kind, row.id, on)
     end
   end
+  if autoGray and not on then say("灰色垃圾仍会保持选中；可关闭选项或将物品加入忽略列表") end
   WGA.RefreshBagList()
 end
 
@@ -477,7 +548,15 @@ local function paintRows(pane, rows, selected)
   local child = pane.scroll.child
   local width = paneWidth(pane)
   child:SetWidth(width)
-  for _, rowBtn in pairs(pane.rows) do rowBtn:Hide() end
+  for _, rowBtn in pairs(pane.rows) do
+    if rowBtn.qty and rowBtn.qty.HasFocus and rowBtn.qty:HasFocus() then
+      rowBtn.qty._repainting = true
+      rowBtn.qty:ClearFocus()
+      rowBtn.qty._repainting = nil
+      say("列表已更新，未确认的购买数量没有保存")
+    end
+    rowBtn:Hide()
+  end
   local cols = COLS[tab]
   local widths = colWidths(width)
   local y = 0
@@ -506,8 +585,13 @@ local function paintRows(pane, rows, selected)
       if row.check then row.check:Hide() end
       if row.icon then row.icon:Hide() end
       if row.act then row.act:Hide() end
+      if row.ignore then row.ignore:Hide() end
       if row.minus then row.minus:Hide() end
       if row.plus then row.plus:Hide() end
+      if row.qty then
+        local qtyFrame = row.qty._paper or row.qty
+        qtyFrame:Hide()
+      end
       if row.cells then
         for c = 1, #row.cells do
           if row.cells[c] then row.cells[c]:Hide() end
@@ -561,14 +645,18 @@ local function paintRows(pane, rows, selected)
       row.act:SetPoint("RIGHT", -4, 0)
       row.act.label = row.act:CreateFontString(nil, "OVERLAY", "GameFontNormal")
       row.act.label:SetPoint("CENTER")
+      row.ignore = CreateFrame("Button", nil, row)
+      row.ignore:SetSize(44, 24)
+      row.ignore:SetPoint("RIGHT", -4, 0)
+      row.ignore.label = row.ignore:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+      row.ignore.label:SetPoint("CENTER")
+      row.ignore.label:SetText("忽略")
       row.minus = CreateFrame("Button", nil, row)
       row.minus:SetSize(16, 16)
-      row.minus:SetPoint("RIGHT", row.act, "LEFT", -36, 0)
       row.minus:SetNormalFontObject("GameFontNormalSmall")
       row.minus:SetText("-")
       row.plus = CreateFrame("Button", nil, row)
       row.plus:SetSize(16, 16)
-      row.plus:SetPoint("LEFT", row.minus, "RIGHT", 18, 0)
       row.plus:SetNormalFontObject("GameFontNormalSmall")
       row.plus:SetText("+")
       row:SetHighlightTexture("Interface\\Buttons\\UI-Listbox-Highlight2", "ADD")
@@ -592,7 +680,13 @@ local function paintRows(pane, rows, selected)
       end)
     end
     row.icon:Show()
-    row.act:Show()
+    if tab == "sell" and not sellIgnoreView then row.act:Hide() else row.act:Show() end
+    row.act:SetWidth(tab == "sell" and 44 or 56)
+    if tab == "sell" and not sellIgnoreView then row.ignore:Show() else row.ignore:Hide() end
+    if row.qty then
+      local qtyFrame = row.qty._paper or row.qty
+      qtyFrame:Hide()
+    end
     row:ClearAllPoints()
     row:SetPoint("TOPLEFT", 0, -y)
     row:SetWidth(width)
@@ -623,23 +717,72 @@ local function paintRows(pane, rows, selected)
           fs:SetPoint("RIGHT", row, "LEFT", x + w - 4, 0)
           fs:SetWidth(w - 6)
         end
-        fs:SetText(cellText(item, col.key))
-        fs:Show()
+        if tab == "buy" and col.key == "count" then
+          fs:Hide()
+          if not row.qty then
+            row.qty = WGA.Widgets:Input(row, 60, 22)
+            row.qty:SetNumeric(true)
+            row.qty:SetMaxLetters(8)
+            row.qty:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+            row.qty:SetScript("OnEscapePressed", function(self)
+              self._cancelled = true
+              self:ClearFocus()
+            end)
+            row.qty:SetScript("OnEditFocusLost", function(self)
+              if self._repainting then return end
+              if self._cancelled then
+                self._cancelled = nil
+                self:SetText(tostring(self._value))
+                return
+              end
+              local text = self:GetText() or ""
+              local value = tonumber(text)
+              if not text:match("^%d+$") or not value or value < 1 then
+                say("购买数量必须是大于零的整数")
+                self:SetText(tostring(self._value))
+              elseif value ~= self._value then
+                WGA.BagBuySetQty(self._itemId, value)
+              else
+                self:SetText(tostring(self._value))
+              end
+            end)
+          end
+          row.qty._itemId, row.qty._value = item.id, item.count or 1
+          row.qty:SetText(tostring(row.qty._value))
+          row.qty:ClearAllPoints()
+          row.qty:SetPoint("LEFT", row, "LEFT", x + 20, 0)
+          local qtyFrame = row.qty._paper or row.qty
+          qtyFrame:Show()
+          row.minus:ClearAllPoints()
+          row.minus:SetPoint("LEFT", row, "LEFT", x, 0)
+          row.plus:ClearAllPoints()
+          row.plus:SetPoint("LEFT", row, "LEFT", x + 82, 0)
+        else
+          fs:SetText(cellText(item, col.key))
+          fs:Show()
+        end
         x = x + w
       end
     end
     for c = #cols + 1, #row.cells do
       if row.cells[c] then row.cells[c]:Hide() end
     end
-    row.act.label:SetText(actionLabel())
+    row.act.label:SetText(tab == "buy" and S.merchantOpen() and not item.onMerchant and "未售" or actionLabel())
     row.act:SetScript("OnClick", function()
       onRowAction(item)
+    end)
+    row.ignore:SetScript("OnClick", function()
+      WGA.BagSellIgnore(item.id, item.name, item.category)
     end)
     if tab == "buy" then
       row.minus:Show()
       row.plus:Show()
       row.minus:SetScript("OnClick", function()
-        WGA.BagBuySetQty(item.id, (item.count or 1) - 1)
+        if (item.count or 1) <= 1 then
+          say("购买数量至少为 1")
+        else
+          WGA.BagBuySetQty(item.id, item.count - 1)
+        end
       end)
       row.plus:SetScript("OnClick", function()
         WGA.BagBuySetQty(item.id, (item.count or 1) + 1)
@@ -666,7 +809,7 @@ local function paintRows(pane, rows, selected)
   end
   if pane.title then
     local title = (selected and "已选中" or "未选中")
-    if tab == "discard" and discardIgnoreView then title = "忽略列表" end
+    if inIgnoreView() then title = "忽略列表" end
     pane.title:SetText(title .. "  " .. tostring(n))
   end
   if pane.empty then
@@ -682,7 +825,7 @@ end
 local function armDisenchant()
   local btn = view and view.deBtn
   if not btn then return end
-  if tab == "discard" and discardIgnoreView then
+  if inIgnoreView() then
     btn:Hide()
     view.mainBtn:Hide()
     return
@@ -726,17 +869,6 @@ local function armDisenchant()
   end
 end
 
-local function paintSettings()
-  if not view or not view.settingsHost then return end
-  local host = view.settingsHost
-  host.opt1:SetChecked(S.catFlag("sell_cat_marked", true) or S.catFlag("sell_cat_checked", true))
-  host.opt2:SetChecked(S.catFlag("de_cat_all", true))
-  host.opt3:SetChecked(S.catFlag("discard_cat_rule", true) or S.catFlag("discard_cat_checked", true))
-  host.opt4:SetChecked(S.catFlag("buy_cat_bag", true))
-  if host.optAuto then host.optAuto:SetChecked(S.catFlag("discard_auto", false)) end
-  host.goldBox:SetText(tostring(S.discardSilver()))
-end
-
 local function refreshDiscardLabels()
   local title = discardTitle()
   TABS[3].label = title
@@ -751,15 +883,6 @@ local function refreshDiscardLabels()
   end
   if entry and entry.discardBag and entry.discardBag.label then
     entry.discardBag.label:SetText(title)
-  end
-end
-
-local function setListChrome(shown)
-  if not view or not view.listHost then return end
-  if shown then
-    view.listHost:Show()
-  else
-    view.listHost:Hide()
   end
 end
 
@@ -831,78 +954,95 @@ local function makeTransferButton(parent, direction, tooltipText, onClick)
   return button
 end
 
-local function setInputShown(input, shown)
-  if shown then
-    input:Show()
-  else
-    input:Hide()
+local function paintFilters()
+  local show = not inIgnoreView()
+  local bar = view.filterBar
+  view.hint:ClearAllPoints()
+  local y = -(view.headerHeight + view.gap + (show and 34 or 0))
+  view.hint:SetPoint("TOPLEFT", view.filterInset + (show and tab == "sell" and 220 or 0), y)
+  view.hint:SetPoint("TOPRIGHT", -view.filterInset, y)
+  if not show then
+    bar:Hide()
+    view.hint:SetText(hintText())
+    return
   end
-  local paper = input._paper
-  if paper then
-    if shown then
-      paper:Show()
-    else
-      paper:Hide()
+  bar:Show()
+  if tab == "sell" then
+    bar.sellWorth:SetChecked(filterPrefs().sellWorth == true)
+    bar.sellWorth:Show()
+  else
+    bar.sellWorth:Hide()
+  end
+  if tab == "sell" then
+    view.hint:SetText("装备方案及角色消耗品同 ID 物品受保护；筛选仅影响显示。")
+  elseif tab == "buy" then
+    view.hint:SetText("商人货物自动显示；数量按出售组数向上取整。筛选仅影响显示。")
+  else
+    view.hint:SetText("筛选仅影响显示，操作包含隐藏的已选物品；价格单位为银，空值不限，无报价不匹配。")
+  end
+  local prefs = filterPrefs()
+  bar.quality:SetValue(tonumber(prefs.quality) or "all")
+  if not (bar.search.HasFocus and bar.search:HasFocus()) then
+    bar.search:SetText(type(prefs.search) == "string" and prefs.search or "")
+  end
+  bar.vendor.label:SetText(tab == "buy" and "买入价" or "卖店价")
+  local enchanting = S.hasEnchanting()
+  if enchanting then bar.de:Show() else bar.de:Hide() end
+  for _, key in ipairs({ "vendor", "ah", "de" }) do
+    local group = bar[key]
+    for _, bound in ipairs({ "Min", "Max" }) do
+      local box = group[bound]
+      if not (box.HasFocus and box:HasFocus()) then
+        local value = prefs[key .. bound]
+        box:SetText(value and tostring(value) or "")
+      end
     end
   end
 end
 
 local function refreshFooter()
   if not view then return end
-  view.hint:SetText(hintText())
-  if tab == "settings" then
-    setListChrome(false)
-    if view.ignoreListBtn then view.ignoreListBtn:Hide() end
-    if view.settingsHost then view.settingsHost:Show() end
-    view.mainBtn:Hide()
-    if view.deBtn then view.deBtn:Hide() end
-    view.ruleBtn:Hide()
-    setInputShown(view.goldBox, false)
-    view.goldLabel:Hide()
-    if view.goldUnit then view.goldUnit:Hide() end
-    view.addBtn:Hide()
-    paintSettings()
-    return
-  end
-  setListChrome(true)
-  if view.settingsHost then view.settingsHost:Hide() end
+  paintFilters()
   view.mainBtn.label:SetText(mainLabel())
-  if tab == "discard" then
-    if discardIgnoreView then
+  if tab == "discard" or tab == "sell" then
+    if inIgnoreView() then
       view.mainBtn:Hide()
-      view.ruleBtn:Hide()
-      setInputShown(view.goldBox, false)
-      view.goldLabel:Hide()
-      if view.goldUnit then view.goldUnit:Hide() end
-      view.ignoreListBtn.label:SetText("返回丢弃列表")
+      view.ignoreListBtn.label:SetText(tab == "sell" and "返回出售列表" or "返回丢弃列表")
     else
-      view.ruleBtn:Show()
-      setInputShown(view.goldBox, true)
-      view.goldLabel:Show()
-      if view.goldUnit then view.goldUnit:Show() end
-      view.goldBox:SetText(tostring(S.discardSilver()))
       view.ignoreListBtn.label:SetText("忽略列表")
     end
     view.ignoreListBtn:Show()
   else
-    view.ruleBtn:Hide()
-    setInputShown(view.goldBox, false)
-    view.goldLabel:Hide()
-    if view.goldUnit then view.goldUnit:Hide() end
     if view.ignoreListBtn then view.ignoreListBtn:Hide() end
+  end
+  if tab == "sell" then
+    view.grayCheck:SetChecked(WGA.MerchantOn("sell_gray"))
+    view.grayCheck:Show()
+    view.autoSellCheck:SetChecked(WGA.MerchantOn("auto_sell"))
+    view.autoSellCheck:Show()
+  else
+    view.grayCheck:Hide()
+    view.autoSellCheck:Hide()
   end
   if tab == "buy" then
     view.addBtn:Show()
+    view.autoBuyCheck:SetChecked(WGA.MerchantOn("auto_buy"))
+    view.autoBuyCheck:Show()
   else
     view.addBtn:Hide()
+    view.autoBuyCheck:Hide()
   end
   armDisenchant()
 end
 
 function WGA.RefreshBagList()
   if not view or not view:IsShown() then return end
+  if WGA.BagProcessingOn and not WGA.BagProcessingOn() and tab ~= "settings" then
+    tab = "settings"
+    listPrefs().tab = tab
+    restoreSort(tab)
+  end
   refreshDiscardLabels()
-  setIgnoreListLayout(tab == "discard" and discardIgnoreView)
   if view.tabBar then
     view.tabBar:SetSelected(tab)
   else
@@ -918,16 +1058,33 @@ function WGA.RefreshBagList()
     end
   end
   if tab == "settings" then
-    refreshFooter()
-    if WGA.SyncBaganatorCategories then WGA.SyncBaganatorCategories() end
+    view.filterBar:Hide()
+    view.hint:Hide()
+    view.listHost:Hide()
+    view.mainBtn:Hide()
+    if view.deBtn:IsShown() then view.deBtn:Hide() end
+    view.ignoreListBtn:Hide()
+    view.grayCheck:Hide()
+    view.autoSellCheck:Hide()
+    view.autoBuyCheck:Hide()
+    view.addBtn:Hide()
+    view.settingsCheck:SetChecked(WGA.BagProcessingOn())
+    view.settingsHost:Show()
     return
   end
+  view.settingsHost:Hide()
+  view.hint:Show()
+  view.listHost:Show()
+  setIgnoreListLayout(inIgnoreView())
   local leftRows, rightRows
-  if tab == "discard" and discardIgnoreView then
+  local unfilteredCount = 0
+  if inIgnoreView() then
     leftRows = rowsForTab()
     rightRows = {}
   else
-    leftRows, rightRows = splitChecked(rowsForTab())
+    local allRows = rowsForTab()
+    unfilteredCount = #allRows
+    leftRows, rightRows = splitChecked(filterRows(allRows))
   end
   local leftDisplay, rightDisplay = groupRows(leftRows, rightRows)
   layoutHeaders(view.leftPane)
@@ -935,7 +1092,9 @@ function WGA.RefreshBagList()
   paintRows(view.leftPane, leftDisplay, false)
   paintRows(view.rightPane, rightDisplay, true)
   if #leftRows == 0 and view.leftPane.empty then
-    view.leftPane.empty:SetText((#rightRows == 0) and emptyText() or "没有未选中的物品")
+    local text = (#rightRows == 0) and emptyText() or "没有未选中的物品"
+    if #rightRows == 0 and unfilteredCount > 0 then text = "没有符合筛选条件的物品，请点击上方「重置」" end
+    view.leftPane.empty:SetText(text)
   end
   if WGA.SyncBaganatorCategories then WGA.SyncBaganatorCategories() end
   refreshFooter()
@@ -963,8 +1122,6 @@ local function scheduleRefresh()
     refreshWait = false
     if WGA.BagSellListOnBag then WGA.BagSellListOnBag() end
     if WGA.BagBuyOnBag then WGA.BagBuyOnBag() end
-    if WGA.BagDiscardOnEvent then WGA.BagDiscardOnEvent() end
-    if WGA.BagDiscardAutoTry then WGA.BagDiscardAutoTry() end
     WGA.RefreshBagList()
   end
   if C_Timer and C_Timer.After then
@@ -1019,12 +1176,23 @@ local function ensureView()
   f:Hide()
 
   f.tabs = {}
+  local clearFilterFocus
   local function selectTab(id)
-    if id ~= "sell" and id ~= "de" and id ~= "discard" and id ~= "buy" and id ~= "settings" then return end
+    if not isTab(id) then return end
+    if id == "settings" and not canOpenSettings() then
+      if f.tabBar then f.tabBar:SetSelected(tab) end
+      return
+    end
+    if id ~= "settings" and WGA.BagProcessingOn and not WGA.BagProcessingOn() then
+      say("背包处理已关闭，请先在设置中开启")
+      if f.tabBar then f.tabBar:SetSelected(tab) end
+      return
+    end
     if tab == id then
       WGA.RefreshBagList()
       return
     end
+    if clearFilterFocus then clearFilterFocus() end
     tab = id
     restoreSort(tab)
     listPrefs().tab = tab
@@ -1068,17 +1236,145 @@ local function ensureView()
   end
 
   local gap = (sizes and sizes.gap) or 8
+  f.headerHeight, f.gap, f.filterInset = headerH, gap, inset
+  local filterBar = CreateFrame("Frame", nil, f)
+  filterBar:SetPoint("TOPLEFT", inset, -(headerH + gap))
+  filterBar:SetPoint("TOPRIGHT", -inset, -(headerH + gap))
+  filterBar:SetHeight(26)
+  f.filterBar = filterBar
+  local qualityLabel = uiText(filterBar, "small", "品质", "muted")
+  qualityLabel:SetPoint("LEFT", 0, 0)
+  local quality = Widgets:Dropdown(filterBar, 90, 22)
+  quality:SetPoint("LEFT", 38, 0)
+  quality:SetOptions({
+    { id = "all", label = "全部" },
+    { id = 0, label = "粗糙" },
+    { id = 1, label = "普通" },
+    { id = 2, label = "优秀" },
+    { id = 3, label = "精良" },
+    { id = 4, label = "史诗" },
+    { id = 5, label = "传说" },
+    { id = 6, label = "神器" },
+    { id = 7, label = "传家宝" },
+  })
+  quality:SetOnChange(function(value)
+    filterPrefs().quality = value == "all" and nil or tonumber(value)
+    WGA.RefreshBagList()
+  end)
+  filterBar.quality = quality
+
+  local function makePriceFilter(key, title, x)
+    local group = CreateFrame("Frame", nil, filterBar)
+    group:SetSize(200, 26)
+    group:SetPoint("LEFT", x, 0)
+    group.label = uiText(group, "small", title, "muted")
+    group.label:SetPoint("LEFT", 0, 0)
+    local function makeBound(bound, offset)
+      local box = Widgets:Input(group, 42, 20)
+      box:SetPoint("LEFT", offset, 0)
+      box:SetMaxLetters(10)
+      box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+      box:SetScript("OnEditFocusLost", function(self)
+        local prefs = filterPrefs()
+        local field = key .. bound
+        local text = (self:GetText() or ""):match("^%s*(.-)%s*$")
+        local value = text ~= "" and tonumber(text) or nil
+        local other = tonumber(prefs[key .. (bound == "Min" and "Max" or "Min")])
+        if (text ~= "" and (not value or value < 0 or value == math.huge))
+          or (value and other and ((bound == "Min" and value > other) or (bound == "Max" and value < other))) then
+          say("价格范围无效，请输入非负数字，且最低价不能高于最高价")
+          local previous = prefs[field]
+          self:SetText(previous and tostring(previous) or "")
+          return
+        end
+        prefs[field] = value
+        WGA.RefreshBagList()
+      end)
+      group[bound] = box
+    end
+    makeBound("Min", 54)
+    local dash = uiText(group, "small", "–", "muted")
+    dash:SetPoint("LEFT", 102, 0)
+    makeBound("Max", 114)
+    local unit = uiText(group, "small", "银", "muted")
+    unit:SetPoint("LEFT", 164, 0)
+    filterBar[key] = group
+  end
+  makePriceFilter("vendor", "卖店价", 140)
+  makePriceFilter("ah", "拍卖价", 340)
+  makePriceFilter("de", "分解价", 540)
+  clearFilterFocus = function()
+    if filterBar.search.HasFocus and filterBar.search:HasFocus() then filterBar.search:ClearFocus() end
+    for _, key in ipairs({ "vendor", "ah", "de" }) do
+      for _, bound in ipairs({ "Min", "Max" }) do
+        local box = filterBar[key][bound]
+        if box.HasFocus and box:HasFocus() then box:ClearFocus() end
+      end
+    end
+  end
+  local clear = Widgets:Button(filterBar, "重置", 58, 22)
+  clear:SetPoint("LEFT", 744, 0)
+  clear:SetScript("OnClick", function()
+    clearFilterFocus()
+    listPrefs().filters[tab] = {}
+    WGA.RefreshBagList()
+  end)
+  local searchLabel = uiText(filterBar, "small", "搜索", "muted")
+  searchLabel:SetPoint("LEFT", 814, 0)
+  local search = Widgets:Input(filterBar, 160, 20)
+  search:SetPoint("LEFT", 852, 0)
+  search:SetMaxLetters(80)
+  search:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+  search:SetScript("OnTextChanged", function(self, userInput)
+    if not userInput then return end
+    filterPrefs().search = self:GetText()
+    WGA.RefreshBagList()
+  end)
+  filterBar.search = search
+
+  local sellWorth = Widgets:Check(filterBar, "卖店更划算")
+  sellWorth:SetWidth(200)
+  sellWorth:SetPoint("TOPLEFT", filterBar, "BOTTOMLEFT", 0, 0)
+  sellWorth:SetOnClick(function(self)
+    filterPrefs().sellWorth = self:GetChecked() and true or nil
+    WGA.RefreshBagList()
+  end)
+  sellWorth.box:HookScript("OnEnter", function(self)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText("筛选卖店价不低于拍卖净收入的物品，估算扣除 5% 手续费和 5% 卖店价保管费。无拍卖价时仅包含灰色物品；排除可提升装备。")
+    GameTooltip:Show()
+  end)
+  sellWorth.box:HookScript("OnLeave", function()
+    if GameTooltip then GameTooltip:Hide() end
+  end)
+  filterBar.sellWorth = sellWorth
+
   local hint = uiText(f, "small", "", "muted")
-  hint:SetPoint("TOPLEFT", inset, -(headerH + gap))
-  hint:SetPoint("TOPRIGHT", -inset, -(headerH + gap))
+  hint:SetPoint("TOPLEFT", inset, -(headerH + gap + 34))
+  hint:SetPoint("TOPRIGHT", -inset, -(headerH + gap + 34))
   hint:SetJustifyH("LEFT")
   f.hint = hint
 
   local btnH0 = (sizes and sizes.buttonHeight) or 32
   local listHost = CreateFrame("Frame", nil, f)
-  listHost:SetPoint("TOPLEFT", inset, -(headerH + gap + 24))
+  listHost:SetPoint("TOPLEFT", inset, -(headerH + gap + 58))
   listHost:SetPoint("BOTTOMRIGHT", -inset, inset + btnH0 + gap)
+  listHost:Show()
   f.listHost = listHost
+
+  local settings = CreateFrame("Frame", nil, f)
+  settings:SetPoint("TOPLEFT", inset, -(headerH + gap))
+  settings:SetPoint("BOTTOMRIGHT", -inset, inset)
+  local settingsTitle = uiText(settings, "heading", "背包处理设置", "text")
+  settingsTitle:SetPoint("TOPLEFT", 0, 0)
+  local settingsCheck = Widgets:Check(settings, "启用背包处理")
+  settingsCheck:SetPoint("TOPLEFT", 0, -36)
+  settingsCheck:SetOnClick(function(self)
+    self:SetChecked(WGA.SetBagProcessing(self:GetChecked() and true or false))
+  end)
+  settings:Hide()
+  f.settingsHost, f.settingsCheck = settings, settingsCheck
 
   local function makePane(parent, side, titleText)
     local pane = CreateFrame("Frame", nil, parent)
@@ -1199,54 +1495,6 @@ local function ensureView()
   deBtn:Hide()
   f.deBtn = deBtn
 
-  local ruleBtn
-  if Widgets and Widgets.Button then
-    ruleBtn = Widgets:Button(f, "选中", 72, btnH)
-  else
-    ruleBtn = CreateFrame("Button", nil, f)
-    ruleBtn:SetSize(72, btnH)
-    ruleBtn.label = uiText(ruleBtn, "body", "选中", "text")
-    ruleBtn.label:SetPoint("CENTER")
-  end
-  ruleBtn:SetPoint("BOTTOMLEFT", inset, inset)
-  ruleBtn:SetScript("OnClick", function()
-    WGA.BagDiscardCheckRuleHits()
-  end)
-  f.ruleBtn = ruleBtn
-
-  local goldLabel = uiText(f, "body", "卖店价、拍卖价、分解预估均低于", "muted")
-  goldLabel:SetPoint("LEFT", ruleBtn, "RIGHT", gap, 0)
-  f.goldLabel = goldLabel
-
-  local goldBox
-  if Widgets and Widgets.Input then
-    goldBox = Widgets:Input(f, 48, 24)
-  else
-    local okGold
-    okGold, goldBox = pcall(CreateFrame, "EditBox", nil, f, "InputBoxTemplate")
-    if not okGold or not goldBox then
-      goldBox = CreateFrame("EditBox", nil, f)
-    end
-    goldBox:SetSize(40, 20)
-  end
-  goldBox:SetPoint("LEFT", goldLabel, "RIGHT", gap, 0)
-  goldBox:SetAutoFocus(false)
-  goldBox:SetNumeric(true)
-  goldBox:SetScript("OnEnterPressed", function(self)
-    S.setDiscardSilver(self:GetNumber())
-    self:ClearFocus()
-    WGA.RefreshBagList()
-  end)
-  goldBox:SetScript("OnEditFocusLost", function(self)
-    S.setDiscardSilver(self:GetNumber())
-    WGA.RefreshBagList()
-  end)
-  f.goldBox = goldBox
-
-  local goldUnit = uiText(f, "body", "银", "muted")
-  goldUnit:SetPoint("LEFT", goldBox._paper or goldBox, "RIGHT", gap, 0)
-  f.goldUnit = goldUnit
-
   local ignoreListBtn
   if Widgets and Widgets.Button then
     ignoreListBtn = Widgets:Button(f, "忽略列表", 112, btnH)
@@ -1256,14 +1504,71 @@ local function ensureView()
     ignoreListBtn.label = uiText(ignoreListBtn, "body", "忽略列表", "text")
     ignoreListBtn.label:SetPoint("CENTER")
   end
-  ignoreListBtn:SetPoint("LEFT", goldUnit, "RIGHT", gap, 0)
+  ignoreListBtn:SetPoint("BOTTOMLEFT", inset, inset)
   ignoreListBtn:SetScript("OnClick", function()
-    discardIgnoreView = not discardIgnoreView
+    clearFilterFocus()
+    if tab == "sell" then sellIgnoreView = not sellIgnoreView
+    elseif tab == "discard" then discardIgnoreView = not discardIgnoreView end
     view.leftPane.scroll:SetVerticalScroll(0)
     view.rightPane.scroll:SetVerticalScroll(0)
     WGA.RefreshBagList()
   end)
   f.ignoreListBtn = ignoreListBtn
+
+  local grayCheck = Widgets:Check(f, "自动出售灰色垃圾")
+  grayCheck:SetWidth(180)
+  grayCheck:SetPoint("LEFT", ignoreListBtn, "RIGHT", 12, 0)
+  grayCheck:SetOnClick(function(self)
+    WGA.SetMerchant("sell_gray", self:GetChecked() and true or false)
+    if WGA.SyncBaganatorCategories then WGA.SyncBaganatorCategories() end
+    WGA.RefreshBagList()
+  end)
+  grayCheck.box:HookScript("OnEnter", function(self)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText("未忽略的灰色垃圾自动加入已选；自动出售由「自动出售」开关控制。")
+    GameTooltip:Show()
+  end)
+  grayCheck.box:HookScript("OnLeave", function()
+    if GameTooltip then GameTooltip:Hide() end
+  end)
+  f.grayCheck = grayCheck
+
+  local autoSellCheck = Widgets:Check(f, "自动出售")
+  autoSellCheck:SetWidth(110)
+  autoSellCheck:SetPoint("RIGHT", main, "LEFT", -12, 0)
+  autoSellCheck:SetOnClick(function(self)
+    WGA.SetMerchant("auto_sell", self:GetChecked() and true or false)
+    WGA.RefreshBagList()
+  end)
+  autoSellCheck.box:HookScript("OnEnter", function(self)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText("打开商人时自动出售已选物品；开启后需重新打开商人。关闭时可点击按钮出售。")
+    GameTooltip:Show()
+  end)
+  autoSellCheck.box:HookScript("OnLeave", function()
+    if GameTooltip then GameTooltip:Hide() end
+  end)
+  f.autoSellCheck = autoSellCheck
+
+  local autoBuyCheck = Widgets:Check(f, "自动购买")
+  autoBuyCheck:SetWidth(110)
+  autoBuyCheck:SetPoint("RIGHT", main, "LEFT", -12, 0)
+  autoBuyCheck:SetOnClick(function(self)
+    WGA.SetMerchant("auto_buy", self:GetChecked() and true or false)
+    WGA.RefreshBagList()
+  end)
+  autoBuyCheck.box:HookScript("OnEnter", function(self)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText("每次打开商人都会购买已选物品设置的数量；开启后需重新打开商人。")
+    GameTooltip:Show()
+  end)
+  autoBuyCheck.box:HookScript("OnLeave", function()
+    if GameTooltip then GameTooltip:Hide() end
+  end)
+  f.autoBuyCheck = autoBuyCheck
 
   local addBtn
   if Widgets and Widgets.Button then
@@ -1280,103 +1585,9 @@ local function ensureView()
   end)
   f.addBtn = addBtn
 
-  local settingsHost = CreateFrame("Frame", nil, f)
-  settingsHost:SetPoint("TOPLEFT", inset, -(headerH + gap + 24))
-  settingsHost:SetPoint("BOTTOMRIGHT", -inset, inset + btnH + gap)
-  settingsHost:Hide()
-  local function makeCheck(y, text)
-    if Widgets and Widgets.Check then
-      local row = Widgets:Check(settingsHost, text)
-      row:SetPoint("TOPLEFT", 0, y)
-      row:SetWidth(420)
-      return row
-    end
-    local ok, check = pcall(CreateFrame, "CheckButton", nil, settingsHost, "UICheckButtonTemplate")
-    if not ok or not check then
-      check = CreateFrame("CheckButton", nil, settingsHost)
-      check:SetSize(22, 22)
-    end
-    check:SetPoint("TOPLEFT", 0, y)
-    check.label = uiText(settingsHost, "body", text, "text")
-    check.label:SetPoint("LEFT", check, "RIGHT", 6, 0)
-    return check
-  end
-  local function onCheck(row, fn)
-    if row.SetOnClick then
-      row:SetOnClick(fn)
-    else
-      row:SetScript("OnClick", fn)
-    end
-  end
-  settingsHost.opt1 = makeCheck(0, "自动出售：带「卖」标记或已选")
-  settingsHost.opt2 = makeCheck(-36, "一键分解：全部可分解装备")
-  settingsHost.opt3 = makeCheck(-72, "丢弃：命中规则或已选")
-  settingsHost.opt4 = makeCheck(-108, "自动购买：背包里已有的清单物品")
-  settingsHost.optAuto = makeCheck(-144, "改为自动丢弃")
-  onCheck(settingsHost.opt1, function(self)
-    local on = self:GetChecked() and true or false
-    S.setCatFlag("sell_cat_marked", on)
-    S.setCatFlag("sell_cat_checked", on)
-    if WGA.SyncBaganatorCategories then WGA.SyncBaganatorCategories() end
-  end)
-  onCheck(settingsHost.opt2, function(self)
-    S.setCatFlag("de_cat_all", self:GetChecked() and true or false)
-    if WGA.SyncBaganatorCategories then WGA.SyncBaganatorCategories() end
-  end)
-  onCheck(settingsHost.opt3, function(self)
-    local on = self:GetChecked() and true or false
-    S.setCatFlag("discard_cat_rule", on)
-    S.setCatFlag("discard_cat_checked", on)
-    if WGA.SyncBaganatorCategories then WGA.SyncBaganatorCategories() end
-  end)
-  onCheck(settingsHost.opt4, function(self)
-    S.setCatFlag("buy_cat_bag", self:GetChecked() and true or false)
-    if WGA.SyncBaganatorCategories then WGA.SyncBaganatorCategories() end
-  end)
-  onCheck(settingsHost.optAuto, function(self)
-    S.setCatFlag("discard_auto", self:GetChecked() and true or false)
-    refreshDiscardLabels()
-    if WGA.SyncBaganatorCategories then WGA.SyncBaganatorCategories() end
-    if S.catFlag("discard_auto", false) and WGA.BagDiscardAutoTry then
-      WGA.BagDiscardAutoTry()
-    end
-    WGA.RefreshBagList()
-  end)
-  settingsHost.silverLabel = uiText(settingsHost, "body", "丢弃规则：三价低于", "text")
-  settingsHost.silverLabel:SetPoint("TOPLEFT", 4, -184)
-  local setGold
-  if Widgets and Widgets.Input then
-    setGold = Widgets:Input(settingsHost, 48, 24)
-  else
-    local okSetGold
-    okSetGold, setGold = pcall(CreateFrame, "EditBox", nil, settingsHost, "InputBoxTemplate")
-    if not okSetGold or not setGold then
-      setGold = CreateFrame("EditBox", nil, settingsHost)
-    end
-    setGold:SetSize(40, 20)
-  end
-  setGold:SetPoint("LEFT", settingsHost.silverLabel, "RIGHT", gap, 0)
-  setGold:SetAutoFocus(false)
-  setGold:SetNumeric(true)
-  setGold:SetScript("OnEnterPressed", function(self)
-    S.setDiscardSilver(self:GetNumber())
-    self:ClearFocus()
-    if WGA.SyncBaganatorCategories then WGA.SyncBaganatorCategories() end
-    paintSettings()
-  end)
-  setGold:SetScript("OnEditFocusLost", function(self)
-    S.setDiscardSilver(self:GetNumber())
-    if WGA.SyncBaganatorCategories then WGA.SyncBaganatorCategories() end
-    paintSettings()
-  end)
-  settingsHost.goldBox = setGold
-  settingsHost.silverUnit = uiText(settingsHost, "body", "银", "muted")
-  settingsHost.silverUnit:SetPoint("LEFT", setGold._paper or setGold, "RIGHT", gap, 0)
-  f.settingsHost = settingsHost
-
   view = f
   listHost:SetScript("OnSizeChanged", function()
-    if view and view:IsShown() and tab ~= "settings" then
+    if view and view:IsShown() then
       WGA.RefreshBagList()
     end
   end)
@@ -1384,8 +1595,14 @@ local function ensureView()
 end
 
 function WGA.ShowBagList(which)
+  if which == "settings" and not canOpenSettings() then return end
+  if which ~= "settings" and WGA.BagProcessingOn and not WGA.BagProcessingOn() then
+    say("背包处理已关闭，可在背包旁的设置或主界面设置中重新开启")
+    return
+  end
   restorePrefs()
   if isTab(which) then
+    if tab ~= which and which ~= "de" and WGA.BagDisenchantClearOne then WGA.BagDisenchantClearOne() end
     tab = which
   end
   restoreSort(tab)
@@ -1393,6 +1610,10 @@ function WGA.ShowBagList(which)
   local f = ensureView()
   f:Show()
   WGA.RefreshBagList()
+end
+
+function WGA.HideBagList(keepSettings)
+  if view and not (keepSettings and tab == "settings") then view:Hide() end
 end
 
 function WGA.ToggleBagList(which)
@@ -1449,16 +1670,22 @@ end
 local function ensureEntry()
   if entry then return entry end
   entry = {}
+  local function styleBagButton(btn)
+    btn:SetSize(92, 28)
+    btn.label:SetFontObject("GameFontNormal")
+  end
   local merchant = MerchantFrame or UIParent
   entry.sell = makeEntryButton(merchant, "出售", "sell")
   entry.buy = makeEntryButton(merchant, "购买", "buy")
+  styleBagButton(entry.sell)
+  styleBagButton(entry.buy)
   entry.sell:SetPoint("TOPLEFT", merchant, "TOPRIGHT", 4, -28)
   entry.buy:SetPoint("TOPLEFT", entry.sell, "BOTTOMLEFT", 0, -4)
   entry.sell:Hide()
   entry.buy:Hide()
 
   entry.bar = CreateFrame("Frame", "WGABagActionBar", UIParent, "BackdropTemplate")
-  entry.bar:SetSize(108, 188)
+  entry.bar:SetSize(108, 194)
   if entry.bar.SetBackdrop then
     entry.bar:SetBackdrop({
       bgFile = "Interface\\Buttons\\WHITE8x8",
@@ -1468,24 +1695,6 @@ local function ensureEntry()
     entry.bar:SetBackdropColor(0.06, 0.07, 0.09, 0.92)
     entry.bar:SetBackdropBorderColor(0.35, 0.32, 0.22, 1)
   end
-  local function styleBagButton(btn)
-    btn:SetSize(92, 28)
-    btn.label:SetFontObject("GameFontNormal")
-  end
-  entry.brand = CreateFrame("Button", nil, entry.bar)
-  entry.brand:SetSize(92, 24)
-  entry.logo = entry.brand:CreateTexture(nil, "ARTWORK")
-  entry.logo:SetSize(18, 18)
-  entry.logo:SetPoint("LEFT", 10, 0)
-  entry.logo:SetTexture("Interface\\AddOns\\WGA\\Media\\logo")
-  entry.logo:SetTexCoord(0.06, 0.94, 0.06, 0.94)
-  entry.brand.label = entry.brand:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  entry.brand.label:SetPoint("LEFT", entry.logo, "RIGHT", 6, 0)
-  entry.brand.label:SetText("设置")
-  entry.brand:SetHighlightTexture("Interface\\Buttons\\UI-Listbox-Highlight2", "ADD")
-  entry.brand:SetScript("OnClick", function()
-    WGA.ShowBagList("settings")
-  end)
   entry.sellBag = makeEntryButton(entry.bar, "自动出售", "sell")
   entry.de = makeEntryButton(entry.bar, "一键分解", "de")
   entry.discardBag = makeEntryButton(entry.bar, discardTitle(), "discard")
@@ -1498,7 +1707,17 @@ local function ensureEntry()
   entry.de:SetPoint("TOP", entry.sellBag, "BOTTOM", 0, -8)
   entry.discardBag:SetPoint("TOP", entry.de, "BOTTOM", 0, -8)
   entry.buyBag:SetPoint("TOP", entry.discardBag, "BOTTOM", 0, -8)
-  entry.brand:SetPoint("TOP", entry.buyBag, "BOTTOM", 0, -8)
+  entry.brand = makeEntryButton(entry.bar, "设置", "settings")
+  styleBagButton(entry.brand)
+  entry.brand:SetPoint("BOTTOM", 0, 8)
+  entry.brand.label:ClearAllPoints()
+  entry.brand.label:SetPoint("LEFT", 31, 0)
+  local logo = entry.brand:CreateTexture(nil, "ARTWORK")
+  logo:SetSize(20, 20)
+  logo:SetPoint("LEFT", 6, 0)
+  logo:SetTexture("Interface\\AddOns\\WGA\\Media\\logo")
+
+  entry.bar.brand = entry.brand
   entry.bar:Hide()
   return entry
 end
@@ -1534,17 +1753,18 @@ local function placeBagButtons()
   end
   e.bar:SetPoint("BOTTOMRIGHT", anchor, "BOTTOMLEFT", -8, lift)
   e.bar:SetFrameLevel((anchor:GetFrameLevel() or 1) + 10)
+  local enabled = WGA.BagProcessingOn()
+  e.bar:SetHeight(enabled and 194 or 46)
   e.bar:Show()
   e.brand:Show()
-  e.sellBag:Show()
-  e.de:Show()
-  e.discardBag:Show()
-  e.buyBag:Show()
+  for _, button in ipairs({ e.sellBag, e.de, e.discardBag, e.buyBag }) do
+    if enabled then button:Show() else button:Hide() end
+  end
 end
 
 local function placeMerchantButtons()
   local e = ensureEntry()
-  if S.merchantOpen() and MerchantFrame then
+  if WGA.BagProcessingOn() and S.merchantOpen() and MerchantFrame then
     e.sell:SetParent(MerchantFrame)
     e.buy:SetParent(MerchantFrame)
     e.sell:ClearAllPoints()
@@ -1578,9 +1798,11 @@ function WGA.InitBagList()
   frame:RegisterEvent("BAG_UPDATE_DELAYED")
   frame:RegisterEvent("GET_ITEM_INFO_RECEIVED")
   frame:RegisterEvent("MERCHANT_SHOW")
+  frame:RegisterEvent("MERCHANT_UPDATE")
   frame:RegisterEvent("MERCHANT_CLOSED")
   frame:RegisterEvent("PLAYER_REGEN_ENABLED")
   frame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
+  frame:RegisterEvent("EQUIPMENT_SETS_CHANGED")
   pcall(frame.RegisterEvent, frame, "BAG_OPEN")
   pcall(frame.RegisterEvent, frame, "BAG_CLOSED")
   frame:SetScript("OnEvent", function(_, event, arg1)
@@ -1617,9 +1839,6 @@ function WGA.InitBagList()
     local shown = bagsShown()
     if shown and WGA.SyncBaganatorCategories then
       WGA.SyncBaganatorCategories()
-    end
-    if shown and WGA.BagDiscardAutoTry then
-      WGA.BagDiscardAutoTry()
     end
   end
   local function hookBagFrame(frame)

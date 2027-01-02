@@ -308,6 +308,12 @@ end
 
 local settingsPanel
 
+local function settingsLocation()
+  WGADB = WGADB or {}
+  WGADB.ui = type(WGADB.ui) == "table" and WGADB.ui or {}
+  return WGADB.ui
+end
+
 
 
 
@@ -380,14 +386,21 @@ local function refreshConfig()
       row:SetChecked(WGA.MerchantOn(key) and true or false)
     end
   end
+  if p.bagProcessingCheck and WGA.BagProcessingOn then
+    p.bagProcessingCheck:SetChecked(WGA.BagProcessingOn())
+  end
   if p.bagUpgradeCheck and WGA.BagUpgradeOn then
     p.bagUpgradeCheck:SetChecked(WGA.BagUpgradeOn() and true or false)
   end
-  if p.bagSellMarkCheck and WGA.BagSellMarkOn then
-    p.bagSellMarkCheck:SetChecked(WGA.BagSellMarkOn() and true or false)
-  end
   if p.mouseTipCheck and WGA.MouseTipOn then
     p.mouseTipCheck:SetChecked(WGA.MouseTipOn() and true or false)
+  end
+  if p.restAssistantCheck and WGA.RestAssistantOn then
+    p.restAssistantCheck:SetChecked(WGA.RestAssistantOn())
+  end
+  if p.restThresholdBox and WGA.RestAssistantThreshold
+    and not (p.restThresholdBox.HasFocus and p.restThresholdBox:HasFocus()) then
+    p.restThresholdBox:SetText(tostring(WGA.RestAssistantThreshold()))
   end
   if p.comprehendCheck and WGA.ComprehendOn then
     p.comprehendCheck:SetChecked(WGA.ComprehendOn() and true or false)
@@ -647,6 +660,7 @@ function WGA.MountSettingsPanel(parent)
   selectGroup = function(id)
     if not pages[id] then id = SETTINGS_GROUPS[1].id end
     p.groupId = id
+    settingsLocation().settings_group = id
     p.selectGroup = selectGroup
     for gid, page in pairs(pages) do
       if gid == id then page:Show() else page:Hide() end
@@ -790,6 +804,7 @@ function WGA.MountSettingsPanel(parent)
   pageTitle(generalHost, "通用")
   local generalTabs = {
     { id = "base", label = "通用" },
+    { id = "rest", label = "消耗品" },
   }
   if not WGA.ModuleOn or WGA.ModuleOn("merchant") then
     generalTabs[#generalTabs + 1] = { id = "merchant", label = "商人" }
@@ -823,9 +838,11 @@ function WGA.MountSettingsPanel(parent)
   local merchantPage = generalFrames.merchant or hiddenGeneralPage()
   local bagPage = generalFrames.bag or hiddenGeneralPage()
   local tipPage = generalFrames.tip or hiddenGeneralPage()
+  local restPage = generalFrames.rest
   local function showGeneralTab(id)
     if not generalFrames[id] then id = "base" end
     p.generalTabId = id
+    settingsLocation().settings_general_tab = id
     generalBar:SetSelected(id)
     for tabId, frame in pairs(generalFrames) do
       if tabId == id then frame:Show() else frame:Hide() end
@@ -834,6 +851,42 @@ function WGA.MountSettingsPanel(parent)
   generalBar:OnChange(showGeneralTab)
   p.generalBar = generalBar
   p.showGeneralTab = showGeneralTab
+
+  local restCheck = Widgets:Check(restPage, "启用消耗品")
+  restCheck:SetPoint("TOPLEFT", 0, -8)
+  restCheck:SetOnClick(function(self)
+    if WGA.SetRestAssistant then WGA.SetRestAssistant(self:GetChecked() and true or false) end
+    refreshConfig()
+  end)
+  p.restAssistantCheck = restCheck
+  local restShow = Widgets:Button(restPage, "查看消耗品", 144, 26)
+  restShow:SetPoint("TOPRIGHT", -8, -8)
+  restShow:SetScript("OnClick", function()
+    if WGA.ShowRestAssistant then WGA.ShowRestAssistant() end
+  end)
+  local restLabel = Widgets:Text(restPage, "body", "血量或法力低于", "text")
+  restLabel:SetPoint("TOPLEFT", 4, -50)
+  local restBox = Widgets:Input(restPage, 56, 22)
+  restBox:SetPoint("LEFT", restLabel, "RIGHT", 12, 0)
+  restBox:SetNumeric(true)
+  restBox:SetMaxLetters(3)
+  local function saveRestThreshold(self)
+    if WGA.SetRestAssistantThreshold then
+      self:SetText(tostring(WGA.SetRestAssistantThreshold(self:GetText())))
+    end
+    self:ClearFocus()
+  end
+  restBox:SetScript("OnEnterPressed", saveRestThreshold)
+  restBox:SetScript("OnEditFocusLost", saveRestThreshold)
+  p.restThresholdBox = restBox
+  local restUnit = Widgets:Text(restPage, "body", "%", "text")
+  restUnit:SetPoint("LEFT", restBox, "RIGHT", 8, 0)
+  local restHint = Widgets:Text(restPage, "small",
+    "常驻吃喝按钮：左键使用，右键选择背包物品，拖动移动；默认选可用等级最高的物品，缺货时隐藏对应按钮，没有法力的角色不显示饮料。战斗中不能更换或移动，背包变化将在脱战后更新。默认阈值 80%，仅能读取资源时自动显示；无法读取时请手动查看。消耗品列表不显示没有增益的食物和饮料。绿色表示确认生效，黄色提示可能覆盖同类增益；仅标记可识别的效果。通过列表使用武器强化并选择装备后可识别对应物品；其他已有强化只提示武器已强化。角色已选但缺货的物品显示在列表中，不进行提醒。最小化图标右键使用、左键展开列表。战斗中保留进战前状态，脱战后更新；绿勾表示背包中没有需要提醒的消耗品。窗口位置和最小化状态会保存。", "muted")
+  restHint:SetPoint("TOPLEFT", 4, -88)
+  restHint:SetPoint("TOPRIGHT", 0, -88)
+  restHint:SetJustifyH("LEFT")
+  if restHint.SetWordWrap then restHint:SetWordWrap(true) end
 
   pageSection(generalPage, "界面皮肤", -8)
   local prevSkinBtn
@@ -959,7 +1012,7 @@ function WGA.MountSettingsPanel(parent)
   end
 
   local merchantHint = Widgets:Text(merchantPage, "small",
-    "打开商人时按勾选自动处理。三项默认都关闭。鼠标放在勾选上可看说明。", "muted")
+    "打开商人时按勾选自动修理。两项默认都关闭。鼠标放在勾选上可看说明。", "muted")
   merchantHint:SetPoint("TOPLEFT", 0, -8)
   merchantHint:SetPoint("TOPRIGHT", 0, -8)
   merchantHint:SetJustifyH("LEFT")
@@ -970,10 +1023,6 @@ function WGA.MountSettingsPanel(parent)
       "默认关闭。和能修理的商人对话时，用自己的金币修理全部装备。结束后聊天框会列出修理摘要；金币不够时写明没有修成。" },
     { "guild_repair", "优先公会修理",
       "默认关闭。要先打开自动修理。打开后，公会银行允许修理时先用公会资金；公会修不完或不能修时，再用自己的金币修完剩下的。" },
-    { "sell_gray", "自动售卖灰色垃圾",
-      "默认关闭。和商人对话时，自动卖出背包里的灰色物品。只卖商人肯收、并且不是任务物品的灰色垃圾。白色和其他品质不会卖。结束后聊天框会列出件数和收入。" },
-    { "bag_sell_mark", "背包显示卖店标识",
-      "默认开启。背包左下角显示「卖」：灰色垃圾在没有拍卖价时也会标。其他物品要有拍卖价，并且扣掉 5% 手续费和大约 5% 保管费后，不高于卖店价才标。可提升的装备和任务物品不标。拍卖价来自 Auctionator 已扫描的记录。" },
   }
   for i = 1, #merchantRows do
     local spec = merchantRows[i]
@@ -981,19 +1030,25 @@ function WGA.MountSettingsPanel(parent)
     row:SetPoint("TOPLEFT", 0, -36 - (i - 1) * 28)
     row:SetOnClick(function(self)
       local on = self:GetChecked() and true or false
-      if spec[1] == "bag_sell_mark" then
-        if WGA.SetBagSellMark then WGA.SetBagSellMark(on) end
-      elseif WGA.SetMerchant then
-        WGA.SetMerchant(spec[1], on)
-      end
+      if WGA.SetMerchant then WGA.SetMerchant(spec[1], on) end
       refreshConfig()
     end)
     bindCheckTip(row, spec[2], spec[3])
     p.merchantChecks[spec[1]] = row
   end
 
+  local bagProcessingCheck = Widgets:Check(merchantPage, "启用背包处理")
+  bagProcessingCheck:SetPoint("TOPLEFT", 0, -104)
+  bagProcessingCheck:SetOnClick(function(self)
+    if WGA.SetBagProcessing then WGA.SetBagProcessing(self:GetChecked() and true or false) end
+    refreshConfig()
+  end)
+  bindCheckTip(bagProcessingCheck, "启用背包处理",
+    "关闭后隐藏背包处理按钮和分类标记，并停止自动出售和自动购买；自动修理不受影响。")
+  p.bagProcessingCheck = bagProcessingCheck
+
   local bagListHint = Widgets:Text(merchantPage, "small",
-    "背包处理：/wga bag，或商人旁的「出售」「购买」。打开背包后，左侧底部有「自动出售」「一键分解」「一键丢弃」「自动购买」，点开进入对应页面，不用先找商人。最底下的 logo 和「设置」打开背包处理的设置页签。设置里可以把「一键丢弃」改成「自动丢弃」。购买分类放的是购买清单里、并且背包中已有的物品。列表分两列：左侧未选中，右侧已选中。可排序、可折叠分组，勾选会按角色保存。已勾选可一键处理，未勾选要点该行。出售和购买需要打开商人。分解每次点一下。丢弃可设规则，默认卖店、拍卖和分解预估都低于 15 银。", "muted")
+    "背包处理：/wga bag，或商人旁的「出售」「购买」。打开背包后，左侧底部有「自动出售」「一键分解」「一键丢弃」「自动购买」。购买页预置当前职业常用补给，默认未选；只购买当前商人有售的物品。列表可按名称、品质和价格筛选；操作包含被筛选隐藏的已选物品。出售和购买需要打开商人；分解每次点一下，丢弃每次点一下处理一组，游戏可能额外要求确认。", "muted")
   bagListHint:SetPoint("TOPLEFT", 0, -156)
   bagListHint:SetPoint("TOPRIGHT", 0, -156)
   bagListHint:SetJustifyH("LEFT")
@@ -1021,19 +1076,6 @@ function WGA.MountSettingsPanel(parent)
     bagUpgradeRow:SetChecked(WGA.BagUpgradeOn() and true or false)
   end
   p.bagUpgradeCheck = bagUpgradeRow
-  local bagSellRow = Widgets:Check(bagPage, "显示卖店标识")
-  bagSellRow:SetPoint("TOPLEFT", 0, -36)
-  bagSellRow:SetOnClick(function(self)
-    if WGA.SetBagSellMark then WGA.SetBagSellMark(self:GetChecked() and true or false) end
-    refreshConfig()
-  end)
-  bindCheckTip(bagSellRow, "显示卖店标识",
-    "默认开启。背包左下角显示「卖」。灰色垃圾没有拍卖价时也会标。其他物品要对照 Auctionator 的拍卖价：扣掉 5% 手续费和大约 5% 保管费后，不高于卖店价才标。可提升装备和任务物品不标。")
-  if WGA.BagSellMarkOn then
-    bagSellRow:SetChecked(WGA.BagSellMarkOn() and true or false)
-  end
-  p.bagSellMarkCheck = bagSellRow
-
   local mouseTipRow = Widgets:Check(tipPage, "鼠标提示")
   mouseTipRow:SetPoint("TOPLEFT", 0, -8)
   mouseTipRow:SetOnClick(function(self)
@@ -1052,7 +1094,7 @@ function WGA.MountSettingsPanel(parent)
     local used = WGA.MountUpgradeRuleSettings(generalPage, -432) or 0
     generalScroll:SetContentHeight(math.max(780, 432 + used + 48))
   end
-  showGeneralTab("base")
+  showGeneralTab(settingsLocation().settings_general_tab)
 
   local aboutPage = makePage("about")
   pageTitle(aboutPage, "关于")
@@ -1509,7 +1551,9 @@ function WGA.MountSettingsPanel(parent)
   showClassPlugin(playerClass)
   p.showClassPlugin = showClassPlugin
 
-  selectGroup(SETTINGS_GROUPS[1].id)
+  local savedGroup = settingsLocation().settings_group
+  if not menuButtons[savedGroup] then savedGroup = SETTINGS_GROUPS[1].id end
+  selectGroup(savedGroup)
   settingsPanel = p
   return p
 end
@@ -1994,6 +2038,7 @@ selectSnapTab = function(key)
   if not hit then return end
   p.snapTabKey = hit.key
   if not charsUiRefreshing and WGA.HideUpgradePanel then WGA.HideUpgradePanel(true) end
+  if not charsUiRefreshing and WGA.HideBuffPanel then WGA.HideBuffPanel() end
   for _, btn in ipairs(p.tabBtns or {}) do
     btn:SetSelected(btn._tabKey == hit.key)
   end
@@ -2194,6 +2239,7 @@ selectChar = function(summary)
     if p.headClass then p.headClass:SetText("同账号快照会显示在这里") end
     if p.headMeta then p.headMeta:SetText("") end
     if p.upgradeBtn then p.upgradeBtn:Hide() end
+    if p.buffBtn then p.buffBtn:Hide() end
     if p.refreshBtn then p.refreshBtn:Hide() end
     if WGA.LayoutCharsDetailHeader then WGA.LayoutCharsDetailHeader(p) end
     p._charInfo = nil
@@ -2216,6 +2262,7 @@ selectChar = function(summary)
     end
     syncRulesetLabel("PVP")
     if WGA.HideUpgradePanel then WGA.HideUpgradePanel(false) end
+    if WGA.HideBuffPanel then WGA.HideBuffPanel() end
     return
   end
 
@@ -2274,13 +2321,16 @@ selectChar = function(summary)
   if p.upgradeBtn then
     if isSelfSummary(summary) and (not WGA.ModuleOn or WGA.ModuleOn("upgrade")) then
       p.upgradeBtn:Show()
+      if p.buffBtn then p.buffBtn:Show() end
     else
       p.upgradeBtn:Hide()
+      if p.buffBtn then p.buffBtn:Hide() end
     end
   end
   if p.refreshBtn then p.refreshBtn:Show() end
   if WGA.LayoutCharsDetailHeader then WGA.LayoutCharsDetailHeader(p) end
   if not isSelfSummary(summary) and WGA.HideUpgradePanel then WGA.HideUpgradePanel(false) end
+  if not isSelfSummary(summary) and WGA.HideBuffPanel then WGA.HideBuffPanel() end
   rebuildSnapTabs(snap, summary)
 
   local profLines = {}
@@ -2719,6 +2769,18 @@ function WGA.MountCharsPanel(parent)
   end)
   p.upgradeBtn:Hide()
 
+  p.buffBtn = Widgets:Button(detail, "消耗品", 88, 24)
+  p.buffBtn:SetPoint("LEFT", p.upgradeBtn, "RIGHT", 8, 0)
+  if p.buffBtn.SetContained then p.buffBtn:SetContained(true) end
+  p.buffBtn:SetScript("OnClick", function()
+    if WGA.EnsureModule and not WGA.EnsureModule("upgrade") then
+      print("|cffff6666WGA|r 无法加载装备提升模块")
+      return
+    end
+    if WGA.ShowBuffPanel then WGA.ShowBuffPanel() end
+  end)
+  p.buffBtn:Hide()
+
   p.refreshBtn = Widgets:Button(detail, "刷新", 56, 24)
   p.refreshBtn:SetPoint("RIGHT", p.upgradeBtn, "LEFT", -8, 0)
   p.refreshBtn:SetScript("OnClick", function()
@@ -2894,6 +2956,15 @@ function WGA.LayoutCharsDetailHeader(p)
     p.backBtn:ClearAllPoints()
     p.backBtn:SetPoint("TOPRIGHT", -12, -8)
     right = p.backBtn
+  end
+  if p.buffBtn and p.buffBtn:IsShown() then
+    p.buffBtn:ClearAllPoints()
+    if right then
+      p.buffBtn:SetPoint("RIGHT", right, "LEFT", -8, 0)
+    else
+      p.buffBtn:SetPoint("TOPRIGHT", -12, -8)
+    end
+    right = p.buffBtn
   end
   if p.upgradeBtn and p.upgradeBtn:IsShown() then
     p.upgradeBtn:ClearAllPoints()

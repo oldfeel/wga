@@ -1,3 +1,11 @@
+1.1.45
+
+- Bags: manage selling, disenchanting, discarding and purchasing in one window, with per-character selections, ignore lists and filters. Equipment sets and selected consumables are protected from sale.
+- Consumables: browse class-specific recommendations, save selections per character and search the auction house. The assistant shows available buffs and selected out-of-stock items, with quick food and drink buttons and combat-safe reminders.
+- Services: the former charity page supports additional service categories and duty settings.
+- Characters: talent bindings include warrior stance and action-bar options.
+- Class: the warrior Battle Shout monitor is available again.
+
 1.1.44
 
 - Characters: each talent row in Settings → 角色 now shows the same spec summary as the mouse tooltip, such as 防护(0/35/16).
